@@ -3,6 +3,7 @@ import { chmod, mkdir } from "node:fs/promises";
 import { ConnectionsModule } from "../connections/index.js";
 import { PeerMessagingModule } from "../peerMessaging/index.js";
 import { MeshModule } from "../mesh/index.js";
+import { MeshDelegationModule } from "../meshDelegation/index.js";
 import { MeshTransfersModule } from "../meshTransfers/index.js";
 import { RunnersModule } from "../runners/index.js";
 
@@ -190,6 +191,7 @@ export interface HappyAgentRuntimeModules {
     readonly connections: ConnectionsModule;
     readonly peerMessaging: PeerMessagingModule;
     readonly mesh: MeshModule;
+    readonly meshDelegation: MeshDelegationModule;
     readonly meshTransfers: MeshTransfersModule;
     readonly runners: RunnersModule;
     readonly contextWindow: ContextWindowModule;
@@ -712,6 +714,16 @@ export async function startHappyAgentRuntime(
         registerShutdown("mesh", async () => await mesh.close());
         const meshTransfers = new MeshTransfersModule(config, mesh, durableFunctions);
         registerShutdown("mesh-transfers", async () => await meshTransfers.close());
+        const meshDelegation = new MeshDelegationModule(
+            config,
+            mesh,
+            tasks,
+            bots,
+            abort,
+            collaboration,
+            durableFunctions,
+        );
+        registerShutdown("mesh-delegation", async () => await meshDelegation.close());
         registerShutdown(
             "connections",
             async (shutdownCtx) => await connections.close(shutdownCtx),
@@ -894,6 +906,7 @@ export async function startHappyAgentRuntime(
             connections,
             peerMessaging,
             mesh,
+            meshDelegation,
             meshTransfers,
             runners,
             durableFunctions,
@@ -1002,7 +1015,8 @@ export async function startHappyAgentRuntime(
             peerMessaging,
             // After peer messaging, whose sessions it rides and whose instructions it extends.
             mesh,
-            // After the mesh, whose procedures it answers and whose instructions it extends.
+            // After the mesh, whose procedures they answer and whose instructions they extend.
+            meshDelegation,
             meshTransfers,
             titles,
             activity,

@@ -79,7 +79,14 @@ schema. A handler is told the calling node ID and decides what that node may ask
 proves which installation is calling, nothing more.
 
 A frame carries at most 128 KiB, so one request moves a bounded amount of data. Anything larger
-is a sequence of requests designed by the feature that needs it.
+is a sequence of requests designed by the feature that needs it, as Mesh Transfers does for files.
+
+Two features are built on these procedures: [Mesh Delegation](../meshDelegation/README.md) hands
+tasks to agents on other nodes, and [Mesh Transfers](../meshTransfers/README.md) moves files and
+folders. For them and for later ones, `active` says whether there is a mesh to use at all,
+`nodeId` is this installation's own node ID, and `describeFailure(ctx, nodeId, error)` turns a
+failed request into one sentence for an agent: the node is not configured, is offline and can or
+cannot be woken, or runs a daemon without the mesh or without the procedure.
 
 ## Waking a node
 
