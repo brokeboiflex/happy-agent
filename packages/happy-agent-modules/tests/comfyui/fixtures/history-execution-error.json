@@ -1,0 +1,88 @@
+{
+    "status": 200,
+    "body": {
+        "aacd4d70-5f63-4c99-bbb5-6daf2be43c5c": {
+            "prompt": [
+                13,
+                "aacd4d70-5f63-4c99-bbb5-6daf2be43c5c",
+                {
+                    "1": {
+                        "class_type": "EmptyImage",
+                        "inputs": {
+                            "width": 64,
+                            "height": 64,
+                            "batch_size": 1,
+                            "color": 5
+                        }
+                    },
+                    "2": {
+                        "class_type": "SaveImage",
+                        "inputs": {
+                            "images": ["1", 0],
+                            "filename_prefix": "../../escape"
+                        }
+                    }
+                },
+                {
+                    "client_id": "87978c47dfd34ad79923cc468143ed33",
+                    "create_time": 1795924682929
+                },
+                ["2"]
+            ],
+            "outputs": {},
+            "status": {
+                "status_str": "error",
+                "completed": false,
+                "messages": [
+                    [
+                        "execution_start",
+                        {
+                            "prompt_id": "aacd4d70-5f63-4c99-bbb5-6daf2be43c5c",
+                            "timestamp": 1795924682930
+                        }
+                    ],
+                    [
+                        "execution_cached",
+                        {
+                            "nodes": [],
+                            "prompt_id": "aacd4d70-5f63-4c99-bbb5-6daf2be43c5c",
+                            "timestamp": 1795924682930
+                        }
+                    ],
+                    [
+                        "execution_error",
+                        {
+                            "prompt_id": "aacd4d70-5f63-4c99-bbb5-6daf2be43c5c",
+                            "node_id": "2",
+                            "node_type": "SaveImage",
+                            "executed": ["1"],
+                            "exception_message": "**** ERROR: Saving image outside the output folder is not allowed.\n full_output_folder: /private/tmp/hermit-comfy\n         output_dir: /private/tmp/hermit-comfy/ComfyUI/output\n",
+                            "exception_type": "Exception",
+                            "traceback": [
+                                "  File \"/private/tmp/hermit-comfy/ComfyUI/execution.py\", line 568, in execute\n    output_data, output_ui, has_subgraph, has_pending_tasks = await get_output_data(prompt_id, unique_id, obj, input_data_all, execution_block_cb=execution_block_cb, pre_execute_cb=pre_execute_cb, v3_data=v3_data)\n                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
+                                "  File \"/private/tmp/hermit-comfy/ComfyUI/execution.py\", line 353, in get_output_data\n    return_values = await _async_map_node_over_list(prompt_id, unique_id, obj, input_data_all, obj.FUNCTION, allow_interrupt=True, execution_block_cb=execution_block_cb, pre_execute_cb=pre_execute_cb, v3_data=v3_data)\n                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
+                                "  File \"/private/tmp/hermit-comfy/ComfyUI/execution.py\", line 327, in _async_map_node_over_list\n    await process_inputs(input_dict, i)\n",
+                                "  File \"/private/tmp/hermit-comfy/ComfyUI/execution.py\", line 315, in process_inputs\n    result = f(**inputs)\n             ^^^^^^^^^^^\n",
+                                "  File \"/private/tmp/hermit-comfy/ComfyUI/nodes.py\", line 1704, in save_images\n    full_output_folder, filename, counter, subfolder, filename_prefix = folder_paths.get_save_image_path(filename_prefix, self.output_dir, images[0].shape[1], images[0].shape[0])\n                                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
+                                "  File \"/private/tmp/hermit-comfy/ComfyUI/folder_paths.py\", line 566, in get_save_image_path\n    raise Exception(err)\n"
+                            ],
+                            "current_inputs": {
+                                "images": [
+                                    "tensor([[[[0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          ...,\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196]],\n\n         [[0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          ...,\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196]],\n\n         [[0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          ...,\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196]],\n\n         ...,\n\n         [[0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          ...,\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196]],\n\n         [[0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          ...,\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196]],\n\n         [[0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          ...,\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196],\n          [0.0000, 0.0000, 0.0196]]]])"
+                                ],
+                                "filename_prefix": ["../../escape"],
+                                "prompt": [
+                                    "{'1': {'class_type': 'EmptyImage', 'inputs': {'width': 64, 'height': 64, 'batch_size': 1, 'color': 5}}, '2': {'class_type': 'SaveImage', 'inputs': {'images': ['1', 0], 'filename_prefix': '../../escape'}}}"
+                                ],
+                                "extra_pnginfo": [null]
+                            },
+                            "current_outputs": ["1", "2"],
+                            "timestamp": 1795924682940
+                        }
+                    ]
+                ]
+            },
+            "meta": {}
+        }
+    }
+}

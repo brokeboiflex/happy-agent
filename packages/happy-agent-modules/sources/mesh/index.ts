@@ -1,5 +1,7 @@
 export { MeshModule, meshWakeSendMethod } from "./MeshModule.js";
 export {
+    meshComfyuiModelsSchema,
+    meshComfyuiServiceSchema,
     meshGpuSchema,
     meshInterfaceSchema,
     meshNodeRecordSchema,
@@ -11,6 +13,8 @@ export {
     meshWakePacketSchema,
     meshWakeResultSchema,
     meshWakeTargetSchema,
+    type MeshComfyuiModels,
+    type MeshComfyuiService,
     type MeshGpu,
     type MeshInterface,
     type MeshNode,

@@ -3,6 +3,7 @@ import { chmod, mkdir } from "node:fs/promises";
 import { ConnectionsModule } from "../connections/index.js";
 import { PeerMessagingModule } from "../peerMessaging/index.js";
 import { MeshModule } from "../mesh/index.js";
+import { ComfyuiModule } from "../comfyui/index.js";
 import { MeshDelegationModule } from "../meshDelegation/index.js";
 import { MeshTransfersModule } from "../meshTransfers/index.js";
 import { RunnersModule } from "../runners/index.js";
@@ -193,6 +194,7 @@ export interface HappyAgentRuntimeModules {
     readonly mesh: MeshModule;
     readonly meshDelegation: MeshDelegationModule;
     readonly meshTransfers: MeshTransfersModule;
+    readonly comfyui: ComfyuiModule;
     readonly runners: RunnersModule;
     readonly contextWindow: ContextWindowModule;
     readonly durableFunctions: DurableFunctionsModule;
@@ -724,6 +726,8 @@ export async function startHappyAgentRuntime(
             durableFunctions,
         );
         registerShutdown("mesh-delegation", async () => await meshDelegation.close());
+        const comfyui = new ComfyuiModule(config, mesh, meshTransfers, chatMedia, durableFunctions);
+        registerShutdown("comfyui", async () => await comfyui.close());
         registerShutdown(
             "connections",
             async (shutdownCtx) => await connections.close(shutdownCtx),
@@ -908,6 +912,7 @@ export async function startHappyAgentRuntime(
             mesh,
             meshDelegation,
             meshTransfers,
+            comfyui,
             runners,
             durableFunctions,
             events,
@@ -1018,6 +1023,8 @@ export async function startHappyAgentRuntime(
             // After the mesh, whose procedures they answer and whose instructions they extend.
             meshDelegation,
             meshTransfers,
+            // After the transfers, which carry its files between nodes.
+            comfyui,
             titles,
             activity,
             workspaces,

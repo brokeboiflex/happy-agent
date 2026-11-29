@@ -1,0 +1,174 @@
+[
+    {
+        "type": "execution_cached",
+        "data": {
+            "nodes": [],
+            "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361",
+            "timestamp": 1795924681690
+        }
+    },
+    {
+        "type": "progress_state",
+        "data": {
+            "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361",
+            "nodes": {
+                "1": {
+                    "value": 0,
+                    "max": 1,
+                    "state": "running",
+                    "node_id": "1",
+                    "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361",
+                    "display_node_id": "1",
+                    "parent_node_id": null,
+                    "real_node_id": "1"
+                }
+            }
+        }
+    },
+    {
+        "type": "executing",
+        "data": {
+            "node": "1",
+            "display_node": "1",
+            "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361"
+        }
+    },
+    {
+        "type": "progress_state",
+        "data": {
+            "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361",
+            "nodes": {
+                "1": {
+                    "value": 1,
+                    "max": 1,
+                    "state": "finished",
+                    "node_id": "1",
+                    "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361",
+                    "display_node_id": "1",
+                    "parent_node_id": null,
+                    "real_node_id": "1"
+                }
+            }
+        }
+    },
+    {
+        "type": "progress_state",
+        "data": {
+            "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361",
+            "nodes": {
+                "1": {
+                    "value": 1,
+                    "max": 1,
+                    "state": "finished",
+                    "node_id": "1",
+                    "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361",
+                    "display_node_id": "1",
+                    "parent_node_id": null,
+                    "real_node_id": "1"
+                },
+                "2": {
+                    "value": 0,
+                    "max": 1,
+                    "state": "running",
+                    "node_id": "2",
+                    "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361",
+                    "display_node_id": "2",
+                    "parent_node_id": null,
+                    "real_node_id": "2"
+                }
+            }
+        }
+    },
+    {
+        "type": "executing",
+        "data": {
+            "node": "2",
+            "display_node": "2",
+            "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361"
+        }
+    },
+    {
+        "type": "executed",
+        "data": {
+            "node": "2",
+            "display_node": "2",
+            "output": {
+                "images": [
+                    {
+                        "filename": "empty_00001_.png",
+                        "subfolder": "probe",
+                        "type": "output",
+                        "metadata": {
+                            "kind": "image",
+                            "width": 96,
+                            "height": 64
+                        }
+                    },
+                    {
+                        "filename": "empty_00002_.png",
+                        "subfolder": "probe",
+                        "type": "output",
+                        "metadata": {
+                            "kind": "image",
+                            "width": 96,
+                            "height": 64
+                        }
+                    }
+                ]
+            },
+            "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361"
+        }
+    },
+    {
+        "type": "progress_state",
+        "data": {
+            "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361",
+            "nodes": {
+                "1": {
+                    "value": 1,
+                    "max": 1,
+                    "state": "finished",
+                    "node_id": "1",
+                    "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361",
+                    "display_node_id": "1",
+                    "parent_node_id": null,
+                    "real_node_id": "1"
+                },
+                "2": {
+                    "value": 1,
+                    "max": 1,
+                    "state": "finished",
+                    "node_id": "2",
+                    "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361",
+                    "display_node_id": "2",
+                    "parent_node_id": null,
+                    "real_node_id": "2"
+                }
+            }
+        }
+    },
+    {
+        "type": "execution_success",
+        "data": {
+            "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361",
+            "timestamp": 1795924681694
+        }
+    },
+    {
+        "type": "status",
+        "data": {
+            "status": {
+                "exec_info": {
+                    "queue_remaining": 0
+                }
+            }
+        }
+    },
+    {
+        "type": "executing",
+        "data": {
+            "node": null,
+            "prompt_id": "1faf88a9-dddd-4880-baa1-c933a6e5c361"
+        }
+    }
+]

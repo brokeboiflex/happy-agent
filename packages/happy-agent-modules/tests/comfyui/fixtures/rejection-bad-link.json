@@ -1,0 +1,31 @@
+{
+    "status": 400,
+    "body": {
+        "error": {
+            "type": "prompt_outputs_failed_validation",
+            "message": "Prompt outputs failed validation",
+            "details": "Exception when validating node: '77'",
+            "extra_info": {}
+        },
+        "node_errors": {
+            "2": {
+                "errors": [
+                    {
+                        "type": "exception_during_validation",
+                        "message": "Exception when validating node",
+                        "details": "'77'",
+                        "extra_info": {
+                            "exception_type": "KeyError",
+                            "traceback": [
+                                "  File \"/private/tmp/hermit-comfy/ComfyUI/execution.py\", line 1242, in validate_prompt\n    m = await validate_inputs(prompt_id, prompt, o, validated)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
+                                "  File \"/private/tmp/hermit-comfy/ComfyUI/execution.py\", line 975, in validate_inputs\n    o_class_type = prompt[o_id]['class_type']\n                   ~~~~~~^^^^^^\n"
+                            ]
+                        }
+                    }
+                ],
+                "dependent_outputs": ["2"],
+                "class_type": "SaveImage"
+            }
+        }
+    }
+}

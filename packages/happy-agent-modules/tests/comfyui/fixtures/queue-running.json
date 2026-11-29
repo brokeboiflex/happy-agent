@@ -1,0 +1,35 @@
+{
+    "status": 200,
+    "body": {
+        "queue_running": [
+            [
+                0,
+                "1faf88a9-dddd-4880-baa1-c933a6e5c361",
+                {
+                    "1": {
+                        "class_type": "EmptyImage",
+                        "inputs": {
+                            "width": 96,
+                            "height": 64,
+                            "batch_size": 2,
+                            "color": 3368652
+                        }
+                    },
+                    "2": {
+                        "class_type": "SaveImage",
+                        "inputs": {
+                            "images": ["1", 0],
+                            "filename_prefix": "probe/empty"
+                        }
+                    }
+                },
+                {
+                    "client_id": "87978c47dfd34ad79923cc468143ed33",
+                    "create_time": 1795924681688
+                },
+                ["2"]
+            ]
+        ],
+        "queue_pending": []
+    }
+}

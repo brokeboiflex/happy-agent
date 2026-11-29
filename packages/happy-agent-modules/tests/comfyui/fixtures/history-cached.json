@@ -1,0 +1,96 @@
+{
+    "status": 200,
+    "body": {
+        "86c477a9-5495-4d0a-93fb-d29d8fb8f16d": {
+            "prompt": [
+                1,
+                "86c477a9-5495-4d0a-93fb-d29d8fb8f16d",
+                {
+                    "1": {
+                        "class_type": "EmptyImage",
+                        "inputs": {
+                            "width": 96,
+                            "height": 64,
+                            "batch_size": 2,
+                            "color": 3368652
+                        }
+                    },
+                    "2": {
+                        "class_type": "SaveImage",
+                        "inputs": {
+                            "images": ["1", 0],
+                            "filename_prefix": "probe/empty"
+                        }
+                    }
+                },
+                {
+                    "client_id": "87978c47dfd34ad79923cc468143ed33",
+                    "create_time": 1795924682184
+                },
+                ["2"]
+            ],
+            "outputs": {
+                "2": {
+                    "images": [
+                        {
+                            "filename": "empty_00001_.png",
+                            "subfolder": "probe",
+                            "type": "output",
+                            "metadata": {
+                                "kind": "image",
+                                "width": 96,
+                                "height": 64
+                            }
+                        },
+                        {
+                            "filename": "empty_00002_.png",
+                            "subfolder": "probe",
+                            "type": "output",
+                            "metadata": {
+                                "kind": "image",
+                                "width": 96,
+                                "height": 64
+                            }
+                        }
+                    ]
+                }
+            },
+            "status": {
+                "status_str": "success",
+                "completed": true,
+                "messages": [
+                    [
+                        "execution_start",
+                        {
+                            "prompt_id": "86c477a9-5495-4d0a-93fb-d29d8fb8f16d",
+                            "timestamp": 1795924682184
+                        }
+                    ],
+                    [
+                        "execution_cached",
+                        {
+                            "nodes": ["1", "2"],
+                            "prompt_id": "86c477a9-5495-4d0a-93fb-d29d8fb8f16d",
+                            "timestamp": 1795924682185
+                        }
+                    ],
+                    [
+                        "execution_success",
+                        {
+                            "prompt_id": "86c477a9-5495-4d0a-93fb-d29d8fb8f16d",
+                            "timestamp": 1795924682185
+                        }
+                    ]
+                ]
+            },
+            "meta": {
+                "2": {
+                    "node_id": "2",
+                    "display_node": "2",
+                    "parent_node": null,
+                    "real_node_id": "2"
+                }
+            }
+        }
+    }
+}

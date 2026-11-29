@@ -1,0 +1,8 @@
+{
+    "status": 200,
+    "body": {
+        "name": "in a folder.png",
+        "subfolder": "happy/job1",
+        "type": "input"
+    }
+}

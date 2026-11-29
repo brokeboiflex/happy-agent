@@ -29,11 +29,49 @@ export const meshGpuSchema = Type.Object({
 });
 export type MeshGpu = Static<typeof meshGpuSchema>;
 
+/** One kind of model file a ComfyUI has installed, named by ComfyUI's own folder. */
+export const meshComfyuiModelsSchema = Type.Object({
+    /** ComfyUI's folder name: `checkpoints`, `loras`, `upscale_models`, and so on. */
+    kind: Type.String({ minLength: 1, maxLength: 64 }),
+    /** File names exactly as ComfyUI lists them, sorted, to be passed back unchanged. */
+    names: Type.Array(Type.String({ minLength: 1, maxLength: 512 }), { maxItems: 200 }),
+    /** How many files of this kind are installed. */
+    total: Type.Integer({ minimum: 0 }),
+    /** True when `names` was cut to keep the record small; `total` still counts them all. */
+    truncated: Type.Boolean(),
+});
+export type MeshComfyuiModels = Static<typeof meshComfyuiModelsSchema>;
+
 /**
- * What a node offers beyond its hardware. Empty today. A feature adds one optional property
- * of its own here; a node that does not know a property drops it from the records it stores.
+ * A ComfyUI that answers on the node's own machine. The property is present only while it
+ * answers; a node whose ComfyUI stopped announces a record without it.
  */
-export const meshNodeServicesSchema = Type.Object({});
+export const meshComfyuiServiceSchema = Type.Object({
+    /** ComfyUI's own version, such as `0.46.0`. */
+    version: Type.String({ maxLength: 64 }),
+    /** The devices ComfyUI computes on, as it names them. */
+    devices: Type.Array(
+        Type.Object({
+            name: Type.String({ maxLength: 256 }),
+            /** `cuda`, `mps`, `cpu`, or whatever else ComfyUI reports. */
+            type: Type.String({ maxLength: 32 }),
+            /** Total memory of the device in bytes, or `null` when ComfyUI does not say. */
+            vramBytes: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+        }),
+        { maxItems: 8 },
+    ),
+    /** Installed model files by kind. A kind with no files is left out. */
+    models: Type.Array(meshComfyuiModelsSchema, { maxItems: 16 }),
+});
+export type MeshComfyuiService = Static<typeof meshComfyuiServiceSchema>;
+
+/**
+ * What a node offers beyond its hardware. A feature adds one optional property of its own
+ * here; a node that does not know a property drops it from the records it stores.
+ */
+export const meshNodeServicesSchema = Type.Object({
+    comfyui: Type.Optional(meshComfyuiServiceSchema),
+});
 export type MeshNodeServices = Static<typeof meshNodeServicesSchema>;
 
 /**
@@ -66,10 +104,20 @@ export type MeshNodeRecord = Static<typeof meshNodeRecordSchema>;
 
 /**
  * Read a record a peer announced or this daemon stored. Properties this build does not know
- * are dropped; a value that still does not fit is `null`, never an error.
+ * are dropped, and so is a service whose description this build cannot read: a node that
+ * describes a service in a newer shape is still a node. A value that still does not fit is
+ * `null`, never an error.
  */
 export function readMeshNodeRecord(value: unknown): MeshNodeRecord | null {
-    const record = Value.Clean(meshNodeRecordSchema, Value.Clone(value));
+    const record: unknown = Value.Clean(meshNodeRecordSchema, Value.Clone(value));
+    if (typeof record === "object" && record !== null && "services" in record) {
+        const services: unknown = record.services;
+        if (typeof services === "object" && services !== null && !Array.isArray(services)) {
+            const offered = services as Record<string, unknown>;
+            for (const [key, schema] of Object.entries(meshNodeServicesSchema.properties))
+                if (key in offered && !Value.Check(schema, offered[key])) delete offered[key];
+        }
+    }
     return Value.Check(meshNodeRecordSchema, record) ? record : null;
 }
 

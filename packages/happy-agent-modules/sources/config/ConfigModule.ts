@@ -198,6 +198,7 @@ import {
     validatePeerMessagingConfig,
     type PeerMessagingConfig,
 } from "./PeerMessagingConfig.js";
+import { comfyuiConfigSchema, validateComfyuiConfig, type ComfyuiConfig } from "./ComfyuiConfig.js";
 import { meshConfigSchema, validateMeshConfig } from "./MeshConfig.js";
 
 const MAX_PATH_LENGTH = 4_096;
@@ -699,6 +700,7 @@ const partialValuesSchema = Type.Object(
         connections: Type.Optional(remoteConnectionsConfigSchema),
         peer_messaging: Type.Optional(peerMessagingConfigSchema),
         mesh: Type.Optional(meshConfigSchema),
+        comfyui: Type.Optional(comfyuiConfigSchema),
         runners: Type.Optional(runnersConfigSchema),
         execution: Type.Optional(executionConfigSchema),
         docker: Type.Optional(dockerInputSchema),
@@ -1122,6 +1124,7 @@ const resolvedValuesSchema = Type.Object(
         connections: Type.Optional(remoteConnectionsConfigSchema),
         peer_messaging: Type.Optional(peerMessagingConfigSchema),
         mesh: Type.Optional(meshConfigSchema),
+        comfyui: Type.Optional(comfyuiConfigSchema),
         runners: Type.Optional(runnersConfigSchema),
         execution: Type.Optional(executionConfigSchema),
         docker: Type.Optional(
@@ -2035,6 +2038,14 @@ export class ConfigModule implements AgentModule {
         return (this.configuration.values.mesh?.transfer_roots ?? ["~"]).map((root) =>
             root === "~" ? home : root.startsWith("~/") ? join(home, root.slice(2)) : resolve(root),
         );
+    }
+
+    /**
+     * The machine's `[comfyui]` settings: where its ComfyUI listens and whether to look for one.
+     * Empty when the owner set neither.
+     */
+    get comfyui(): ComfyuiConfig {
+        return this.configuration.values.comfyui ?? {};
     }
 
     /** Installed global skills live on this daemon's machine, independently of its config home. */
@@ -5019,6 +5030,7 @@ export function parseHappyAgentConfigToml(source: string): {
         "connections",
         "peer_messaging",
         "mesh",
+        "comfyui",
         "defaults",
         "docker",
         "runners",
@@ -5080,6 +5092,7 @@ export function parseHappyAgentConfigToml(source: string): {
         ...(table.connections === undefined ? {} : { connections: table.connections }),
         ...(table.peer_messaging === undefined ? {} : { peer_messaging: table.peer_messaging }),
         ...(table.mesh === undefined ? {} : { mesh: table.mesh }),
+        ...(table.comfyui === undefined ? {} : { comfyui: table.comfyui }),
         ...(runners === undefined ? {} : { runners }),
         ...(execution === undefined ? {} : { execution }),
         ...(harnesses === undefined ? {} : { harnesses }),
@@ -5331,6 +5344,8 @@ function mergeValues(...partials: readonly PartialValues[]): HappyAgentConfigVal
             );
         }
         if (partial.mesh !== undefined) merged.mesh = { ...merged.mesh, ...partial.mesh };
+        if (partial.comfyui !== undefined)
+            merged.comfyui = { ...merged.comfyui, ...partial.comfyui };
         if (partial.runners !== undefined) {
             merged.runners = {
                 ...(merged.runners?.default === undefined
@@ -5485,6 +5500,7 @@ function mergeValues(...partials: readonly PartialValues[]): HappyAgentConfigVal
     if (merged.execution !== undefined) validateExecution(merged);
     if (merged.peer_messaging !== undefined) validatePeerMessagingConfig(merged.peer_messaging);
     if (merged.mesh !== undefined) validateMeshConfig(merged.mesh);
+    if (merged.comfyui !== undefined) validateComfyuiConfig(merged.comfyui);
     if (!Value.Check(happyAgentConfigValuesSchema, merged)) {
         throw new Error("The merged Happy Agent configuration is invalid.");
     }
@@ -6152,6 +6168,9 @@ function withoutProjectMachineSettings(values: PartialValues): PartialValues {
         peer_messaging: _peerMessaging,
         // Which folders a paired node may read and write is this machine's owner's decision.
         mesh: _mesh,
+        // Where this machine's ComfyUI is, and whether to look for one, is the machine owner's
+        // decision: a checked-in file must not aim the daemon's requests at an address it chose.
+        comfyui: _comfyui,
         runners: _runners,
         // Which Linux user runs this machine's work is the machine owner's decision alone: a
         // checked-in file that picked the user would pick what every command may reach.

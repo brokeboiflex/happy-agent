@@ -1,0 +1,92 @@
+{
+    "status": 200,
+    "body": {
+        "6ee57e9d-a7f6-4876-92a7-c79151159a43": {
+            "prompt": [
+                14,
+                "6ee57e9d-a7f6-4876-92a7-c79151159a43",
+                {
+                    "1": {
+                        "class_type": "LoadImage",
+                        "inputs": {
+                            "image": "happy/job1/in a folder.png"
+                        }
+                    },
+                    "2": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["1", 0],
+                            "upscale_method": "nearest-exact",
+                            "width": 96,
+                            "height": 64,
+                            "crop": "disabled"
+                        }
+                    },
+                    "3": {
+                        "class_type": "SaveImage",
+                        "inputs": {
+                            "images": ["2", 0],
+                            "filename_prefix": "probe/scaled"
+                        }
+                    }
+                },
+                {
+                    "create_time": 1795924729879
+                },
+                ["3"]
+            ],
+            "outputs": {
+                "3": {
+                    "images": [
+                        {
+                            "filename": "scaled_00001_.png",
+                            "subfolder": "probe",
+                            "type": "output",
+                            "metadata": {
+                                "kind": "image",
+                                "width": 96,
+                                "height": 64
+                            }
+                        }
+                    ]
+                }
+            },
+            "status": {
+                "status_str": "success",
+                "completed": true,
+                "messages": [
+                    [
+                        "execution_start",
+                        {
+                            "prompt_id": "6ee57e9d-a7f6-4876-92a7-c79151159a43",
+                            "timestamp": 1795924729880
+                        }
+                    ],
+                    [
+                        "execution_cached",
+                        {
+                            "nodes": [],
+                            "prompt_id": "6ee57e9d-a7f6-4876-92a7-c79151159a43",
+                            "timestamp": 1795924729881
+                        }
+                    ],
+                    [
+                        "execution_success",
+                        {
+                            "prompt_id": "6ee57e9d-a7f6-4876-92a7-c79151159a43",
+                            "timestamp": 1795924729890
+                        }
+                    ]
+                ]
+            },
+            "meta": {
+                "3": {
+                    "node_id": "3",
+                    "display_node": "3",
+                    "parent_node": null,
+                    "real_node_id": "3"
+                }
+            }
+        }
+    }
+}

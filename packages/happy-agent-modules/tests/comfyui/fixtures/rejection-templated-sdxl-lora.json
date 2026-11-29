@@ -1,0 +1,55 @@
+{
+    "status": 400,
+    "body": {
+        "error": {
+            "type": "prompt_outputs_failed_validation",
+            "message": "Prompt outputs failed validation",
+            "details": "",
+            "extra_info": {}
+        },
+        "node_errors": {
+            "checkpoint": {
+                "errors": [
+                    {
+                        "type": "value_not_in_list",
+                        "message": "Value not in list",
+                        "details": "ckpt_name: 'sd_xl_base_1.0.safetensors' not in []",
+                        "extra_info": {
+                            "input_name": "ckpt_name",
+                            "input_config": [
+                                [],
+                                {
+                                    "tooltip": "The name of the checkpoint (model) to load."
+                                }
+                            ],
+                            "received_value": "sd_xl_base_1.0.safetensors"
+                        }
+                    }
+                ],
+                "dependent_outputs": ["save"],
+                "class_type": "CheckpointLoaderSimple"
+            },
+            "lora_1": {
+                "errors": [
+                    {
+                        "type": "value_not_in_list",
+                        "message": "Value not in list",
+                        "details": "lora_name: 'pixel-art-xl.safetensors' not in []",
+                        "extra_info": {
+                            "input_name": "lora_name",
+                            "input_config": [
+                                [],
+                                {
+                                    "tooltip": "The name of the LoRA."
+                                }
+                            ],
+                            "received_value": "pixel-art-xl.safetensors"
+                        }
+                    }
+                ],
+                "dependent_outputs": ["save"],
+                "class_type": "LoraLoader"
+            }
+        }
+    }
+}

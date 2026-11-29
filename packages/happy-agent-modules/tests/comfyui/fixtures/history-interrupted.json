@@ -1,0 +1,166 @@
+{
+    "status": 200,
+    "body": {
+        "836cf099-8035-4b72-9eea-fdf6e3a9f51f": {
+            "prompt": [
+                15,
+                "836cf099-8035-4b72-9eea-fdf6e3a9f51f",
+                {
+                    "1": {
+                        "class_type": "EmptyImage",
+                        "inputs": {
+                            "width": 513,
+                            "height": 512,
+                            "batch_size": 4,
+                            "color": 1
+                        }
+                    },
+                    "10": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["1", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "11": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["10", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "12": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["11", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "13": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["12", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "14": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["13", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "15": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["14", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "16": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["15", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "17": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["16", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "18": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["17", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "19": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["18", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "99": {
+                        "class_type": "SaveImage",
+                        "inputs": {
+                            "images": ["19", 0],
+                            "filename_prefix": "probe/slow"
+                        }
+                    }
+                },
+                {
+                    "create_time": 1795924730041
+                },
+                ["99"]
+            ],
+            "outputs": {},
+            "status": {
+                "status_str": "error",
+                "completed": false,
+                "messages": [
+                    [
+                        "execution_start",
+                        {
+                            "prompt_id": "836cf099-8035-4b72-9eea-fdf6e3a9f51f",
+                            "timestamp": 1795924730041
+                        }
+                    ],
+                    [
+                        "execution_cached",
+                        {
+                            "nodes": [],
+                            "prompt_id": "836cf099-8035-4b72-9eea-fdf6e3a9f51f",
+                            "timestamp": 1795924730042
+                        }
+                    ],
+                    [
+                        "execution_interrupted",
+                        {
+                            "prompt_id": "836cf099-8035-4b72-9eea-fdf6e3a9f51f",
+                            "node_id": "13",
+                            "node_type": "ImageScale",
+                            "executed": ["11", "1", "10", "12"],
+                            "timestamp": 1795924732721
+                        }
+                    ]
+                ]
+            },
+            "meta": {}
+        }
+    }
+}

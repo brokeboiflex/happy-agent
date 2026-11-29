@@ -1,0 +1,65 @@
+{
+    "status": 200,
+    "body": {
+        "system": {
+            "os": "darwin",
+            "ram_total": 25769803776,
+            "ram_free": 8840003584,
+            "comfyui_version": "0.46.0",
+            "required_frontend_version": "1.59.15",
+            "installed_templates_version": "0.11.121",
+            "required_templates_version": "0.11.121",
+            "comfy_package_versions": [
+                {
+                    "name": "comfyui-frontend-package",
+                    "installed": "1.59.15",
+                    "required": "1.59.15"
+                },
+                {
+                    "name": "comfyui-workflow-templates",
+                    "installed": "0.11.121",
+                    "required": "0.11.121"
+                },
+                {
+                    "name": "comfyui-embedded-docs",
+                    "installed": "0.5.17",
+                    "required": "0.5.17"
+                },
+                {
+                    "name": "comfy-aimdo",
+                    "installed": "0.6.0",
+                    "required": "0.6.0"
+                },
+                {
+                    "name": "comfy-kitchen",
+                    "installed": "0.2.42",
+                    "required": "0.2.42"
+                }
+            ],
+            "python_version": "3.12.12 (main, Feb  4 2026, 01:57:59) [Clang 21.1.4 ]",
+            "pytorch_version": "2.15.0",
+            "embedded_python": false,
+            "deploy_environment": "local-git",
+            "argv": [
+                "main.py",
+                "--listen",
+                "127.0.0.1",
+                "--port",
+                "55799",
+                "--disable-auto-launch",
+                "--cpu"
+            ]
+        },
+        "devices": [
+            {
+                "name": "cpu",
+                "type": "cpu",
+                "index": null,
+                "vram_total": 25769803776,
+                "vram_free": 8840003584,
+                "torch_vram_total": 25769803776,
+                "torch_vram_free": 8840003584
+            }
+        ]
+    }
+}

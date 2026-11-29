@@ -1,0 +1,27 @@
+{
+    "status": 400,
+    "body": {
+        "error": {
+            "type": "prompt_outputs_failed_validation",
+            "message": "Prompt outputs failed validation",
+            "details": "",
+            "extra_info": {}
+        },
+        "node_errors": {
+            "1": {
+                "errors": [
+                    {
+                        "type": "custom_validation_failed",
+                        "message": "Custom validation failed for node",
+                        "details": "image - Invalid image file: not-there.png",
+                        "extra_info": {
+                            "input_name": "image"
+                        }
+                    }
+                ],
+                "dependent_outputs": ["2"],
+                "class_type": "LoadImage"
+            }
+        }
+    }
+}

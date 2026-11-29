@@ -1,0 +1,16 @@
+{
+    "status": 400,
+    "body": {
+        "error": {
+            "type": "missing_node_type",
+            "message": "Node 'NoSuchNode' not found. The custom node may not be installed.",
+            "details": "Node ID '#1'",
+            "extra_info": {
+                "node_id": "1",
+                "class_type": "NoSuchNode",
+                "node_title": "NoSuchNode"
+            }
+        },
+        "node_errors": {}
+    }
+}

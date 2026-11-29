@@ -1,0 +1,69 @@
+{
+    "status": 400,
+    "body": {
+        "error": {
+            "type": "prompt_outputs_failed_validation",
+            "message": "Prompt outputs failed validation",
+            "details": "",
+            "extra_info": {}
+        },
+        "node_errors": {
+            "2": {
+                "errors": [
+                    {
+                        "type": "value_bigger_than_max",
+                        "message": "Value 99999999 bigger than max of 16384",
+                        "details": "width",
+                        "extra_info": {
+                            "input_name": "width",
+                            "input_config": [
+                                "INT",
+                                {
+                                    "default": 512,
+                                    "min": 0,
+                                    "max": 16384,
+                                    "step": 1
+                                }
+                            ],
+                            "received_value": 99999999
+                        }
+                    },
+                    {
+                        "type": "invalid_input_type",
+                        "message": "Failed to convert an input value to a INT value",
+                        "details": "height, tall, invalid literal for int() with base 10: 'tall'",
+                        "extra_info": {
+                            "input_name": "height",
+                            "input_config": [
+                                "INT",
+                                {
+                                    "default": 512,
+                                    "min": 0,
+                                    "max": 16384,
+                                    "step": 1
+                                }
+                            ],
+                            "received_value": "tall",
+                            "exception_message": "invalid literal for int() with base 10: 'tall'"
+                        }
+                    },
+                    {
+                        "type": "value_not_in_list",
+                        "message": "Value not in list",
+                        "details": "upscale_method: 'nope' not in ['nearest-exact', 'bilinear', 'area', 'bicubic', 'lanczos']",
+                        "extra_info": {
+                            "input_name": "upscale_method",
+                            "input_config": [
+                                ["nearest-exact", "bilinear", "area", "bicubic", "lanczos"],
+                                {}
+                            ],
+                            "received_value": "nope"
+                        }
+                    }
+                ],
+                "dependent_outputs": ["3"],
+                "class_type": "ImageScale"
+            }
+        }
+    }
+}

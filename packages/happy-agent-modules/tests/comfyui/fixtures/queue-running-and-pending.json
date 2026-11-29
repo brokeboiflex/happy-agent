@@ -1,0 +1,387 @@
+{
+    "status": 200,
+    "body": {
+        "queue_running": [
+            [
+                15,
+                "836cf099-8035-4b72-9eea-fdf6e3a9f51f",
+                {
+                    "1": {
+                        "class_type": "EmptyImage",
+                        "inputs": {
+                            "width": 513,
+                            "height": 512,
+                            "batch_size": 4,
+                            "color": 1
+                        }
+                    },
+                    "10": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["1", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "11": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["10", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "12": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["11", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "13": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["12", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "14": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["13", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "15": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["14", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "16": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["15", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "17": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["16", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "18": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["17", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "19": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["18", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "99": {
+                        "class_type": "SaveImage",
+                        "inputs": {
+                            "images": ["19", 0],
+                            "filename_prefix": "probe/slow"
+                        }
+                    }
+                },
+                {
+                    "create_time": 1795924730041
+                },
+                ["99"]
+            ]
+        ],
+        "queue_pending": [
+            [
+                16,
+                "9ffd05a5-0cbc-4157-8d0c-b2eeadcfdf55",
+                {
+                    "1": {
+                        "class_type": "EmptyImage",
+                        "inputs": {
+                            "width": 514,
+                            "height": 512,
+                            "batch_size": 4,
+                            "color": 2
+                        }
+                    },
+                    "10": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["1", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "11": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["10", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "12": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["11", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "13": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["12", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "14": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["13", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "15": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["14", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "16": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["15", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "17": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["16", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "18": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["17", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "19": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["18", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "99": {
+                        "class_type": "SaveImage",
+                        "inputs": {
+                            "images": ["19", 0],
+                            "filename_prefix": "probe/slow"
+                        }
+                    }
+                },
+                {
+                    "create_time": 1795924730042
+                },
+                ["99"]
+            ],
+            [
+                17,
+                "b3435e28-058f-41c4-be41-a49dfd0e9bd1",
+                {
+                    "1": {
+                        "class_type": "EmptyImage",
+                        "inputs": {
+                            "width": 515,
+                            "height": 512,
+                            "batch_size": 4,
+                            "color": 3
+                        }
+                    },
+                    "10": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["1", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "11": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["10", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "12": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["11", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "13": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["12", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "14": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["13", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "15": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["14", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "16": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["15", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "17": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["16", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "18": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["17", 0],
+                            "upscale_method": "lanczos",
+                            "width": 4096,
+                            "height": 4096,
+                            "crop": "disabled"
+                        }
+                    },
+                    "19": {
+                        "class_type": "ImageScale",
+                        "inputs": {
+                            "image": ["18", 0],
+                            "upscale_method": "lanczos",
+                            "width": 1024,
+                            "height": 1024,
+                            "crop": "disabled"
+                        }
+                    },
+                    "99": {
+                        "class_type": "SaveImage",
+                        "inputs": {
+                            "images": ["19", 0],
+                            "filename_prefix": "probe/slow"
+                        }
+                    }
+                },
+                {
+                    "create_time": 1795924730043
+                },
+                ["99"]
+            ]
+        ]
+    }
+}

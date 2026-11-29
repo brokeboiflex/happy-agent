@@ -1,0 +1,12 @@
+{
+    "status": 400,
+    "body": {
+        "error": {
+            "type": "no_prompt",
+            "message": "No prompt provided",
+            "details": "No prompt provided",
+            "extra_info": {}
+        },
+        "node_errors": {}
+    }
+}

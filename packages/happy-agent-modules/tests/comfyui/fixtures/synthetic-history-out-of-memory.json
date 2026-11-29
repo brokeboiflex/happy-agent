@@ -1,0 +1,72 @@
+{
+    "status": 200,
+    "body": {
+        "aacd4d70-5f63-4c99-bbb5-6daf2be43c5c": {
+            "prompt": [
+                13,
+                "aacd4d70-5f63-4c99-bbb5-6daf2be43c5c",
+                {
+                    "1": {
+                        "class_type": "EmptyImage",
+                        "inputs": {
+                            "width": 64,
+                            "height": 64,
+                            "batch_size": 1,
+                            "color": 5
+                        }
+                    },
+                    "2": {
+                        "class_type": "SaveImage",
+                        "inputs": {
+                            "images": ["1", 0],
+                            "filename_prefix": "../../escape"
+                        }
+                    }
+                },
+                {
+                    "client_id": "87978c47dfd34ad79923cc468143ed33",
+                    "create_time": 1795924682929
+                },
+                ["2"]
+            ],
+            "outputs": {},
+            "status": {
+                "status_str": "error",
+                "completed": false,
+                "messages": [
+                    [
+                        "execution_start",
+                        {
+                            "prompt_id": "aacd4d70-5f63-4c99-bbb5-6daf2be43c5c",
+                            "timestamp": 1795924682930
+                        }
+                    ],
+                    [
+                        "execution_cached",
+                        {
+                            "nodes": [],
+                            "prompt_id": "aacd4d70-5f63-4c99-bbb5-6daf2be43c5c",
+                            "timestamp": 1795924682930
+                        }
+                    ],
+                    [
+                        "execution_error",
+                        {
+                            "prompt_id": "aacd4d70-5f63-4c99-bbb5-6daf2be43c5c",
+                            "node_id": "sampler",
+                            "node_type": "KSampler",
+                            "executed": ["1"],
+                            "exception_message": "Allocation on device 0 would exceed allowed memory. (out of memory)\nCurrently allocated     : 22.61 GiB\nRequested               : 2.25 GiB\nDevice limit            : 23.99 GiB\nFree (according to CUDA): 0 bytes\nThis error means you ran out of memory on your GPU.\n\nTIPS: If the workflow worked before you might have accidentally set the batch_size to a large number.",
+                            "exception_type": "torch.OutOfMemoryError",
+                            "traceback": [],
+                            "current_inputs": {},
+                            "current_outputs": ["1", "2"],
+                            "timestamp": 1795924682940
+                        }
+                    ]
+                ]
+            },
+            "meta": {}
+        }
+    }
+}

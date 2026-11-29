@@ -88,6 +88,9 @@ folders. For them and for later ones, `active` says whether there is a mesh to u
 failed request into one sentence for an agent: the node is not configured, is offline and can or
 cannot be woken, or runs a daemon without the mesh or without the procedure.
 
+[ComfyUI](../comfyui/README.md) is built on them too: a node announces its ComfyUI with
+`setService("comfyui", ...)` in its record, and the agents of every node run workflows on it.
+
 ## Waking a node
 
 `wake(ctx, nodeId)` aims at the interfaces in the peer's last record. This node sends from each

@@ -1,0 +1,35 @@
+{
+    "status": 400,
+    "body": {
+        "error": {
+            "type": "prompt_outputs_failed_validation",
+            "message": "Prompt outputs failed validation",
+            "details": "",
+            "extra_info": {}
+        },
+        "node_errors": {
+            "1": {
+                "errors": [
+                    {
+                        "type": "required_input_missing",
+                        "message": "Required input is missing",
+                        "details": "color",
+                        "extra_info": {
+                            "input_name": "color"
+                        }
+                    },
+                    {
+                        "type": "required_input_missing",
+                        "message": "Required input is missing",
+                        "details": "batch_size",
+                        "extra_info": {
+                            "input_name": "batch_size"
+                        }
+                    }
+                ],
+                "dependent_outputs": ["2"],
+                "class_type": "EmptyImage"
+            }
+        }
+    }
+}
