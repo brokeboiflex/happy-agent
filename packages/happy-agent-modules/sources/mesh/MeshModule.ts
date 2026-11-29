@@ -36,6 +36,7 @@ import type {
 import {
     defineMeshRpcMethod,
     MeshRpc,
+    type MeshRpcError,
     type MeshRpcHandler,
     type MeshRpcMethod,
     type MeshRpcRequestOptions,
@@ -195,12 +196,12 @@ export class MeshModule implements AgentModule {
             },
             // Pairing is offered before any peer exists: it is how the first one is added.
             tools: async (toolCtx, scope) => [
-                ...(this.#active ? meshTools(this) : []),
+                ...(this.active ? meshTools(this) : []),
                 ...((await this.#peers.administrator(toolCtx, scope.agent.id))
                     ? meshPairingTools(this, scope.agent.id)
                     : []),
             ],
-            instructions: () => (this.#active ? INSTRUCTIONS : ""),
+            instructions: () => (this.active ? INSTRUCTIONS : ""),
         };
     };
 
@@ -421,9 +422,39 @@ export class MeshModule implements AgentModule {
         }
     }
 
-    /** Tools and instructions exist only while peer messaging is on and names a peer. */
-    get #active(): boolean {
+    /**
+     * Whether there is a mesh to use: peer messaging is on and names a peer. Tools and
+     * instructions, here and in the features built on the mesh, exist only while this holds.
+     */
+    get active(): boolean {
         return this.#peers.enabled && this.#peers.links().length > 0;
+    }
+
+    /** This installation's node ID, the one its peers address it by. */
+    get nodeId(): string | undefined {
+        return this.#peers.nodeId;
+    }
+
+    /**
+     * One sentence for an agent or a person saying why a request to `nodeId` failed and what
+     * would help: the node is not configured, is offline and can or cannot be woken, or runs a
+     * daemon without the mesh or without the procedure that was asked for.
+     */
+    async describeFailure(ctx: Context, nodeId: string, error: MeshRpcError): Promise<string> {
+        if (nodeId === this.#peers.nodeId)
+            return `Node ${nodeId} is this installation; use it directly instead of through the mesh.`;
+        const node = await this.node(ctx, nodeId);
+        if (node === undefined)
+            return `No node with the ID ${nodeId} is configured here. Call list_nodes for the node IDs.`;
+        if (error.code === "peer_offline")
+            return node.wakeable
+                ? `Node ${nodeId} is offline. It can be woken: call wake_node for it, wait until list_nodes shows it online, then try again.`
+                : `Node ${nodeId} is offline, and it has announced no network interface it could be woken through, so it has to be started on that machine.`;
+        if (error.code === "unsupported")
+            return `Node ${nodeId} is connected, but its daemon does not support the mesh. It has to be updated before work or files can be sent to it.`;
+        if (error.code === "unknown_method")
+            return `Node ${nodeId} is online, but its daemon does not offer this feature yet. It has to be updated.`;
+        return `Node ${nodeId} did not answer: ${error.message}`;
     }
 
     /** Send from every local interface on a target's subnet. Reads the interfaces afresh. */

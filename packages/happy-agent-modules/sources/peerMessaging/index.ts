@@ -1,4 +1,5 @@
 export { PeerMessagingModule } from "./PeerMessagingModule.js";
+export { PEER_MAX_FRAME } from "./PeerSession.js";
 export {
     peerMessageSchema,
     peerFrameSchema,

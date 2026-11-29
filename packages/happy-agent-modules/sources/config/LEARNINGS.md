@@ -685,3 +685,13 @@ credentials. It now reports three things and keeps nothing:
   `expires_at`, and Claude's `expiresAt` from the macOS keychain or `.credentials.json`. Grok and
   Claude record no renewal time, so their file's modification time stands in. An API key or a
   missing credential has no login. A setup token has one whose times are unknown.
+
+## What a paired node may reach is a machine setting, and the inbox is a product path
+
+File transfers between a person's own machines needed two things from this module. The folders a
+paired node may read from and write into are `[mesh] transfer_roots`: each absolute, `~`, or
+beginning with `~/`, and the home directory alone when the setting is absent. Like every setting
+that decides what this machine exposes, a checked-in project `happy.toml` cannot set it. Where
+received files arrive when nobody names a destination is `Inbox` in the public folder, beside
+`Generated`, with one folder per sending node; `meshInboxHome` and `meshInboxPath` own that path
+so the transfer module asks for it instead of joining it.

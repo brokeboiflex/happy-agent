@@ -95,3 +95,13 @@ own `happy.toml`, which is how a person restricts the listener too. What the mes
 read from the reach it requested, and the address a listener would bind is read from an
 installation that never listens. Which addresses an invitation offers on a real network is
 tested as a function over fixture records of a Windows machine and a Mac with Tailscale.
+
+## The mesh says why a node did not answer
+
+An agent that hands work or files to a node has to be told why that failed in words it can act
+on: the node is not configured, is offline and can be woken, is offline and cannot, is connected
+without the mesh, or lacks the procedure. Which of these holds depends on the registry, which
+this module owns. `describeFailure` therefore turns a failed request into that one sentence, and
+the features built on the mesh ask for it instead of each reading error codes and wake records
+their own way. `active` and `nodeId` are public for the same reason: those features offer their
+tools only while there is a mesh, and name this node in what they tell a peer.

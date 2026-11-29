@@ -49,6 +49,7 @@ import {
 import { FeedError, FeedModule } from "../feed/index.js";
 import { ViewersModule } from "../viewers/index.js";
 import { MeshModule, MeshPairingError, meshInvitationIdSchema } from "../mesh/index.js";
+import { MeshTransfersModule } from "../meshTransfers/index.js";
 import { NodeSearchModule } from "../nodeSearch/index.js";
 import {
     closeWorkspaceBridgeRequestSchema,
@@ -737,6 +738,7 @@ export class ApiModule implements AgentModule {
     readonly #nodeSearch: NodeSearchModule | undefined;
     readonly #viewers: ViewersModule | undefined;
     readonly #mesh: MeshModule | undefined;
+    readonly #meshTransfers: MeshTransfersModule | undefined;
     readonly #teammates: TeammatesModule | undefined;
     /** The revocation signals each mobile connection already closes on. */
     readonly #mobileConnections = new WeakMap<MobileConnection, Set<AbortSignal>>();
@@ -924,9 +926,11 @@ export class ApiModule implements AgentModule {
         attachments?: AttachmentsModule,
         viewers?: ViewersModule,
         mesh?: MeshModule,
+        meshTransfers?: MeshTransfersModule,
     ) {
         this.#viewers = viewers;
         this.#mesh = mesh;
+        this.#meshTransfers = meshTransfers;
         this.#secretRequests = secretRequests;
         this.#teammates = teammates;
         this.#userEnvironment = userEnvironment;
@@ -1524,6 +1528,37 @@ export class ApiModule implements AgentModule {
                 sendJson(response, 201, await this.#mesh.createInvitation(ctx));
                 return;
             }
+            // --- mesh file transfers: begin ---
+            if (request.method === "GET" && url.pathname === "/v0/mesh/transfers") {
+                sendJson(response, 200, this.#requireMeshTransfers().list());
+                return;
+            }
+            const meshTransfer = /^\/v0\/mesh\/transfers\/([^/]+)\/(files|cancel)$/.exec(
+                url.pathname,
+            );
+            if (meshTransfer !== null && meshTransfer[2] === "files" && request.method === "GET") {
+                const transfers = this.#requireMeshTransfers();
+                const offset = Number(url.searchParams.get("offset") ?? "0");
+                if (!Number.isSafeInteger(offset) || offset < 0)
+                    throw invalidRequest("The offset is invalid.");
+                if (transfers.get(meshTransfer[1]!) === undefined)
+                    throw notFound("The mesh transfer was not found.");
+                sendJson(response, 200, await transfers.files(meshTransfer[1]!, offset));
+                return;
+            }
+            if (
+                meshTransfer !== null &&
+                meshTransfer[2] === "cancel" &&
+                request.method === "POST"
+            ) {
+                const transfers = this.#requireMeshTransfers();
+                await optionalBodyAs(request, meshWakeRequestSchema, "cancel request", 1_024);
+                const transfer = await transfers.cancel(ctx, meshTransfer[1]!);
+                if (transfer === undefined) throw notFound("The mesh transfer was not found.");
+                sendJson(response, 200, { transfer });
+                return;
+            }
+            // --- mesh file transfers: end ---
             if (request.method === "GET" && url.pathname === "/v0/connections") {
                 sendJson(response, 200, await this.#connections.getSnapshot(ctx));
                 return;
@@ -3298,6 +3333,18 @@ export class ApiModule implements AgentModule {
                           this.#journal.appendOutsideMutation("mesh.updated", snapshot);
                       }),
                   ]),
+            // --- mesh file transfers: begin ---
+            // One transfer's whole record after each change; progress at most once a second.
+            ...(this.#meshTransfers === undefined || this.#team.enabled
+                ? []
+                : [
+                      this.#meshTransfers.onUpdated((transfer) => {
+                          this.#journal.appendOutsideMutation("mesh.transfer.updated", {
+                              transfer,
+                          });
+                      }),
+                  ]),
+            // --- mesh file transfers: end ---
             this.#events.subscribe((event) => this.#enqueueAgentEvent(ctx, event)),
             this.#projects.onEvent(async (_eventCtx, event) => {
                 await this.#convertProjectEvent(ctx, event);
@@ -5181,6 +5228,16 @@ export class ApiModule implements AgentModule {
             return;
         }
         await this.#updateAgentMetadata(ctx, parentAgentId, { subagents });
+    }
+
+    /**
+     * The transfer registry of a standalone installation. File paths are the owner's alone, so a
+     * team deployment does not serve it.
+     */
+    #requireMeshTransfers(): MeshTransfersModule {
+        if (this.#meshTransfers === undefined || this.#team.enabled)
+            throw notFound("Mesh file transfers are unavailable.");
+        return this.#meshTransfers;
     }
 
     async #handleAgentRoute(
@@ -11302,6 +11359,9 @@ export class ApiModule implements AgentModule {
                       }),
                 ...(this.#nodeSearch === undefined ? {} : { search: true }),
                 ...(this.#mesh === undefined ? {} : { mesh: true, meshPairing: true }),
+                ...(this.#meshTransfers === undefined || this.#team.enabled
+                    ? {}
+                    : { meshTransfers: true }),
                 dailyUsage: true,
             },
             version: {

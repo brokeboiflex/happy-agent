@@ -3,6 +3,7 @@ import { chmod, mkdir } from "node:fs/promises";
 import { ConnectionsModule } from "../connections/index.js";
 import { PeerMessagingModule } from "../peerMessaging/index.js";
 import { MeshModule } from "../mesh/index.js";
+import { MeshTransfersModule } from "../meshTransfers/index.js";
 import { RunnersModule } from "../runners/index.js";
 
 import {
@@ -189,6 +190,7 @@ export interface HappyAgentRuntimeModules {
     readonly connections: ConnectionsModule;
     readonly peerMessaging: PeerMessagingModule;
     readonly mesh: MeshModule;
+    readonly meshTransfers: MeshTransfersModule;
     readonly runners: RunnersModule;
     readonly contextWindow: ContextWindowModule;
     readonly durableFunctions: DurableFunctionsModule;
@@ -708,6 +710,8 @@ export async function startHappyAgentRuntime(
         );
         const mesh = new MeshModule(config, node, peerMessaging, surfaces, durableFunctions);
         registerShutdown("mesh", async () => await mesh.close());
+        const meshTransfers = new MeshTransfersModule(config, mesh, durableFunctions);
+        registerShutdown("mesh-transfers", async () => await meshTransfers.close());
         registerShutdown(
             "connections",
             async (shutdownCtx) => await connections.close(shutdownCtx),
@@ -860,6 +864,7 @@ export async function startHappyAgentRuntime(
             attachments,
             viewers,
             mesh,
+            meshTransfers,
         );
         api = apiModule;
 
@@ -889,6 +894,7 @@ export async function startHappyAgentRuntime(
             connections,
             peerMessaging,
             mesh,
+            meshTransfers,
             runners,
             durableFunctions,
             events,
@@ -996,6 +1002,8 @@ export async function startHappyAgentRuntime(
             peerMessaging,
             // After peer messaging, whose sessions it rides and whose instructions it extends.
             mesh,
+            // After the mesh, whose procedures it answers and whose instructions it extends.
+            meshTransfers,
             titles,
             activity,
             workspaces,

@@ -198,6 +198,7 @@ import {
     validatePeerMessagingConfig,
     type PeerMessagingConfig,
 } from "./PeerMessagingConfig.js";
+import { meshConfigSchema, validateMeshConfig } from "./MeshConfig.js";
 
 const MAX_PATH_LENGTH = 4_096;
 const MAX_CONFIG_STRING_LENGTH = 16_384;
@@ -697,6 +698,7 @@ const partialValuesSchema = Type.Object(
         ),
         connections: Type.Optional(remoteConnectionsConfigSchema),
         peer_messaging: Type.Optional(peerMessagingConfigSchema),
+        mesh: Type.Optional(meshConfigSchema),
         runners: Type.Optional(runnersConfigSchema),
         execution: Type.Optional(executionConfigSchema),
         docker: Type.Optional(dockerInputSchema),
@@ -1119,6 +1121,7 @@ const resolvedValuesSchema = Type.Object(
         ),
         connections: Type.Optional(remoteConnectionsConfigSchema),
         peer_messaging: Type.Optional(peerMessagingConfigSchema),
+        mesh: Type.Optional(meshConfigSchema),
         runners: Type.Optional(runnersConfigSchema),
         execution: Type.Optional(executionConfigSchema),
         docker: Type.Optional(
@@ -2001,6 +2004,37 @@ export class ConfigModule implements AgentModule {
     /** The public root for Surface chat folders, beside the task and bot folders. */
     get surfacesHome(): string {
         return join(this.configuration.paths.publicHome, "Surfaces");
+    }
+
+    /**
+     * Where files a paired node sends arrive when no destination is named, beside `Generated`.
+     * Each sending node has a folder of its own inside it.
+     */
+    get meshInboxHome(): string {
+        return join(this.configuration.paths.publicHome, "Inbox");
+    }
+
+    /** One sending node's folder in the inbox. The name is the caller's to make legal here. */
+    meshInboxPath(folderName: string): string {
+        if (
+            folderName === "" ||
+            folderName === "." ||
+            folderName === ".." ||
+            /[\\/]/u.test(folderName)
+        )
+            throw new Error("The mesh inbox folder name cannot name a folder.");
+        return join(this.meshInboxHome, folderName);
+    }
+
+    /**
+     * The folders file transfers with paired nodes may read from and write into, absolute, as
+     * `[mesh] transfer_roots` lists them. Omitted, it is this machine's home directory alone.
+     */
+    get meshTransferRoots(): readonly string[] {
+        const home = homedir();
+        return (this.configuration.values.mesh?.transfer_roots ?? ["~"]).map((root) =>
+            root === "~" ? home : root.startsWith("~/") ? join(home, root.slice(2)) : resolve(root),
+        );
     }
 
     /** Installed global skills live on this daemon's machine, independently of its config home. */
@@ -4984,6 +5018,7 @@ export function parseHappyAgentConfigToml(source: string): {
         "api",
         "connections",
         "peer_messaging",
+        "mesh",
         "defaults",
         "docker",
         "runners",
@@ -5044,6 +5079,7 @@ export function parseHappyAgentConfigToml(source: string): {
         ...(table.api === undefined ? {} : { api: table.api }),
         ...(table.connections === undefined ? {} : { connections: table.connections }),
         ...(table.peer_messaging === undefined ? {} : { peer_messaging: table.peer_messaging }),
+        ...(table.mesh === undefined ? {} : { mesh: table.mesh }),
         ...(runners === undefined ? {} : { runners }),
         ...(execution === undefined ? {} : { execution }),
         ...(harnesses === undefined ? {} : { harnesses }),
@@ -5294,6 +5330,7 @@ function mergeValues(...partials: readonly PartialValues[]): HappyAgentConfigVal
                 partial.peer_messaging,
             );
         }
+        if (partial.mesh !== undefined) merged.mesh = { ...merged.mesh, ...partial.mesh };
         if (partial.runners !== undefined) {
             merged.runners = {
                 ...(merged.runners?.default === undefined
@@ -5447,6 +5484,7 @@ function mergeValues(...partials: readonly PartialValues[]): HappyAgentConfigVal
     if (merged.runners !== undefined) merged.runners = validateRunners(merged.runners, merged);
     if (merged.execution !== undefined) validateExecution(merged);
     if (merged.peer_messaging !== undefined) validatePeerMessagingConfig(merged.peer_messaging);
+    if (merged.mesh !== undefined) validateMeshConfig(merged.mesh);
     if (!Value.Check(happyAgentConfigValuesSchema, merged)) {
         throw new Error("The merged Happy Agent configuration is invalid.");
     }
@@ -6112,6 +6150,8 @@ function withoutProjectMachineSettings(values: PartialValues): PartialValues {
         telegram: _telegram,
         connections: _connections,
         peer_messaging: _peerMessaging,
+        // Which folders a paired node may read and write is this machine's owner's decision.
+        mesh: _mesh,
         runners: _runners,
         // Which Linux user runs this machine's work is the machine owner's decision alone: a
         // checked-in file that picked the user would pick what every command may reach.
