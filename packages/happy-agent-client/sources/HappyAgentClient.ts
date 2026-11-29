@@ -7,6 +7,11 @@ import {
     type ReorderConnectionResponse,
 } from "./protocol/connections.js";
 import type { RunnerListResponse } from "./protocol/runners.js";
+import {
+    meshNodeIdSchema,
+    type MeshNodeListResponse,
+    type MeshWakeResponse,
+} from "./protocol/mesh.js";
 import type {
     ArtifactSecretActionRequest,
     ArtifactSecretActionResponse,
@@ -523,6 +528,31 @@ export class HappyAgentClient {
     /** `GET /v0/runners` — the configured runners; older daemons answer `404`. */
     async listRunners(options: RequestOptions = {}): Promise<RunnerListResponse> {
         return await this.#json({ method: "GET", path: "v0/runners", signal: options.signal });
+    }
+
+    /**
+     * `GET /v0/mesh/nodes` — this node and every configured peer, with link state and the last
+     * record each announced. Daemons without the mesh answer `404`; health says so first.
+     */
+    async listMeshNodes(options: RequestOptions = {}): Promise<MeshNodeListResponse> {
+        return await this.#json({ method: "GET", path: "v0/mesh/nodes", signal: options.signal });
+    }
+
+    /**
+     * `POST /v0/mesh/nodes/:nodeId/wake` — send Wake-on-LAN magic packets for a peer, from
+     * this daemon and through its online peers. Resolves with who sent what, or with the
+     * reason nothing was sent; an unknown node ID rejects with `404`.
+     */
+    async wakeMeshNode(nodeId: string, options: RequestOptions = {}): Promise<MeshWakeResponse> {
+        if (!Value.Check(meshNodeIdSchema, nodeId)) {
+            throw new Error("The mesh node ID is invalid.");
+        }
+        return await this.#json({
+            method: "POST",
+            path: `v0/mesh/nodes/${nodeId}/wake`,
+            json: {},
+            signal: options.signal,
+        });
     }
 
     /** `POST /v0/connections/:id/reorder` — guarded by the complete roster's version. */

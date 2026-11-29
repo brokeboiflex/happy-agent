@@ -353,6 +353,16 @@ connected), its runner `protocol`, `since`, and the last disconnection `reason`.
 transport addresses never appear. Runners require protocol 26: older daemons answer `404`, so
 treat runners as unavailable there.
 
+The mesh, this installation and its configured peer nodes, is read with `listMeshNodes()` and
+followed through the typed `mesh.updated` event, which carries the complete `{ nodes, version }`
+registry after a peer session opens or closes, a node announces a different record, or the peers
+change. Keep the greater UUIDv7 version across list responses and events. Each node reports
+`online`, `since`, the `record` it last announced (kept while it is offline, `null` before its
+first), and whether it is `wakeable`. `wakeMeshNode(nodeId)` sends Wake-on-LAN magic packets from
+the daemon and through its online peers, and resolves with who sent what or the reason nothing
+was sent; `sent` alone says whether a packet left. The mesh does not move the protocol number:
+a daemon that serves it reports `capabilities.mesh` from health, and older daemons answer `404`.
+
 Provider-account usage is read with `getUsage()` and, from protocol 29, followed live: the typed
 `provider.usage.updated` event carries one account's complete entry state — the reading,
 `checkedAt`, `error`, `refreshedAt`, `refreshError`, `retryAt`, and `refreshing` — after every

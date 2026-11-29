@@ -97,6 +97,7 @@ import { storedUserSettingSchema } from "./userSettings.js";
 import { mobileConnectorSchema } from "./mobileConnector.js";
 import type { SlashCommand } from "./slashCommands.js";
 import { connectionListResponseSchema } from "./connections.js";
+import { meshNodeListResponseSchema } from "./mesh.js";
 import { runnerListResponseSchema } from "./runners.js";
 import type { SkillsUpdatedPayload } from "./skills.js";
 import type { PluginsUpdatedPayload } from "./plugins.js";
@@ -743,6 +744,10 @@ export type ConfigUpdatedPayload = Record<string, never>;
 export const connectionsUpdatedPayloadSchema = Type.Required(connectionListResponseSchema);
 export type ConnectionsUpdatedPayload = Static<typeof connectionsUpdatedPayloadSchema>;
 
+/** Complete mesh registry replacement; keep the greater version across snapshots and events. */
+export const meshUpdatedPayloadSchema = meshNodeListResponseSchema;
+export type MeshUpdatedPayload = Static<typeof meshUpdatedPayloadSchema>;
+
 /** Complete runner list replacement; keep the greater version across snapshots and events. */
 export const runnersUpdatedPayloadSchema = runnerListResponseSchema;
 export type RunnersUpdatedPayload = Static<typeof runnersUpdatedPayloadSchema>;
@@ -889,6 +894,7 @@ export type HappyAgentEvent =
     | EventEnvelope<"config.updated", ConfigUpdatedPayload>
     | EventEnvelope<"connections.updated", ConnectionsUpdatedPayload>
     | EventEnvelope<"runners.updated", RunnersUpdatedPayload>
+    | EventEnvelope<"mesh.updated", MeshUpdatedPayload>
     | EventEnvelope<"provider.usage.updated", ProviderUsageUpdatedPayload>
     | EventEnvelope<"profile.updated", ProfileUpdatedPayload>
     | EventEnvelope<"cloud.updated", CloudUpdatedPayload>

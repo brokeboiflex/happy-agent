@@ -225,6 +225,11 @@ export const healthResponseSchema = Type.Object({
              */
             viewers: Type.Optional(Type.Boolean()),
             /**
+             * True when the daemon serves `/v0/mesh/nodes` and emits `mesh.updated`, under Mesh.
+             * Detect the mesh by this flag; it does not move the protocol number.
+             */
+            mesh: Type.Optional(Type.Boolean()),
+            /**
              * True when the daemon serves `POST /v0/artifacts/:artifactId/versions/:number/actions`
              * for `secret` actions and offers `request_secret`; enable `secret` actions only then.
              */
