@@ -8,8 +8,14 @@ import {
 } from "./protocol/connections.js";
 import type { RunnerListResponse } from "./protocol/runners.js";
 import {
+    meshInvitationIdSchema,
     meshNodeIdSchema,
+    type MeshInvitationCancelResponse,
+    type MeshInvitationCreateResponse,
+    type MeshInvitationListResponse,
     type MeshNodeListResponse,
+    type MeshNodeRemoveResponse,
+    type MeshPairingAcceptResponse,
     type MeshWakeResponse,
 } from "./protocol/mesh.js";
 import type {
@@ -551,6 +557,87 @@ export class HappyAgentClient {
             method: "POST",
             path: `v0/mesh/nodes/${nodeId}/wake`,
             json: {},
+            signal: options.signal,
+        });
+    }
+
+    /**
+     * `POST /v0/mesh/pairing/invitations` — open an invitation for one other device and get
+     * its pairing code. The code is a one-time secret, valid until `invitation.expiresAt` and
+     * returned only by this call. Daemons without `capabilities.meshPairing` answer `404`.
+     */
+    async createMeshInvitation(
+        options: RequestOptions = {},
+    ): Promise<MeshInvitationCreateResponse> {
+        return await this.#json({
+            method: "POST",
+            path: "v0/mesh/pairing/invitations",
+            json: {},
+            signal: options.signal,
+        });
+    }
+
+    /** `GET /v0/mesh/pairing/invitations` — the invitations that can still be used. */
+    async listMeshInvitations(options: RequestOptions = {}): Promise<MeshInvitationListResponse> {
+        return await this.#json({
+            method: "GET",
+            path: "v0/mesh/pairing/invitations",
+            signal: options.signal,
+        });
+    }
+
+    /**
+     * `DELETE /v0/mesh/pairing/invitations/:invitationId` — close an invitation before it is
+     * used. One that already ended, by use, expiry, or an earlier cancel, rejects with `404`.
+     */
+    async cancelMeshInvitation(
+        invitationId: string,
+        options: RequestOptions = {},
+    ): Promise<MeshInvitationCancelResponse> {
+        if (!Value.Check(meshInvitationIdSchema, invitationId)) {
+            throw new Error("The invitation ID is invalid.");
+        }
+        return await this.#json({
+            method: "DELETE",
+            path: `v0/mesh/pairing/invitations/${invitationId}`,
+            signal: options.signal,
+        });
+    }
+
+    /**
+     * `POST /v0/mesh/pairing/accept` — join the device that created a pairing code. Resolves
+     * with the node that was joined once it is saved and its link started. A code that cannot
+     * be used rejects with the error's `code` and a `reason` in its body: `invalid_code`,
+     * `unsupported_code`, `expired`, `closed`, `refused`, `unreachable`, `rate_limited`,
+     * `same_node`, `configured`, or `connected`.
+     */
+    async acceptMeshInvitation(
+        code: string,
+        options: RequestOptions = {},
+    ): Promise<MeshPairingAcceptResponse> {
+        return await this.#json({
+            method: "POST",
+            path: "v0/mesh/pairing/accept",
+            json: { code },
+            signal: options.signal,
+        });
+    }
+
+    /**
+     * `DELETE /v0/mesh/nodes/:nodeId` — forget a peer here and ask it to forget this node.
+     * `peerForgot` is false when the other side could not be told. A peer whose `source` is
+     * `config` rejects with `409 conflict`; an unknown node ID rejects with `404`.
+     */
+    async removeMeshNode(
+        nodeId: string,
+        options: RequestOptions = {},
+    ): Promise<MeshNodeRemoveResponse> {
+        if (!Value.Check(meshNodeIdSchema, nodeId)) {
+            throw new Error("The mesh node ID is invalid.");
+        }
+        return await this.#json({
+            method: "DELETE",
+            path: `v0/mesh/nodes/${nodeId}`,
             signal: options.signal,
         });
     }

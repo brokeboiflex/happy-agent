@@ -4,10 +4,19 @@ import { describe, expect, it } from "vitest";
 import { HappyAgentClient } from "../sources/HappyAgentClient.js";
 import { healthResponseSchema } from "../sources/protocol/daemon.js";
 import { meshUpdatedPayloadSchema, type HappyAgentEvent } from "../sources/protocol/events.js";
+import { HappyAgentApiError } from "../sources/HappyAgentApiError.js";
 import {
+    meshInvitationCancelResponseSchema,
+    meshInvitationCreateResponseSchema,
+    meshInvitationListResponseSchema,
     meshNodeListResponseSchema,
+    meshNodeRemoveResponseSchema,
+    meshPairingAcceptResponseSchema,
     meshWakeResponseSchema,
+    type MeshInvitationCreateResponse,
     type MeshNodeListResponse,
+    type MeshNodeRemoveResponse,
+    type MeshPairingAcceptResponse,
     type MeshWakeResponse,
 } from "../sources/protocol/mesh.js";
 
@@ -76,6 +85,32 @@ const woken: MeshWakeResponse = {
             ],
         },
     ],
+};
+
+const created: MeshInvitationCreateResponse = {
+    invitation: {
+        invitationId: "TA2pURd831F31XaEZis-Jw",
+        nodeId: "mac",
+        name: "Steve's Mac",
+        createdAt: 1764400000000,
+        expiresAt: 1764400600000,
+        addresses: ["100.72.10.5:24780", "192.168.1.20:24780"],
+        loopbackOnly: false,
+    },
+    code: "HPAIR1D4G2J8EXAMPLE",
+};
+const accepted: MeshPairingAcceptResponse = {
+    nodeId: "mac",
+    name: "Steve's Mac",
+    address: "100.72.10.5:24780",
+    online: true,
+};
+const removed: MeshNodeRemoveResponse = {
+    nodeId: "pc",
+    removed: true,
+    peerForgot: false,
+    peerOutcome: "unreachable",
+    message: "Node pc was removed here. It could not be told.",
 };
 
 function client(answer: (url: string, init: RequestInit | undefined) => Response) {
@@ -154,6 +189,103 @@ describe("the mesh", () => {
         expect(Value.Check(meshUpdatedPayloadSchema, { nodes: [] })).toBe(false);
     });
 
+    it("says where each peer comes from and whether it can be removed, when the daemon knows", () => {
+        const marked = structuredClone(registry) as MeshNodeListResponse;
+        marked.nodes[1] = { ...marked.nodes[1]!, source: "pairing", removable: true };
+        expect(Value.Check(meshNodeListResponseSchema, marked)).toBe(true);
+        // A daemon without pairing sends neither field, and a later one may name a new source.
+        expect(Value.Check(meshNodeListResponseSchema, registry)).toBe(true);
+        marked.nodes[1] = { ...marked.nodes[1]!, source: "provisioned", removable: false };
+        expect(Value.Check(meshNodeListResponseSchema, marked)).toBe(true);
+        expect(
+            Value.Check(meshNodeListResponseSchema, {
+                ...registry,
+                nodes: [{ ...registry.nodes[1], removable: "yes" }],
+            }),
+        ).toBe(false);
+    });
+
+    it("opens, lists, and cancels invitations", async () => {
+        expect(Value.Check(meshInvitationCreateResponseSchema, created)).toBe(true);
+        const { instance, requests } = client((url, init) =>
+            init?.method === "POST"
+                ? Response.json(created, { status: 201 })
+                : init?.method === "DELETE"
+                  ? Response.json({
+                        invitationId: created.invitation.invitationId,
+                        cancelled: true,
+                    })
+                  : Response.json({ invitations: [created.invitation] }),
+        );
+        await expect(instance.createMeshInvitation()).resolves.toEqual(created);
+        const listed = await instance.listMeshInvitations();
+        expect(Value.Check(meshInvitationListResponseSchema, listed)).toBe(true);
+        // The code is returned once; a listed invitation never carries it.
+        expect(JSON.stringify(listed)).not.toContain(created.code);
+        const cancelled = await instance.cancelMeshInvitation(created.invitation.invitationId);
+        expect(Value.Check(meshInvitationCancelResponseSchema, cancelled)).toBe(true);
+        expect(requests).toEqual([
+            { url: "http://main/v0/mesh/pairing/invitations", method: "POST", body: {} },
+            { url: "http://main/v0/mesh/pairing/invitations", method: "GET", body: undefined },
+            {
+                url: "http://main/v0/mesh/pairing/invitations/TA2pURd831F31XaEZis-Jw",
+                method: "DELETE",
+                body: undefined,
+            },
+        ]);
+        await expect(instance.cancelMeshInvitation("../nodes/pc")).rejects.toThrow(
+            "invitation ID is invalid",
+        );
+        expect(requests).toHaveLength(3);
+    });
+
+    it("joins the device that created a code, and reports why a code cannot be used", async () => {
+        expect(Value.Check(meshPairingAcceptResponseSchema, accepted)).toBe(true);
+        const { instance, requests } = client(() => Response.json(accepted));
+        await expect(instance.acceptMeshInvitation(created.code)).resolves.toEqual(accepted);
+        expect(requests).toEqual([
+            {
+                url: "http://main/v0/mesh/pairing/accept",
+                method: "POST",
+                body: { code: created.code },
+            },
+        ]);
+        const refusing = client(() =>
+            Response.json(
+                {
+                    error: "This pairing code has expired. Create a new one on the other device.",
+                    code: "invalid_invitation",
+                    reason: "expired",
+                },
+                { status: 400 },
+            ),
+        );
+        const failure = await refusing.instance
+            .acceptMeshInvitation(created.code)
+            .catch((error) => error);
+        expect(failure).toBeInstanceOf(HappyAgentApiError);
+        expect(failure).toMatchObject({
+            status: 400,
+            code: "invalid_invitation",
+            body: { reason: "expired" },
+        });
+    });
+
+    it("removes a node and says whether the other side forgot too", async () => {
+        expect(Value.Check(meshNodeRemoveResponseSchema, removed)).toBe(true);
+        // An outcome a later daemon adds is still a readable answer; `peerForgot` decides.
+        expect(
+            Value.Check(meshNodeRemoveResponseSchema, { ...removed, peerOutcome: "queued" }),
+        ).toBe(true);
+        const { instance, requests } = client(() => Response.json(removed));
+        await expect(instance.removeMeshNode("pc")).resolves.toEqual(removed);
+        expect(requests).toEqual([
+            { url: "http://main/v0/mesh/nodes/pc", method: "DELETE", body: undefined },
+        ]);
+        await expect(instance.removeMeshNode("../pairing")).rejects.toThrow("node ID is invalid");
+        expect(requests).toHaveLength(1);
+    });
+
     it("is detected through a health capability, which older daemons omit", () => {
         const health = {
             healthy: true,
@@ -167,6 +299,16 @@ describe("the mesh", () => {
         );
         expect(
             Value.Check(healthResponseSchema, { ...health, capabilities: { mesh: "yes" } }),
+        ).toBe(false);
+        // Pairing is its own flag: a daemon may serve the mesh without it.
+        expect(
+            Value.Check(healthResponseSchema, {
+                ...health,
+                capabilities: { mesh: true, meshPairing: true },
+            }),
+        ).toBe(true);
+        expect(
+            Value.Check(healthResponseSchema, { ...health, capabilities: { meshPairing: 1 } }),
         ).toBe(false);
     });
 });

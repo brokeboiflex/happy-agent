@@ -363,6 +363,18 @@ the daemon and through its online peers, and resolves with who sent what or the 
 was sent; `sent` alone says whether a packet left. The mesh does not move the protocol number:
 a daemon that serves it reports `capabilities.mesh` from health, and older daemons answer `404`.
 
+Two devices are joined with one code. On the device that invites, `createMeshInvitation()` returns
+`{ invitation, code }`: show `code` to the person, as text or a QR code, and nowhere else, because
+it is a one-time secret until `invitation.expiresAt`. On the other device,
+`acceptMeshInvitation(code)` resolves with the `nodeId`, `name`, and `address` it joined and
+whether the link is already `online`; the new peer then arrives through `mesh.updated` on both
+sides. `listMeshInvitations()` and `cancelMeshInvitation(invitationId)` manage codes that are
+still open. `removeMeshNode(nodeId)` forgets a peer and asks it to forget this device, and
+`peerForgot` says whether it did. Each peer in the registry carries `source` and `removable`:
+offer removal only where `removable` is true, since a peer from the person's `happy.toml` is
+refused with `409`. A rejected call carries a stable `reason` in `error.body` beside its `code`.
+Offer all of this only when health reports `capabilities.meshPairing`.
+
 Provider-account usage is read with `getUsage()` and, from protocol 29, followed live: the typed
 `provider.usage.updated` event carries one account's complete entry state — the reading,
 `checkedAt`, `error`, `refreshedAt`, `refreshError`, `retryAt`, and `refreshing` — after every

@@ -74,6 +74,17 @@ export const meshNodeSchema = Type.Object({
     recordedAt: Nullable(timestampSchema),
     /** Whether `record` lists an interface a magic packet can be aimed at. */
     wakeable: Type.Boolean(),
+    /**
+     * Where a peer's settings come from: `config` for the person's own `happy.toml`, `pairing`
+     * for a device joined through an invitation, `runtime` for one an administration tool added.
+     * Absent for this node and on daemons without pairing; newer daemons may name more.
+     */
+    source: Type.Optional(Type.String()),
+    /**
+     * Whether `removeMeshNode` can remove this peer: false for `config` peers. Absent for this
+     * node, and on daemons without pairing, which cannot remove any.
+     */
+    removable: Type.Optional(Type.Boolean()),
 });
 export type MeshNode = Static<typeof meshNodeSchema>;
 
@@ -129,3 +140,80 @@ export const meshWakeResponseSchema = Type.Object({
     attempts: Type.Array(meshWakeAttemptSchema),
 });
 export type MeshWakeResponse = Static<typeof meshWakeResponseSchema>;
+
+/** The public name of an invitation: 22 base64url characters. It is not the pairing code. */
+export const meshInvitationIdSchema = Type.String({ pattern: "^[A-Za-z0-9_-]{22}$" });
+export type MeshInvitationId = Static<typeof meshInvitationIdSchema>;
+
+/** One open invitation to join this node, described under Mesh pairing. */
+export const meshInvitationSchema = Type.Object({
+    invitationId: meshInvitationIdSchema,
+    /** The inviting node: the daemon that answered. */
+    nodeId: meshNodeIdSchema,
+    name: Type.String(),
+    createdAt: timestampSchema,
+    expiresAt: timestampSchema,
+    /** `host:port` of every address the code offers, in the order a joiner tries them. */
+    addresses: Type.Array(Type.String()),
+    /** True when every address names this machine alone, so no other machine can use the code. */
+    loopbackOnly: Type.Boolean(),
+});
+export type MeshInvitation = Static<typeof meshInvitationSchema>;
+
+/** `POST /v0/mesh/pairing/invitations` */
+export const meshInvitationCreateResponseSchema = Type.Object({
+    invitation: meshInvitationSchema,
+    /**
+     * The pairing code to paste or scan on the other device. It is a one-time secret, returned
+     * only here: never log it, and show it only to the person who asked for it.
+     */
+    code: Type.String(),
+});
+export type MeshInvitationCreateResponse = Static<typeof meshInvitationCreateResponseSchema>;
+
+/** `GET /v0/mesh/pairing/invitations` — the invitations that can still be used, oldest first. */
+export const meshInvitationListResponseSchema = Type.Object({
+    invitations: Type.Array(meshInvitationSchema),
+});
+export type MeshInvitationListResponse = Static<typeof meshInvitationListResponseSchema>;
+
+/** `DELETE /v0/mesh/pairing/invitations/:invitationId` */
+export const meshInvitationCancelResponseSchema = Type.Object({
+    invitationId: meshInvitationIdSchema,
+    cancelled: Type.Literal(true),
+});
+export type MeshInvitationCancelResponse = Static<typeof meshInvitationCancelResponseSchema>;
+
+/** `POST /v0/mesh/pairing/accept` */
+export const meshPairingAcceptRequestSchema = Type.Object({
+    /** The pairing code exactly as it was copied; case, spaces, and line breaks do not matter. */
+    code: Type.String({ minLength: 1, maxLength: 1024 }),
+});
+export type MeshPairingAcceptRequest = Static<typeof meshPairingAcceptRequestSchema>;
+
+export const meshPairingAcceptResponseSchema = Type.Object({
+    /** The node this daemon is now paired with. */
+    nodeId: meshNodeIdSchema,
+    name: Type.String(),
+    /** The `host:port` that answered, which this daemon dials from now on. */
+    address: Type.String(),
+    /** Whether the link was already up when the daemon answered; `mesh.updated` follows it. */
+    online: Type.Boolean(),
+});
+export type MeshPairingAcceptResponse = Static<typeof meshPairingAcceptResponseSchema>;
+
+/** `DELETE /v0/mesh/nodes/:nodeId` */
+export const meshNodeRemoveResponseSchema = Type.Object({
+    nodeId: meshNodeIdSchema,
+    removed: Type.Literal(true),
+    /** Whether the other installation forgot this one too. */
+    peerForgot: Type.Boolean(),
+    /**
+     * `forgot`; `unreachable` when it could not be asked; or `kept` when its own `happy.toml`
+     * names this node. Newer daemons may report more; `peerForgot` alone decides.
+     */
+    peerOutcome: Type.String(),
+    /** One human-readable sentence saying what happened. */
+    message: Type.String(),
+});
+export type MeshNodeRemoveResponse = Static<typeof meshNodeRemoveResponseSchema>;

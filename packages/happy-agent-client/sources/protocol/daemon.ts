@@ -230,6 +230,11 @@ export const healthResponseSchema = Type.Object({
              */
             mesh: Type.Optional(Type.Boolean()),
             /**
+             * True when the daemon serves `/v0/mesh/pairing/...` and `DELETE /v0/mesh/nodes/:nodeId`,
+             * under Mesh pairing. Offer adding and removing a device only then.
+             */
+            meshPairing: Type.Optional(Type.Boolean()),
+            /**
              * True when the daemon serves `POST /v0/artifacts/:artifactId/versions/:number/actions`
              * for `secret` actions and offers `request_secret`; enable `secret` actions only then.
              */
