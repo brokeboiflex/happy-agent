@@ -16184,6 +16184,12 @@ and announces a changed record, so a rotated private Wi-Fi MAC address replaces 
 Reading the registry describes this machine on first use: the GPU list can be empty in the first
 answer and arrive a moment later with a `mesh.updated` event.
 
+A node whose ComfyUI answers carries `services.comfyui` in its record: ComfyUI's `version`, its
+`devices` with `name`, `type`, and `vramBytes`, and its installed model files by kind in
+`models`, each with `kind`, `names`, `total`, and `truncated`. The property is absent while no
+ComfyUI answers there. "ComfyUI" in `API_P2P.md` describes the shape, its bounds, and when a node
+announces it. A client that does not know it ignores it, as it ignores every unknown service.
+
 `version` is a UUIDv7 naming the complete registry. It advances whenever anything in `nodes`
 changes, and a daemon start mints a new one, because link state begins again. The registry is
 not included in bootstrap. To close the snapshot/stream race, clients obtain an event cursor,

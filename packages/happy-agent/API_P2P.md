@@ -622,6 +622,160 @@ shares" in `API.md` describes: only below its transfer roots, never inside its p
 settings, or credential stores, judged on the path with every link resolved. The pair token proves
 which installation asks; it does not widen that policy.
 
+### ComfyUI
+
+A node whose machine runs ComfyUI lends it to the agents of its peers. An agent asks for an image
+or runs a workflow; the node next to ComfyUI fetches the input files, queues the workflow, follows
+it, and stages what it saved; the asking node fetches those files back with the file transfers
+above. Five procedures carry it. A node without this feature answers them with `unknown_method`.
+
+A node looks for ComfyUI on its own machine only once it has a peer, or its owner set
+`[comfyui] url` or `enabled = true` in its `happy.toml`. It asks `GET /system_stats` at the
+configured `url`, or else at `http://127.0.0.1:8188` and then `http://127.0.0.1:8000`, once a
+minute until one answers and every 30 seconds while it does. It never starts or installs ComfyUI.
+`enabled = false` turns the feature off on that node: it neither looks nor offers the tools,
+`comfyui.describe` answers that nothing is available, and `comfyui.start` refuses new runs. While ComfyUI answers, the node's record carries
+`services.comfyui`:
+
+```json
+{
+    "comfyui": {
+        "version": "0.46.0",
+        "devices": [
+            {
+                "name": "cuda:0 NVIDIA GeForce RTX 4090 : cudaMallocAsync",
+                "type": "cuda",
+                "vramBytes": 25756696576
+            }
+        ],
+        "models": [
+            {
+                "kind": "checkpoints",
+                "names": ["sd_xl_base_1.0.safetensors", "flux1-schnell-fp8.safetensors"],
+                "total": 2,
+                "truncated": false
+            }
+        ]
+    }
+}
+```
+
+`version`, `devices`, and their `name` and `type` are ComfyUI's own; `vramBytes` is `null` when it
+does not say. `devices` has at most 8 entries. `models` lists the model folders `checkpoints`,
+`diffusion_models`, `loras`, `vae`, `text_encoders`, `controlnet`, `upscale_models`, and
+`background_removal` that hold at least one file, at most 16 kinds. `names` are file names exactly
+as ComfyUI lists them, sorted, to be passed back unchanged; at most 100 per kind, and fewer when
+the whole description would exceed 32 KiB of JSON, the longest list being shortened first.
+`total` counts every file of that kind and `truncated` says whether `names` lost any. Free memory
+and the queue change too often for a record and are read with `comfyui.describe`. When ComfyUI
+refuses connections, or misses two looks in a row, the node announces a record without
+`comfyui`. A receiver that cannot read `services.comfyui` drops that property alone and keeps the
+rest of the record.
+
+`comfyui.describe` takes `{}` or `{ "kind": "embeddings" }` and answers what the node's ComfyUI
+has right now:
+
+```json
+{
+    "available": true,
+    "comfyui": {
+        "version": "0.46.0",
+        "devices": [
+            {
+                "name": "cuda:0 NVIDIA GeForce RTX 4090 : cudaMallocAsync",
+                "type": "cuda",
+                "vramBytes": 25756696576,
+                "vramFreeBytes": 23001563136
+            }
+        ],
+        "queue": { "running": 1, "pending": 0 },
+        "models": []
+    }
+}
+```
+
+or `{ "available": false, "message": "..." }`. `queue` counts the prompts ComfyUI runs and holds,
+from every client. `models` is shaped as in the record, with at most 200 names per kind within
+80 KiB; `kind` asks for that one folder by ComfyUI's name instead of the usual ones.
+
+`comfyui.start` asks the node to run one workflow on its ComfyUI:
+
+```json
+{
+    "jobId": "jz4a98xxat96iws9zmbrgj3a",
+    "workflow": {
+        "1": { "class_type": "LoadImage", "inputs": { "image": "" } },
+        "2": {
+            "class_type": "SaveImage",
+            "inputs": { "images": ["1", 0], "filename_prefix": "happy/knight" }
+        }
+    },
+    "inputFiles": [{ "nodeId": "1", "input": "image", "path": "/Users/steve/game/art/knight.png" }]
+}
+```
+
+`jobId` is a cuid2 the asking node chose; it names the job on both nodes for good, and asking
+again with the same one starts nothing new. `workflow` is in ComfyUI's API format, 1–500 nodes,
+and the request must fit one frame. `inputFiles`, at most 16, are absolute paths on the asking
+node: the answering node fetches each one from it with `transfer.*`, under the asking node's own
+policy, uploads it into ComfyUI's input folder under `happy/` with a name made from its SHA-256
+and its own name, and sets that input of that node to the name ComfyUI stored it under. The
+result is `{ "accepted": true }` or
+`{ "accepted": false, "code": "unavailable", "message": "..." }` when the node has no ComfyUI
+answering or the feature is off; later installations may add codes. An accepted run is recorded
+durably and continues across restarts of the answering daemon. Its prompt ID is chosen and stored
+before ComfyUI is asked, so a restart never queues the same workflow twice.
+
+`comfyui.status` takes `{ "jobId", "seenRevision"?, "waitMs"? }` and `comfyui.cancel` takes
+`{ "jobId" }`; both answer alike:
+
+```json
+{
+    "known": true,
+    "state": "completed",
+    "revision": 1795924731002,
+    "progress": null,
+    "staging": "C:\\Users\\steve\\Happy\\Inbox\\mac\\ComfyUI\\jz4a98xxat96iws9zmbrgj3a",
+    "files": [
+        {
+            "file": "1.png",
+            "nodeId": "2",
+            "source": "happy/knight_00001_.png",
+            "size": 439,
+            "sha256": "ab6b31213aca82ee7b2d2d89d72fb29178804090c24f44012d1c268df4094b7f"
+        }
+    ],
+    "filesNotStaged": 0,
+    "errorCode": null,
+    "error": null
+}
+```
+
+or `{ "known": false }` when the answering node has no run with that ID from the asking node.
+`state` is `preparing` (fetching and uploading inputs), `queued`, `running`, `collecting`
+(downloading what ComfyUI saved), `completed`, `failed`, or `cancelled`. `revision` changes
+whenever anything else does; with `waitMs`, 0–60,000, the answer waits until it differs from
+`seenRevision` or the run has ended. `progress` is a sentence, such as the node that runs and its
+step count, or `null`. `files` are the files of type `output` the workflow's nodes saved, at most
+64, downloaded from ComfyUI into `staging`, a folder the asking node fetches with
+`transfer.fetch`; `filesNotStaged` counts the rest, which stay in ComfyUI's output folder like the
+originals. `errorCode` is `rejected` (ComfyUI refused the workflow; `error` names each node, input,
+and value it refused and the values it has there), `execution_error`, `out_of_memory`,
+`interrupted` (stopped in ComfyUI itself), `no_output` (nothing was saved), `lost` (ComfyUI no
+longer knows the prompt), `unreachable`, `input`, `cancelled`, or `failed`; later installations may
+add codes, and `error` is always a sentence for the asking agent. `comfyui.cancel` takes the
+prompt out of ComfyUI's queue or interrupts only that prompt, removes what was staged, and answers
+with the run as it stands; a run that had already ended is returned unchanged.
+
+`comfyui.release` takes `{ "jobId" }` once the asking node has its files and answers
+`{ "released": true }` after deleting the staged copies, or `{ "released": false }` for a run that
+is unknown or has not ended. Staged files nobody released are deleted when the daemon starts a day or more after the run
+ended, and with the run's record once it is older than the node's 100 most recent finished runs.
+
+The answering node talks to ComfyUI over plain HTTP without an `Origin` or `Sec-Fetch-Site`
+header, which a loopback ComfyUI refuses when they differ from its own address. Any configured
+peer may start runs; the workflow executes with whatever nodes that ComfyUI has installed.
+
 ## Pairing
 
 Pairing joins two installations with one code instead of hand-written settings. It is additive:
@@ -852,3 +1006,11 @@ Active admin bots are also offered `create_node_invitation`, `accept_node_invita
 are offered before any peer exists. Each declares its boundary for Auto review: opening the
 listener and issuing a code, contacting another installation and storing a shared credential,
 and revoking a peer here and there.
+
+While any node of the mesh, this one or a peer, announces ComfyUI, every agent is offered
+`comfyui_imagegen`, `comfyui_workflow`, `comfyui_status`, and `comfyui_job`. They run on this
+node's ComfyUI when it has one and otherwise on the peer that announced one, or on the node the
+agent names, and write the saved files on the agent's own machine. Without a folder they land
+beside generated images, in the public home's `Generated` folder. A job is durable on both
+nodes; the tools wait a bounded time and otherwise answer that the job is still running, and
+`comfyui_job` waits for it again or cancels it.
