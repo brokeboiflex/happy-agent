@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { WebSocket, type RawData } from "ws";
 import { Value } from "@sinclair/typebox/value";
-import { peerFrameSchema, type PeerFrame, type PeerMessage } from "./PeerProtocol.js";
+import {
+    advertisesPeerMesh,
+    peerFrameSchema,
+    PEER_FEATURES_HEADER,
+    type PeerFrame,
+    type PeerMeshFrame,
+    type PeerMeshWrite,
+    type PeerMessage,
+} from "./PeerProtocol.js";
 import { stableId } from "./stableId.js";
 
 export const PEER_DEADLINE = 10000;
@@ -25,6 +33,7 @@ export class PeerSession {
     readonly #peerId: string;
     readonly #incoming: boolean;
     readonly #receive: (message: PeerMessage, signal: AbortSignal) => Promise<void>;
+    readonly #receiveMesh: ((frame: PeerMeshFrame) => void) | undefined;
     readonly #pending = new Map<string, Pending>();
     readonly #inbound = new Set<AbortController>();
     readonly #tasks = new Set<Promise<void>>();
@@ -37,19 +46,33 @@ export class PeerSession {
     #sessionId: string | null;
     #ready = false;
     #closed = false;
+    #mesh = false;
 
+    /**
+     * `mesh` is present when this installation consumes mesh frames. A listener passes whether
+     * the connector advertised them; a connector learns it from the listener's upgrade answer.
+     */
     constructor(
         socket: WebSocket,
         localId: string,
         peerId: string,
         incoming: boolean,
         receive: (message: PeerMessage, signal: AbortSignal) => Promise<void>,
+        mesh?: { advertised: boolean; receive: (frame: PeerMeshFrame) => void },
     ) {
         this.#socket = socket;
         this.#localId = localId;
         this.#peerId = peerId;
         this.#incoming = incoming;
         this.#receive = receive;
+        this.#receiveMesh = mesh?.receive;
+        if (mesh !== undefined && incoming) this.#mesh = mesh.advertised;
+        if (mesh !== undefined && !incoming)
+            socket.once("upgrade", (response) => {
+                this.#mesh = advertisesPeerMesh(
+                    response.headers[PEER_FEATURES_HEADER.toLowerCase()],
+                );
+            });
         this.#sessionId = incoming ? stableId(randomUUID()) : null;
         this.ready = new Promise((resolve, reject) => {
             this.#resolveReady = resolve;
@@ -97,6 +120,37 @@ export class PeerSession {
     }
     get sessionId(): string | null {
         return this.connected ? this.#sessionId : null;
+    }
+    /** Whether both installations advertised mesh frames for this session. */
+    get mesh(): boolean {
+        return this.#mesh;
+    }
+
+    /**
+     * Write one mesh frame now, or say why not. It never throws, and a frame it refuses leaves
+     * the session open; only a failing socket closes it.
+     */
+    writeMesh(frame: PeerMeshFrame): PeerMeshWrite {
+        if (!this.connected) return "offline";
+        if (!this.#mesh) return "unsupported";
+        let encoded: string;
+        try {
+            encoded = JSON.stringify(frame);
+        } catch {
+            return "invalid";
+        }
+        const size = Buffer.byteLength(encoded);
+        if (size > PEER_MAX_FRAME) return "too_large";
+        if (this.#socket.bufferedAmount + size + 14 > MAX_BUFFER) return "saturated";
+        try {
+            this.#socket.send(encoded, (error) => {
+                if (error) this.close();
+            });
+        } catch {
+            this.close();
+            return "offline";
+        }
+        return "sent";
     }
 
     async ping(signal?: AbortSignal): Promise<void> {
@@ -229,6 +283,19 @@ export class PeerSession {
                 void this.ping().catch(() => this.close());
             }, 30000);
             this.#heartbeat.unref();
+            return;
+        }
+        if (frame.type === "node" || frame.type === "request" || frame.type === "response") {
+            // Mesh frames are valid only on a session where both installations advertised them.
+            if (!this.#mesh || this.#receiveMesh === undefined) {
+                this.close();
+                return;
+            }
+            try {
+                this.#receiveMesh(frame);
+            } catch {
+                // A consumer fault is never a protocol violation by the peer.
+            }
             return;
         }
         if (frame.type === "ack") {

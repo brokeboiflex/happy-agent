@@ -21,3 +21,13 @@ Durable Functions while message requests are never automatically replayed.
 Peer administration tools were deferred without capabilities or search keywords. Each definition
 now owns both, so connection setup, removal, health checks, and local diagnostics remain
 discoverable through the ordinary tool search alongside message sending.
+
+## Extensions are advertised while upgrading
+
+The mesh needed frames a version 1 peer does not know, and version 1 closes a session on any
+frame it does not recognize. Both installations now advertise `X-Happy-Peer-Features` in the
+WebSocket upgrade, the listener in its `101` answer, and mesh frames are written only on a
+session where both named `mesh`. This module advertises it only while a consumer of mesh frames
+is attached, so an installation without the Mesh module speaks plain version 1. Peer Messaging
+owns the frames, their size limit, and the session; the Mesh module owns what they mean, and
+reaches them through `links`, `onLinksChanged`, `onMeshFrame`, and `sendMeshFrame`.

@@ -17,13 +17,19 @@ import {
 } from "../config/index.js";
 import { DurableFunctionsModule } from "../durableFunctions/index.js";
 import {
+    advertisesPeerMesh,
     peerMessageSchema,
     peerMutationSchema,
+    PEER_FEATURES_HEADER,
+    PEER_MESH_FEATURE,
     type PeerMutation,
     type PeerMessage,
     type PeerCheck,
     type PeerDebug,
     type PeerAccepted,
+    type PeerLink,
+    type PeerMeshFrame,
+    type PeerMeshWrite,
     type PeerMutationAccepted,
 } from "./PeerProtocol.js";
 import { PeerSession, PEER_DEADLINE, PEER_MAX_FRAME } from "./PeerSession.js";
@@ -48,6 +54,8 @@ export class PeerMessagingModule implements AgentModule {
     readonly #retiring = new Set<PeerSession>();
     readonly #sockets = new Set<Socket>();
     readonly #workers = new Map<string, AbortController>();
+    readonly #linkListeners = new Set<() => void>();
+    readonly #meshListeners = new Set<(nodeId: string, frame: PeerMeshFrame) => void>();
     readonly #diagnostics = new Map<
         string,
         {
@@ -94,6 +102,7 @@ export class PeerMessagingModule implements AgentModule {
                         this.#diagnostics.clear();
                         await this.#apply(ctx, true);
                     });
+                    this.#linksChanged();
                 } catch {
                     this.#listenerError =
                         "The peer settings could not be applied. Check the node ID, WebSocket endpoint, shared token, and listener binding.";
@@ -113,6 +122,7 @@ export class PeerMessagingModule implements AgentModule {
                     startCtx,
                     async () => await this.#apply(startCtx, false),
                 );
+                this.#linksChanged();
             },
             tools: async (toolCtx, scope) =>
                 peerMessagingTools(
@@ -147,6 +157,65 @@ export class PeerMessagingModule implements AgentModule {
     async debug(ctx: Context, agentId: string): Promise<PeerDebug> {
         await this.#requireAdmin(ctx, agentId);
         return this.#snapshot();
+    }
+
+    /** This installation's node ID, the one its peers address it by. */
+    get nodeId(): string | undefined {
+        return this.#config.peerMessaging.node_id;
+    }
+    /** Whether the feature is on; a disabled installation keeps its peers but opens no session. */
+    get enabled(): boolean {
+        return this.#config.peerMessaging.enabled === true;
+    }
+    /** Every enabled configured peer with its session state. Reads memory only. */
+    links(): PeerLink[] {
+        const settings = this.#config.peerMessaging;
+        return Object.entries(settings.peers ?? {}).flatMap(([nodeId, peer]) => {
+            if (peer.enabled === false) return [];
+            const session = this.#sessions.get(nodeId)?.session;
+            const connected =
+                !this.#closed && settings.enabled === true && session?.connected === true;
+            return [
+                {
+                    nodeId,
+                    connected,
+                    mesh: connected && session.mesh,
+                    sessionId: connected ? session.sessionId : null,
+                },
+            ];
+        });
+    }
+    /** Called after a session becomes ready or closes, and after the configured peers change. */
+    onLinksChanged(listener: () => void): () => void {
+        this.#linkListeners.add(listener);
+        return () => {
+            this.#linkListeners.delete(listener);
+        };
+    }
+    /**
+     * Receive the mesh frames of every session. While a listener exists this installation
+     * advertises mesh frames to its peers; without one it speaks only version 1 messaging.
+     */
+    onMeshFrame(listener: (nodeId: string, frame: PeerMeshFrame) => void): () => void {
+        this.#meshListeners.add(listener);
+        return () => {
+            this.#meshListeners.delete(listener);
+        };
+    }
+    /** Write one mesh frame to a peer's ready session. Never queues, replays, or throws. */
+    sendMeshFrame(nodeId: string, frame: PeerMeshFrame): PeerMeshWrite {
+        const session = this.#sessions.get(nodeId)?.session;
+        if (this.#closed || !this.enabled || session?.connected !== true) return "offline";
+        return session.writeMesh(frame);
+    }
+    #linksChanged(): void {
+        for (const listener of this.#linkListeners) {
+            try {
+                listener();
+            } catch {
+                // A listener fault must not disturb session ownership.
+            }
+        }
     }
     #nextSettings(mutation: PeerMutation): PeerMessagingConfig {
         const current = this.#config.peerMessaging;
@@ -222,6 +291,10 @@ export class PeerMessagingModule implements AgentModule {
         wss.on("error", () => {
             this.#listenerError = "The peer WebSocket listener encountered an error.";
         });
+        wss.on("headers", (headers) => {
+            if (this.#meshListeners.size > 0)
+                headers.push(`${PEER_FEATURES_HEADER}: ${PEER_MESH_FEATURE}`);
+        });
         const server = createServer({ maxHeaderSize: 8192 }, (_request, response) => {
             response.writeHead(404, { Connection: "close" });
             response.end();
@@ -273,9 +346,17 @@ export class PeerMessagingModule implements AgentModule {
                 reject(409);
                 return;
             }
+            const mesh = advertisesPeerMesh(request.headers[PEER_FEATURES_HEADER.toLowerCase()]);
             wss.handleUpgrade(request, socket, head, (ws) => {
                 clearTimeout(deadline);
-                const session = this.#session(ws, source as string, peer, current.node_id!, true);
+                const session = this.#session(
+                    ws,
+                    source as string,
+                    peer,
+                    current.node_id!,
+                    true,
+                    mesh,
+                );
                 void session.ready.catch(() => undefined);
             });
         });
@@ -306,23 +387,54 @@ export class PeerMessagingModule implements AgentModule {
         peer: PeerConnection,
         localId: string,
         incoming: boolean,
+        meshAdvertised: boolean,
     ): PeerSession {
-        const session = new PeerSession(ws, localId, nodeId, incoming, async (message, signal) => {
-            const root = withAgentDatabase(
-                detach(this.#ctx!).named("peer-message-request"),
-                this.#ctx!.db,
-            );
-            const lifetime =
-                this.#ctx!.lifetime === undefined
-                    ? signal
-                    : AbortSignal.any([signal, this.#ctx!.lifetime]);
-            await this.#receive(withLifetime(root, lifetime), nodeId, message, peer, session);
-        });
+        const session = new PeerSession(
+            ws,
+            localId,
+            nodeId,
+            incoming,
+            async (message, signal) => {
+                const root = withAgentDatabase(
+                    detach(this.#ctx!).named("peer-message-request"),
+                    this.#ctx!.db,
+                );
+                const lifetime =
+                    this.#ctx!.lifetime === undefined
+                        ? signal
+                        : AbortSignal.any([signal, this.#ctx!.lifetime]);
+                await this.#receive(withLifetime(root, lifetime), nodeId, message, peer, session);
+            },
+            this.#meshListeners.size === 0
+                ? undefined
+                : {
+                      advertised: meshAdvertised,
+                      receive: (frame) => {
+                          // A replaced or revoked session no longer speaks for its node.
+                          const current = this.#config.peerMessaging;
+                          if (
+                              this.#closed ||
+                              current.enabled !== true ||
+                              !isDeepStrictEqual(current.peers?.[nodeId], peer) ||
+                              this.#sessions.get(nodeId)?.session !== session
+                          )
+                              return;
+                          for (const listener of this.#meshListeners) listener(nodeId, frame);
+                      },
+                  },
+        );
         this.#sessions.set(nodeId, { session, peer, localId });
+        void session.ready.then(
+            () => {
+                if (this.#sessions.get(nodeId)?.session === session) this.#linksChanged();
+            },
+            () => undefined,
+        );
         void session.closed.then(() => {
             if (this.#sessions.get(nodeId)?.session === session) this.#sessions.delete(nodeId);
             this.#retiring.add(session);
             void session.drain().finally(() => this.#retiring.delete(session));
+            this.#linksChanged();
         });
         return session;
     }
@@ -359,6 +471,9 @@ export class PeerMessagingModule implements AgentModule {
                         headers: {
                             Authorization: `Bearer ${peer.token}`,
                             "X-Happy-Peer": settings.node_id,
+                            ...(this.#meshListeners.size === 0
+                                ? {}
+                                : { [PEER_FEATURES_HEADER]: PEER_MESH_FEATURE }),
                         },
                         followRedirects: false,
                         handshakeTimeout: PEER_DEADLINE,
@@ -366,7 +481,7 @@ export class PeerMessagingModule implements AgentModule {
                         perMessageDeflate: false,
                         autoPong: false,
                     });
-                    session = this.#session(ws, nodeId, peer, settings.node_id, false);
+                    session = this.#session(ws, nodeId, peer, settings.node_id, false, false);
                     if (
                         lifetime.aborted ||
                         !isDeepStrictEqual(this.#config.peerMessaging.peers?.[nodeId], peer)

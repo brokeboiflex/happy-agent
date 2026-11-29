@@ -2,6 +2,7 @@ import { ensurePrivateDirectory } from "@slopus/happy-agent-compute";
 import { chmod, mkdir } from "node:fs/promises";
 import { ConnectionsModule } from "../connections/index.js";
 import { PeerMessagingModule } from "../peerMessaging/index.js";
+import { MeshModule } from "../mesh/index.js";
 import { RunnersModule } from "../runners/index.js";
 
 import {
@@ -187,6 +188,7 @@ export interface HappyAgentRuntimeModules {
     readonly config: ConfigModule;
     readonly connections: ConnectionsModule;
     readonly peerMessaging: PeerMessagingModule;
+    readonly mesh: MeshModule;
     readonly runners: RunnersModule;
     readonly contextWindow: ContextWindowModule;
     readonly durableFunctions: DurableFunctionsModule;
@@ -704,6 +706,8 @@ export async function startHappyAgentRuntime(
             "peer-messaging",
             async (shutdownCtx) => await peerMessaging.close(shutdownCtx),
         );
+        const mesh = new MeshModule(config, node, peerMessaging, surfaces, durableFunctions);
+        registerShutdown("mesh", async () => await mesh.close());
         registerShutdown(
             "connections",
             async (shutdownCtx) => await connections.close(shutdownCtx),
@@ -855,6 +859,7 @@ export async function startHappyAgentRuntime(
             secretRequests,
             attachments,
             viewers,
+            mesh,
         );
         api = apiModule;
 
@@ -883,6 +888,7 @@ export async function startHappyAgentRuntime(
             contextWindow,
             connections,
             peerMessaging,
+            mesh,
             runners,
             durableFunctions,
             events,
@@ -988,6 +994,8 @@ export async function startHappyAgentRuntime(
             connections,
             projects,
             peerMessaging,
+            // After peer messaging, whose sessions it rides and whose instructions it extends.
+            mesh,
             titles,
             activity,
             workspaces,

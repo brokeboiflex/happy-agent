@@ -21,3 +21,9 @@ binds a peer port, and accept records require no reverse URL. Agent-role message
 separate peer provenance, never local sender or user authorization metadata.
 Stable, source-scoped inbox IDs provide durable repeated-delivery protection.
 Reconnection retains no pending message payloads and never replays sends.
+
+The session also carries the mesh extension of the same contract when both installations
+advertise it while upgrading: node records and request/response frames. This module validates
+and bounds those frames and hands them to the Mesh module, which is their only consumer;
+`links()` and `onLinksChanged` tell it which peers are configured and which sessions are ready.
+A mesh frame that cannot be written is refused to its sender and never closes the session.

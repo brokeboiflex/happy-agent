@@ -90,6 +90,7 @@ import {
 } from "./documents/SurfaceDocumentLive.js";
 import { SurfaceDocuments, type DocumentProjection } from "./documents/SurfaceDocuments.js";
 import { SurfaceCalendars, type CalendarRange } from "./calendar/SurfaceCalendars.js";
+import { HostProbes } from "./systemMonitor/HostProbes.js";
 import { SystemMonitorSampler } from "./systemMonitor/SystemMonitorSampler.js";
 import { SurfacePromptDocuments } from "./promptDocuments/SurfacePromptDocuments.js";
 import { SurfaceVaults } from "./vaults/SurfaceVaults.js";
@@ -984,6 +985,13 @@ export class SurfacesModule implements AgentModule {
     async systemMonitor(ctx: Context, surfaceId: string): Promise<SystemMonitorSnapshot> {
         await this.#surfaceOf(ctx, surfaceId, "system_monitor");
         return this.#systemMonitor.read();
+    }
+    /**
+     * One bounded read of this machine's GPUs through the System Monitor's own probes, for a
+     * module that describes the host. It starts no sampler and needs no Surface.
+     */
+    async hostGpus(ctx: Context): Promise<SystemMonitorSnapshot["gpus"]> {
+        return await new HostProbes(ctx).gpus();
     }
     async getCalendarEvent(ctx: Context, surfaceId: string, id: string): Promise<CalendarEvent> {
         return ctx.inTx(async (tx) => {

@@ -48,6 +48,7 @@ import {
 } from "../providerRoutes/index.js";
 import { FeedError, FeedModule } from "../feed/index.js";
 import { ViewersModule } from "../viewers/index.js";
+import { MeshModule } from "../mesh/index.js";
 import { NodeSearchModule } from "../nodeSearch/index.js";
 import {
     closeWorkspaceBridgeRequestSchema,
@@ -233,6 +234,7 @@ import {
     PublicApiConfigError,
     DefaultModelError,
     defaultModelUpdateSchema,
+    peerNodeIdSchema,
     VoiceSettingsError,
 } from "../config/index.js";
 import { NodeModule } from "../node/index.js";
@@ -484,6 +486,8 @@ const addServerConnectionRequestSchema = Type.Object(
     },
     { additionalProperties: false },
 );
+/** `POST /v0/mesh/nodes/:nodeId/wake` takes no fields; an absent body is the same request. */
+const meshWakeRequestSchema = Type.Object({}, { additionalProperties: false });
 const createArtifactRequestSchema = Type.Composite([
     Type.Omit(publishedCreateArtifactRequestSchema, ["type"]),
     Type.Object({ type: artifactTypeSchema }),
@@ -725,6 +729,7 @@ export class ApiModule implements AgentModule {
     readonly #feed: FeedModule | undefined;
     readonly #nodeSearch: NodeSearchModule | undefined;
     readonly #viewers: ViewersModule | undefined;
+    readonly #mesh: MeshModule | undefined;
     readonly #teammates: TeammatesModule | undefined;
     /** The revocation signals each mobile connection already closes on. */
     readonly #mobileConnections = new WeakMap<MobileConnection, Set<AbortSignal>>();
@@ -911,8 +916,10 @@ export class ApiModule implements AgentModule {
         secretRequests?: SecretRequestsModule,
         attachments?: AttachmentsModule,
         viewers?: ViewersModule,
+        mesh?: MeshModule,
     ) {
         this.#viewers = viewers;
+        this.#mesh = mesh;
         this.#secretRequests = secretRequests;
         this.#teammates = teammates;
         this.#userEnvironment = userEnvironment;
@@ -1430,6 +1437,27 @@ export class ApiModule implements AgentModule {
                     etag: photo.etag,
                 });
                 response.end(Buffer.from(photo.bytes));
+                return;
+            }
+            if (request.method === "GET" && url.pathname === "/v0/mesh/nodes") {
+                if (this.#mesh === undefined) throw notFound("The mesh is unavailable.");
+                sendJson(response, 200, await this.#mesh.nodes(ctx));
+                return;
+            }
+            const meshWake = /^\/v0\/mesh\/nodes\/([^/]+)\/wake$/.exec(url.pathname);
+            if (request.method === "POST" && meshWake !== null) {
+                if (this.#mesh === undefined) throw notFound("The mesh is unavailable.");
+                const user = teamUser(ctx);
+                if (user !== undefined && (isTeamGuest(user) || !user.isOwner))
+                    throw new ApiError(403, "forbidden", "Only the owner can wake a node.");
+                await optionalBodyAs(request, meshWakeRequestSchema, "wake request", 1_024);
+                const nodeId = meshWake[1]!;
+                const result = Value.Check(peerNodeIdSchema, nodeId)
+                    ? await this.#mesh.wake(ctx, nodeId)
+                    : undefined;
+                if (result === undefined || result.outcome === "unknown_node")
+                    throw notFound("The mesh node was not found.");
+                sendJson(response, 200, result);
                 return;
             }
             if (request.method === "GET" && url.pathname === "/v0/connections") {
@@ -3198,6 +3226,14 @@ export class ApiModule implements AgentModule {
                     mutationId === undefined ? snapshot : { ...snapshot, mutationId },
                 );
             }),
+            // Links and records change on their own; each change is the complete registry.
+            ...(this.#mesh === undefined
+                ? []
+                : [
+                      this.#mesh.onUpdated((snapshot) => {
+                          this.#journal.appendOutsideMutation("mesh.updated", snapshot);
+                      }),
+                  ]),
             this.#events.subscribe((event) => this.#enqueueAgentEvent(ctx, event)),
             this.#projects.onEvent(async (_eventCtx, event) => {
                 await this.#convertProjectEvent(ctx, event);
@@ -11201,6 +11237,7 @@ export class ApiModule implements AgentModule {
                           vaults: true,
                       }),
                 ...(this.#nodeSearch === undefined ? {} : { search: true }),
+                ...(this.#mesh === undefined ? {} : { mesh: true }),
                 dailyUsage: true,
             },
             version: {

@@ -39,3 +39,6 @@ Fixture tests exercise Linux, macOS, Windows, and NVIDIA output formats without 
 Sampler tests prove bounded history, initial CPU baselines, concurrent reads, stalled probes,
 PID reuse, idle stopping, and cancellation. Gym scenarios exercise the real daemon API, tools,
 catalog events, shared chats, and restart behavior.
+
+`SurfacesModule.hostGpus` runs the GPU probe once, without the sampler or a Surface, for modules
+that describe this machine to others, such as the mesh's node record.

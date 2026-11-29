@@ -69,6 +69,7 @@ export * from "./tailcat/index.js";
 export * from "./mobileConnector/index.js";
 export * from "./connections/index.js";
 export * from "./peerMessaging/index.js";
+export * from "./mesh/index.js";
 export * from "./runners/index.js";
 export * from "./node/index.js";
 

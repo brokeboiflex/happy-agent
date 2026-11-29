@@ -1,0 +1,648 @@
+import os from "node:os";
+import { isDeepStrictEqual } from "node:util";
+import type { AgentModule, AgentModuleHooks } from "@slopus/happy-agent-base";
+import { withAgentDatabase } from "@slopus/happy-agent-base";
+import { Type, type Static, type TSchema } from "@sinclair/typebox";
+import { Value } from "@sinclair/typebox/value";
+import { delay, detach, withLifetime, type Context } from "@steve.kite/stdlib";
+import { ConfigModule } from "../config/index.js";
+import { DurableFunctionsModule } from "../durableFunctions/index.js";
+import { NodeModule } from "../node/index.js";
+import { PeerMessagingModule, type PeerLink, type PeerMeshFrame } from "../peerMessaging/index.js";
+import { SurfacesModule } from "../surfaces/index.js";
+import { createUuidV7Factory } from "../utils/createUuidV7.js";
+import {
+    meshNodeRecordSchema,
+    meshWakePacketSchema,
+    meshWakeTargetSchema,
+    readMeshNodeRecord,
+    type MeshGpu,
+    type MeshNode,
+    type MeshNodeRecord,
+    type MeshNodeServices,
+    type MeshSnapshot,
+    type MeshWakeAttempt,
+    type MeshWakePacket,
+    type MeshWakeResult,
+    type MeshWakeTarget,
+} from "./MeshNode.js";
+import {
+    defineMeshRpcMethod,
+    MeshRpc,
+    type MeshRpcHandler,
+    type MeshRpcMethod,
+    type MeshRpcRequestOptions,
+    type MeshRpcResult,
+} from "./MeshRpc.js";
+import { meshAdapterSignature, meshWakeInterfaces } from "./impl/meshInterfaces.js";
+import { meshWakePlan, meshWakeTransmit } from "./impl/meshMagicPacket.js";
+import { meshGpus, meshNodeRecord } from "./impl/meshNodeRecord.js";
+import { readPhysicalAdapterMacs } from "./impl/meshPhysicalAdapters.js";
+import {
+    deleteMeshNode,
+    meshMigrations,
+    queryMeshNodes,
+    saveMeshNode,
+    type StoredMeshNode,
+} from "./persistence/meshNodes.js";
+import { meshTools } from "./tools/meshTools.js";
+
+const WATCH = "mesh-node-watch";
+/** How often the local record is compared with what the operating system reports now. */
+const REFRESH_INTERVAL_MS = 30000;
+/** A record is announced without hardware that has not answered by then, and again once it has. */
+const PROBE_WAIT_MS = 3000;
+const MAX_PROBE_ATTEMPTS = 3;
+const WAKE_RELAY_TIMEOUT_MS = 5000;
+
+/** Static on purpose: live node state in the prompt would defeat prompt caching. */
+const INSTRUCTIONS =
+    "This installation is one node in a mesh of the person's own devices. Other nodes may be reachable and may offer hardware this one lacks, such as a GPU. Call list_nodes to see every node, whether it is online, and what it offers before assuming work has to run here. An offline node that can be woken is started with wake_node; it takes a while to come up, so read list_nodes again before relying on it. Nodes are addressed by the node IDs send_peer_agent_message uses.";
+
+/** Ask a node to send magic packets from its own interfaces on the targets' subnets. */
+export const meshWakeSendMethod = defineMeshRpcMethod({
+    name: "wake.send",
+    params: Type.Object({
+        targets: Type.Array(meshWakeTargetSchema, { minItems: 1, maxItems: 32 }),
+    }),
+    /** Empty when the node has no interface on any target's subnet. */
+    result: Type.Object({ packets: Type.Array(meshWakePacketSchema, { maxItems: 64 }) }),
+});
+
+/** One configured peer: what is stored about it, and the session it has now. */
+interface PeerState {
+    readonly record: MeshNodeRecord | null;
+    readonly recordedAt: number | null;
+    readonly lastOnlineAt: number | null;
+    /** The ready session, or `null` while the peer is offline. */
+    readonly sessionId: string | null;
+    readonly onlineSince: number | null;
+}
+const UNKNOWN_PEER: PeerState = {
+    record: null,
+    recordedAt: null,
+    lastOnlineAt: null,
+    sessionId: null,
+    onlineSince: null,
+};
+
+/**
+ * The mesh: what every node is, whether it is reachable, procedures between nodes, and waking
+ * one that sleeps. It rides the peer-messaging sessions and adds no listener of its own.
+ */
+export class MeshModule implements AgentModule {
+    readonly name = "mesh";
+    readonly migrations = meshMigrations;
+    readonly #config: ConfigModule;
+    readonly #node: NodeModule;
+    readonly #peers: PeerMessagingModule;
+    readonly #surfaces: SurfacesModule;
+    readonly #durable: DurableFunctionsModule;
+    readonly #rpc: MeshRpc;
+    readonly #listeners = new Set<(snapshot: MeshSnapshot) => void>();
+    readonly #unsubscribe: Array<() => void> = [];
+    readonly #nextVersion = createUuidV7Factory();
+    readonly #states = new Map<string, PeerState>();
+    /** Records received and not yet stored; a newer one replaces an older one. */
+    readonly #incoming = new Map<string, MeshNodeRecord>();
+    /** Per peer, the session and record of the last announcement that was written. */
+    readonly #announced = new Map<string, string>();
+    readonly #startedAt = Date.now();
+    #liveSessions = new Map<string, string>();
+    #ctx: Context | undefined;
+    #self: { record: MeshNodeRecord; recordedAt: number } | undefined;
+    #services: MeshNodeServices = {};
+    #gpus: MeshGpu[] = [];
+    #gpuProbes = 0;
+    #physicalMacs: Set<string> | undefined;
+    #adapterSignature: string | undefined;
+    #adapterProbes = 0;
+    #probing: Promise<void> | undefined;
+    #version = this.#nextVersion();
+    #syncing: Promise<void> | undefined;
+    #dirty = false;
+    #engaged = false;
+    #started = false;
+    #closed = false;
+
+    constructor(
+        config: ConfigModule,
+        node: NodeModule,
+        peerMessaging: PeerMessagingModule,
+        surfaces: SurfacesModule,
+        durable: DurableFunctionsModule,
+    ) {
+        this.#config = config;
+        this.#node = node;
+        this.#peers = peerMessaging;
+        this.#surfaces = surfaces;
+        this.#durable = durable;
+        this.#rpc = new MeshRpc((nodeId, frame) => peerMessaging.sendMeshFrame(nodeId, frame));
+        this.#rpc.register(meshWakeSendMethod, async (_ctx, params) => ({
+            packets: await this.#wakeSend(params.targets),
+        }));
+        this.#unsubscribe.push(
+            peerMessaging.onLinksChanged(() => this.#linksChanged()),
+            peerMessaging.onMeshFrame((nodeId, frame) => this.#frame(nodeId, frame)),
+            node.onUpdated(() => this.#requestSync()),
+        );
+        durable.register({
+            name: WATCH,
+            argumentsSchema: Type.Object({}, { additionalProperties: false }),
+            resultSchema: Type.Null(),
+            executor: async (ctx) => {
+                await this.#watch(ctx);
+                return null;
+            },
+        });
+    }
+
+    readonly beforeStart = async (ctx: Context): Promise<AgentModuleHooks> => {
+        const root = withAgentDatabase(detach(ctx).named("mesh"), ctx.db);
+        this.#ctx = ctx.lifetime === undefined ? root : withLifetime(root, ctx.lifetime);
+        for (const stored of await ctx.inTx(queryMeshNodes))
+            this.#states.set(stored.nodeId, {
+                record: stored.record,
+                recordedAt: stored.recordedAt,
+                lastOnlineAt: stored.lastOnlineAt,
+                sessionId: null,
+                onlineSince: null,
+            });
+        return {
+            afterStart: () => {
+                this.#started = true;
+                this.#requestSync();
+            },
+            tools: () => (this.#active ? meshTools(this) : []),
+            instructions: () => (this.#active ? INSTRUCTIONS : ""),
+        };
+    };
+
+    /**
+     * Answer `method` when a peer asks. A feature registers its procedures from its own
+     * constructor, the way it registers durable functions. One handler per method name.
+     */
+    registerRpcHandler<Params extends TSchema, Result extends TSchema>(
+        method: MeshRpcMethod<Params, Result>,
+        handler: MeshRpcHandler<Params, Result>,
+    ): void {
+        this.#rpc.register(method, handler);
+    }
+
+    /**
+     * Ask the node `nodeId` to run `method` and wait for its answer. Never throws and never
+     * retries: an offline node, an unknown method, a deadline, and a failed handler are all
+     * `{ ok: false, error }`.
+     */
+    async request<Params extends TSchema, Result extends TSchema>(
+        ctx: Context,
+        nodeId: string,
+        method: MeshRpcMethod<Params, Result>,
+        params: Static<Params>,
+        options?: MeshRpcRequestOptions,
+    ): Promise<MeshRpcResult<Static<Result>>> {
+        return await this.#rpc.request(ctx, nodeId, method, params, options);
+    }
+
+    /** This node first, then every configured peer with its link state and last known record. */
+    async nodes(ctx: Context): Promise<MeshSnapshot> {
+        if (this.#self === undefined || this.#syncing !== undefined) {
+            this.#engage();
+            this.#requestSync();
+            await this.#syncing;
+        }
+        // Before the daemon has started, or after a failed pass, the record is built here.
+        if (this.#self === undefined) await this.#refreshSelf(ctx);
+        return this.#snapshot();
+    }
+
+    /** One node of `nodes` by its node ID, or `undefined` when no such node is configured. */
+    async node(ctx: Context, nodeId: string): Promise<MeshNode | undefined> {
+        return (await this.nodes(ctx)).nodes.find((node) => node.nodeId === nodeId);
+    }
+
+    /** Called with the complete registry after it changed: a link, a record, or the peer set. */
+    onUpdated(listener: (snapshot: MeshSnapshot) => void): () => void {
+        this.#listeners.add(listener);
+        return () => {
+            this.#listeners.delete(listener);
+        };
+    }
+
+    /**
+     * Say that this node offers one service, or with `undefined` that it no longer does. Each
+     * feature sets only its own property of the record's `services`, so features never overwrite
+     * one another. Peers and clients learn of it as a new record.
+     */
+    setService<Key extends keyof MeshNodeServices>(
+        key: Key,
+        value: MeshNodeServices[Key] | undefined,
+    ): void {
+        const services = { ...this.#services };
+        if (value === undefined) delete services[key];
+        else services[key] = structuredClone(value);
+        this.#services = services;
+        this.#requestSync();
+    }
+
+    /**
+     * Send Wake-on-LAN magic packets for a sleeping peer, aimed at the interfaces in its last
+     * known record. This node sends from each of its interfaces on the peer's subnet, and every
+     * online peer is asked to do the same from its own, so a node on another network segment
+     * can still wake it through one that shares its segment. The result names who sent what, or
+     * why nothing was sent. It never throws for an unreachable relay.
+     */
+    async wake(ctx: Context, nodeId: string): Promise<MeshWakeResult> {
+        const answer = (
+            outcome: MeshWakeResult["outcome"],
+            message: string,
+            attempts: MeshWakeAttempt[] = [],
+        ): MeshWakeResult => ({ nodeId, sent: outcome === "sent", outcome, message, attempts });
+        const localId = this.#peers.nodeId;
+        if (nodeId === localId) return answer("self", "A node cannot wake itself.");
+        await this.#syncing;
+        const state = this.#states.get(nodeId);
+        if (state === undefined || localId === undefined)
+            return answer("unknown_node", `No peer with the node ID ${nodeId} is configured here.`);
+        if (state.record === null)
+            return answer(
+                "no_record",
+                `Node ${nodeId} has never announced itself to this node, so its network addresses are unknown. It has to connect once before it can be woken.`,
+            );
+        const targets = state.record.interfaces.map(({ mac, address, netmask }) => ({
+            mac,
+            address,
+            netmask,
+        }));
+        if (targets.length === 0)
+            return answer(
+                "no_interfaces",
+                `Node ${nodeId} reported no network interface that Wake-on-LAN can reach.`,
+            );
+        const relays = this.#peers
+            .links()
+            .filter((link) => link.connected && link.mesh && link.nodeId !== nodeId);
+        const attempts = await Promise.all([
+            this.#wakeSend(targets).then((packets) => wakeAttempt(localId, true, packets)),
+            ...relays.map(async (relay): Promise<MeshWakeAttempt> => {
+                const relayed = await this.#rpc.request(
+                    ctx,
+                    relay.nodeId,
+                    meshWakeSendMethod,
+                    { targets },
+                    { timeoutMs: WAKE_RELAY_TIMEOUT_MS },
+                );
+                return relayed.ok
+                    ? wakeAttempt(relay.nodeId, false, relayed.result.packets)
+                    : {
+                          nodeId: relay.nodeId,
+                          self: false,
+                          outcome: "unreachable",
+                          packets: [],
+                          error: relayed.error.message.slice(0, 512),
+                      };
+            }),
+        ]);
+        const senders = attempts.filter((attempt) => attempt.outcome === "sent");
+        if (senders.length > 0)
+            return answer(
+                "sent",
+                `A magic packet for node ${nodeId} was sent by ${senders
+                    .map((attempt) => (attempt.self ? "this node" : `node ${attempt.nodeId}`))
+                    .join(" and ")}. It can take a minute to come online.`,
+                attempts,
+            );
+        if (attempts.some((attempt) => attempt.outcome === "send_failed"))
+            return answer(
+                "send_failed",
+                `A node on the subnet of node ${nodeId} tried to send a magic packet, and its operating system refused.`,
+                attempts,
+            );
+        return answer(
+            "no_node_on_subnet",
+            `Neither this node nor any online peer has a network interface on the subnet of node ${nodeId}, so no magic packet could be sent.`,
+            attempts,
+        );
+    }
+
+    /**
+     * Stop following the peers. A peer whose session is still ready was last known online now,
+     * which is recorded so the next start does not date it back to when its session opened.
+     */
+    async close(): Promise<void> {
+        if (this.#closed) return;
+        this.#closed = true;
+        for (const unsubscribe of this.#unsubscribe.splice(0)) unsubscribe();
+        this.#rpc.close();
+        await this.#syncing;
+        const ctx = this.#ctx;
+        const lastOnlineAt = Date.now();
+        const online = [...this.#states].filter(([, state]) => state.sessionId !== null);
+        if (ctx === undefined || online.length === 0) return;
+        try {
+            await ctx.inTx(async (txCtx) => {
+                for (const [nodeId, state] of online)
+                    await saveMeshNode(txCtx, {
+                        nodeId,
+                        record: state.record,
+                        recordedAt: state.recordedAt,
+                        lastOnlineAt,
+                    });
+            });
+        } catch {
+            // The store may already be closing. The earlier, older moment then stands.
+        }
+    }
+
+    /** Tools and instructions exist only while peer messaging is on and names a peer. */
+    get #active(): boolean {
+        return this.#peers.enabled && this.#peers.links().length > 0;
+    }
+
+    /** Send from every local interface on a target's subnet. Reads the interfaces afresh. */
+    async #wakeSend(targets: readonly MeshWakeTarget[]): Promise<MeshWakePacket[]> {
+        const local = meshWakeInterfaces(os.networkInterfaces(), this.#physicalMacs);
+        return await meshWakeTransmit(meshWakePlan(local, targets));
+    }
+
+    #frame(nodeId: string, frame: PeerMeshFrame): void {
+        if (this.#closed || this.#ctx === undefined) return;
+        if (frame.type !== "node") {
+            this.#rpc.receive(this.#ctx, nodeId, frame);
+            return;
+        }
+        // A record this build cannot read leaves the last known one in place.
+        const record = readMeshNodeRecord(frame.node);
+        if (record === null) return;
+        this.#incoming.set(nodeId, record);
+        this.#requestSync();
+    }
+
+    /** Runs synchronously with the session event, so requests on a closed session fail at once. */
+    #linksChanged(): void {
+        const live = new Map<string, string>();
+        for (const link of this.#peers.links())
+            if (link.connected && link.sessionId !== null) live.set(link.nodeId, link.sessionId);
+        for (const [nodeId, sessionId] of this.#liveSessions)
+            if (live.get(nodeId) !== sessionId) this.#rpc.disconnect(nodeId);
+        this.#liveSessions = live;
+        this.#requestSync();
+    }
+
+    /**
+     * Nothing about this machine is probed until the mesh is used: a peer is configured, or a
+     * client or tool reads the registry. A daemon that never does either starts no program.
+     */
+    #engage(): void {
+        if (this.#engaged || this.#ctx === undefined || this.#closed) return;
+        this.#engaged = true;
+        this.#startProbe();
+        // One worker, whoever asks first. A row a crash left behind is the same operation.
+        void this.#durable
+            .invoke(this.#ctx, {
+                function: WATCH,
+                arguments: {},
+                operationId: WATCH,
+                lockKeys: [WATCH],
+            })
+            .catch(() => undefined);
+    }
+
+    async #watch(ctx: Context): Promise<void> {
+        while (!this.#closed && ctx.lifetime?.aborted !== true) {
+            try {
+                await delay(ctx, REFRESH_INTERVAL_MS);
+            } catch {
+                return;
+            }
+            if (!this.#engaged) continue;
+            // A Wi-Fi MAC can rotate and adapters come and go, so the record is never final.
+            this.#startProbe();
+            this.#requestSync();
+        }
+    }
+
+    /**
+     * Read what one spawn each can tell: the GPUs, and on Windows which adapters are physical.
+     * An empty or failed answer is tried again on later ticks, a few times. The physical
+     * adapters are read again whenever the adapters themselves change.
+     */
+    #startProbe(): void {
+        if (this.#probing !== undefined || this.#ctx === undefined || this.#closed) return;
+        const ctx = this.#ctx;
+        const signature = meshAdapterSignature(os.networkInterfaces());
+        if (signature !== this.#adapterSignature) {
+            this.#adapterSignature = signature;
+            this.#adapterProbes = 0;
+        }
+        const gpus = this.#gpus.length === 0 && this.#gpuProbes < MAX_PROBE_ATTEMPTS;
+        const adapters = process.platform === "win32" && this.#adapterProbes < MAX_PROBE_ATTEMPTS;
+        if (!gpus && !adapters) return;
+        this.#probing = (async () => {
+            const [foundGpus, foundMacs] = await Promise.all([
+                gpus
+                    ? this.#surfaces
+                          .hostGpus(ctx)
+                          .then(meshGpus)
+                          .catch(() => [])
+                    : this.#gpus,
+                adapters ? readPhysicalAdapterMacs(ctx.lifetime).catch(() => undefined) : undefined,
+            ]);
+            if (gpus) {
+                this.#gpuProbes++;
+                this.#gpus = foundGpus;
+            }
+            if (adapters) {
+                // A failed read keeps the last known set and is tried again; a good one settles.
+                this.#adapterProbes = foundMacs === undefined ? this.#adapterProbes + 1 : Infinity;
+                this.#physicalMacs = foundMacs ?? this.#physicalMacs;
+            }
+        })().finally(() => {
+            this.#probing = undefined;
+            this.#requestSync();
+        });
+    }
+
+    /** Rebuild this node's record; true when it differs from the last one. */
+    async #refreshSelf(ctx: Context): Promise<boolean> {
+        if (this.#probing !== undefined) {
+            let timer: NodeJS.Timeout | undefined;
+            await Promise.race([
+                this.#probing,
+                new Promise<void>((resolve) => {
+                    timer = setTimeout(resolve, PROBE_WAIT_MS);
+                    timer.unref();
+                }),
+            ]);
+            clearTimeout(timer);
+        }
+        const record = meshNodeRecord({
+            name: (await this.#node.get(ctx)).name,
+            version: this.#config.configuration.version,
+            gpus: this.#gpus,
+            services: this.#services,
+            interfaces: os.networkInterfaces(),
+            physicalMacs: this.#physicalMacs,
+        });
+        if (this.#self !== undefined && isDeepStrictEqual(this.#self.record, record)) return false;
+        // A peer ignores a record it cannot read without saying so; say so here instead.
+        if (!Value.Check(meshNodeRecordSchema, record))
+            ctx.log.warn("mesh:record:invalid This node's own record does not fit its schema.");
+        this.#self = { record, recordedAt: Date.now() };
+        return true;
+    }
+
+    /** Coalesce every reason to look again into one pass at a time. */
+    #requestSync(): void {
+        this.#dirty = true;
+        if (this.#syncing !== undefined || !this.#started || this.#closed) return;
+        const ctx = this.#ctx;
+        if (ctx === undefined) return;
+        this.#syncing = (async () => {
+            try {
+                while (this.#dirty && !this.#closed) {
+                    this.#dirty = false;
+                    await this.#sync(ctx);
+                }
+            } catch (error) {
+                ctx.log.warn(
+                    `mesh:sync:failed error=${error instanceof Error ? error.message : "unknown"}`,
+                );
+            } finally {
+                this.#syncing = undefined;
+            }
+        })();
+    }
+
+    /**
+     * Bring the registry in line with the peer sessions and the records received, store what
+     * must survive a restart, tell each mesh peer about this node once per session and per
+     * record, and publish the registry when anything a client can see has changed.
+     */
+    async #sync(ctx: Context): Promise<void> {
+        if (this.#peers.links().length > 0 || this.#states.size > 0) this.#engage();
+        let changed = this.#engaged ? await this.#refreshSelf(ctx) : false;
+        const links = this.#peers.links();
+        const incoming = new Map(this.#incoming);
+        const now = Date.now();
+        const next = new Map<string, PeerState>();
+        const saves: StoredMeshNode[] = [];
+        for (const link of links) {
+            const known = this.#states.get(link.nodeId);
+            const current = known ?? UNKNOWN_PEER;
+            let state = current;
+            const sessionId = link.connected ? link.sessionId : null;
+            if (sessionId !== current.sessionId)
+                // Both edges are moments this daemon knew the peer to be online.
+                state = {
+                    ...state,
+                    sessionId,
+                    onlineSince: sessionId === null ? null : now,
+                    lastOnlineAt: now,
+                };
+            const record = incoming.get(link.nodeId);
+            if (record !== undefined && !isDeepStrictEqual(record, current.record))
+                state = { ...state, record, recordedAt: now };
+            if (known === undefined || state !== current) changed = true;
+            if (state.record !== current.record || state.lastOnlineAt !== current.lastOnlineAt)
+                saves.push({
+                    nodeId: link.nodeId,
+                    record: state.record,
+                    recordedAt: state.recordedAt,
+                    lastOnlineAt: state.lastOnlineAt,
+                });
+            next.set(link.nodeId, state);
+        }
+        // A peer that is no longer configured takes its record with it.
+        const removed = [...this.#states.keys()].filter((nodeId) => !next.has(nodeId));
+        if (removed.length > 0) changed = true;
+        if (saves.length > 0 || removed.length > 0)
+            await ctx.inTx(async (txCtx) => {
+                for (const node of saves) await saveMeshNode(txCtx, node);
+                for (const nodeId of removed) await deleteMeshNode(txCtx, nodeId);
+            });
+        // Only now are the records taken above settled. One that arrived meanwhile, or a pass
+        // that failed before this line, leaves its record waiting for the next pass.
+        for (const [nodeId, record] of incoming)
+            if (this.#incoming.get(nodeId) === record) this.#incoming.delete(nodeId);
+        this.#states.clear();
+        for (const [nodeId, state] of next) this.#states.set(nodeId, state);
+        for (const nodeId of removed) this.#announced.delete(nodeId);
+        this.#announce(links);
+        if (!changed || this.#self === undefined) return;
+        this.#version = this.#nextVersion();
+        const snapshot = this.#snapshot();
+        for (const listener of this.#listeners) {
+            try {
+                listener(snapshot);
+            } catch {
+                // A listener fault must not stop the registry from following its peers.
+            }
+        }
+    }
+
+    /** Write this node's record to each mesh peer that has not had it on its current session. */
+    #announce(links: readonly PeerLink[]): void {
+        if (this.#self === undefined) return;
+        const record = this.#self.record;
+        const encoded = JSON.stringify(record);
+        for (const link of links) {
+            if (!link.connected || !link.mesh || link.sessionId === null) {
+                this.#announced.delete(link.nodeId);
+                continue;
+            }
+            const announcement = `${link.sessionId}\n${encoded}`;
+            if (this.#announced.get(link.nodeId) === announcement) continue;
+            // An announcement that could not be written is tried again on the next pass.
+            if (this.#peers.sendMeshFrame(link.nodeId, { type: "node", node: record }) === "sent")
+                this.#announced.set(link.nodeId, announcement);
+        }
+    }
+
+    #snapshot(): MeshSnapshot {
+        const self = this.#self;
+        if (self === undefined) throw new Error("This node's mesh record has not been built.");
+        const peers = [...this.#states]
+            .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+            .map(
+                ([nodeId, state]): MeshNode => ({
+                    nodeId,
+                    self: false,
+                    online: state.sessionId !== null,
+                    since: state.sessionId !== null ? state.onlineSince : state.lastOnlineAt,
+                    record: state.record,
+                    recordedAt: state.recordedAt,
+                    wakeable: (state.record?.interfaces.length ?? 0) > 0,
+                }),
+            );
+        return {
+            version: this.#version,
+            nodes: [
+                {
+                    nodeId: this.#peers.nodeId ?? null,
+                    self: true,
+                    online: true,
+                    since: this.#startedAt,
+                    record: self.record,
+                    recordedAt: self.recordedAt,
+                    wakeable: self.record.interfaces.length > 0,
+                },
+                ...peers,
+            ],
+        };
+    }
+}
+
+function wakeAttempt(nodeId: string, self: boolean, packets: MeshWakePacket[]): MeshWakeAttempt {
+    return {
+        nodeId,
+        self,
+        outcome:
+            packets.length === 0
+                ? "no_interface_on_subnet"
+                : packets.some((packet) => packet.error === undefined)
+                  ? "sent"
+                  : "send_failed",
+        packets,
+    };
+}
