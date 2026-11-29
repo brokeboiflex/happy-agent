@@ -311,3 +311,234 @@ An installation that wants to wake a peer sends from its own interfaces by the s
 sends `wake.send` to every peer whose session is ready and advertised `mesh`, except the target,
 with a five-second deadline each. This is the only relay in the mesh: one named procedure with a
 fixed packet format, never forwarding of frames between sessions.
+
+## Pairing
+
+Pairing joins two installations with one code instead of hand-written settings. It is additive:
+an installation that never invites or accepts behaves exactly as described above, its listener
+included, and one that does not know pairing answers the pairing routes with the `404` it gives
+every ordinary request. The session, its frames, and the version number do not change. A paired
+peer is an ordinary peer: the inviter holds it with `role = "accept"`, the joiner with
+`role = "connect"` and the address that answered, and both hold the same pair token.
+
+The person asks one installation, the inviter, for an invitation, and gives its pairing code to
+the other, the joiner. The joiner dials the inviter's listener, each proves to the other that it
+holds the code's secret without sending it, and both derive the pair token. The client routes
+that start and accept an invitation are "Mesh pairing" in `API.md`.
+
+### Listener address
+
+`host`, when the person has set it, always decides where the listener binds, exactly as before.
+Only the default changes. While `host` is not set, the listener binds `127.0.0.1` unless this
+installation has a reason to be dialed from another machine: an open invitation, or a peer that
+joined through one and is held with `role = "accept"`. While either exists it binds `0.0.0.0`,
+every IPv4 interface, so the joiner can reach it over Tailscale or the local network. It
+returns to `127.0.0.1` when the last invitation has ended and the last such peer was removed.
+The reason is recomputed on every start and is never written to the settings as a `host`, so a
+`host` the person adds later to `happy.toml` takes effect at the next start: an address in
+`100.64.0.0/10` keeps the listener on the tailnet, and `127.0.0.1` keeps it on this machine, in
+which case an invitation is usable only from this same machine or through a tunnel of the
+person's own. An accepting peer the person wrote by hand, or added with `set_peer_connection`,
+never widens the default. The port is `port`, as before.
+
+Creating an invitation turns `enabled` and `listen` on in the daemon's own `runtime.toml` when
+they are not, and gives the installation a `node_id` when it has none: its display name as a
+lower-case label, a hyphen, and the last six characters of its installation identity, such as
+`steves-mac-k3f9x2`. Accepting one turns `enabled` on and assigns a `node_id` the same way, and
+never turns `listen` on. Nothing a person wrote in `happy.toml` is copied or rewritten.
+
+Every route of the listener stays authenticated. The session upgrade takes a pair token as
+before. The pairing routes take proof of an open invitation's secret, and exist only while an
+invitation is open.
+
+### Invitations and the pairing code
+
+An invitation is a 32-byte random secret that lives only in the inviter's memory, for ten
+minutes, and joins exactly one installation. A restart of the inviter ends every invitation. At
+most eight are open at once. Its public name is
+
+```
+invitationId = base64url(SHA256("happy-mesh-pair-v1/invitation" ‖ s)[0..16])
+```
+
+22 characters that let the inviter find the secret `s` without the secret crossing the wire.
+
+The pairing code carries everything the joiner needs:
+
+```
+code     = "HPAIR" version base32(body ‖ checksum)
+version  = "1"
+body     = u32be(expiresAt in seconds) ‖ s[32] ‖ u16be(port)
+           ‖ lp8(ascii(inviter node ID)) ‖ lp8(utf8(inviter display name))
+           ‖ u8(count) ‖ host{count}
+host     = 0x04 ipv4[4]  |  0x00 lp8(ascii(host))
+checksum = SHA256("happy-mesh-pair-v1/code" ‖ version ‖ body)[0..4]
+```
+
+`lp8(x)` is one length byte, then `x`. `base32` is Crockford's alphabet,
+`0123456789ABCDEFGHJKMNPQRSTVWXYZ`, most significant bit first, with the last group padded with
+zero bits and no padding characters. A code is therefore capital letters and digits only: it
+survives chat formatting, is selected by a double click, and fits the alphanumeric mode of a QR
+code. A code with two addresses is about 140 characters. A reader ignores case and every
+character that is not a letter or digit, so a code that was wrapped, quoted, or grouped still
+reads. The display name is cut to 64 bytes on a character boundary. There are 1 to 8 hosts, each
+a dotted IPv4 address, packed, or a DNS name or IPv6 literal of at most 253 characters, without
+brackets, scheme, or port. A version character a reader does not know is a code from a later
+format; it is refused as such and never guessed at. The checksum catches a code that was cut
+short or mistyped. It is not a signature: whoever can change a code can read the secret in it.
+
+The hosts are where the listener can be reached, in the order to try. A listener bound to every
+interface is offered at the node's addresses in `100.64.0.0/10` first, because they stay the same
+wherever the machine is, then at the addresses of the interfaces its node record lists, in that
+order. A listener bound to one host is offered at that host alone, as written. The joiner dials
+the hosts it has a route to first, a Tailscale address when it has one of its own and a LAN
+address when one of its interfaces is on the same subnet, then the rest, each group in the
+code's order. It tries the next host after four seconds without an answer.
+
+### Handshake
+
+Both requests are `POST` with a JSON body of at most 4 KiB, over plain HTTP on the listener, and
+are answered with JSON. Keys, nonces, commitments, and MACs are base64url of exactly 32 bytes.
+Unknown properties are ignored.
+
+```
+Joiner                                                   Inviter
+j, J = X25519 key pair; Nj = 32 random bytes
+C = SHA256("happy-mesh-pair-v1/commit" ‖ J ‖ Nj)
+POST /p2p/v1/pairing/start
+     {version: 1, invitationId, commitment: C, nodeId}
+                                                         i, I = X25519 key pair; Ni = 32 random
+                       ←  {publicKey: I, nonce: Ni}
+POST /p2p/v1/pairing/finish
+     {version: 1, invitationId, publicKey: J, nonce: Nj, mac: MAC("joiner")}
+                                                         check C and MAC("joiner")
+                                                         store the peer; end the invitation
+                       ←  {mac: MAC("inviter")}
+check MAC("inviter"), then store the peer and connect
+```
+
+`nodeId` in `start` is the joiner's node ID, the one the inviter will hold it under. Both sides
+compute, independently:
+
+```
+K           = X25519(own private key, peer public key)
+TH          = SHA256("happy-mesh-pair-v1" ‖ lp(s) ‖ lp(C) ‖ lp(J) ‖ lp(I) ‖ lp(Nj) ‖ lp(Ni)
+                     ‖ lp(utf8(inviter node ID)) ‖ lp(utf8(joiner node ID)))
+PRK         = HKDF-Extract(salt = TH, ikm = K)
+confirmKey  = HKDF-Expand(PRK, "happy-mesh-pair-v1 confirm", 32)
+pairToken   = HKDF-Expand(PRK, "happy-mesh-pair-v1 pair-token", 32)
+MAC(role)   = HMAC-SHA256(confirmKey, role ‖ TH), role "joiner" or "inviter"
+```
+
+`lp(x)` is a 4-byte big-endian length, then `x`, and `s` is the secret's 32 raw bytes. The hash
+is SHA-256 throughout. Either side refuses a shared secret `K` of all zeros, which every
+low-order public key produces. The pair token both sides store is `base64url(pairToken)`, the
+43 characters `[peer_messaging]` takes.
+
+This is the construction the mobile connector pairs phones with, under its own labels, with both
+node IDs in the transcript where that one has an address. Neither the secret nor the pair token
+is ever sent. An observer of the exchange sees `invitationId`, `C`, `J`, `I`, both nonces, and
+both MACs; without `s` it cannot compute `TH`, and without a private key it cannot compute `K`,
+so it can produce neither MAC and cannot derive the token. Replaying the joiner's requests
+meets a fresh `I` and `Ni`. Someone who later learns the secret still cannot derive a token that
+was agreed with keys that no longer exist. `MAC("joiner")` proves to the inviter that the joiner
+holds the code; `MAC("inviter")` proves to the joiner that the answer comes from the
+installation that issued it, not from whatever else answers at that address.
+
+The commitment is carried so that the two people could compare a short code derived from the
+exchange, as phones do, without changing the routes. Version 1 does not ask them to: the
+secret has 256 bits and reaches the joiner out of band, in the code. A pairing code is therefore
+itself the credential for its ten minutes, and whoever holds it can join.
+
+#### Test vector
+
+With joiner private key `01`×32, inviter private key `02`×32, secret `03`×32, joiner nonce
+`04`×32, inviter nonce `05`×32, inviter node ID `mac`, and joiner node ID `pc`:
+
+| value            | value in hex, or as written on the wire                            |
+| ---------------- | ------------------------------------------------------------------ |
+| `J`              | `a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209` |
+| `I`              | `ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59` |
+| `invitationId`   | `TA2pURd831F31XaEZis-Jw`                                           |
+| `C`              | `6e0c8221ae2fd77d0edff569d0637ddc90fa4d3c0c832175e75d4e72670e6f07` |
+| `K`              | `2ed76ab549b1e73c031eb49c9448f0798aea81b698279a0c3dc3e49fbfc4b953` |
+| `TH`             | `2d72c4c55f95374fbca5b1c074d0dafe27facc0ba6da1f903fc827c874534dfd` |
+| `confirmKey`     | `df26f6771d55494de6e73d7fd83a069e650817affa93b24e99757b6e5bc5e422` |
+| pair token       | `KAbpUK41bynOARwT3N2VVh0KUDVWXhwZcWs8b5zfMIU`                      |
+| `MAC("joiner")`  | `22730d95ef497f4508c4f1dd3b60cafbd83539b165cd2c890166797c5a4f3f88` |
+| `MAC("inviter")` | `65edcc33a5b85a8a7bb8577518743971783b084e78c3c37078c056d0316c5be4` |
+
+### Refusals and bounds
+
+While no invitation is open the two routes do not exist: they receive the bare `404` of every
+ordinary request, without the body being read. While one is open, a refusal is JSON:
+
+```json
+{ "error": "No open invitation matches this pairing code.", "code": "unknown_invitation" }
+```
+
+`error` is for a person to read and is never matched on. `code` is one of:
+
+- `invalid_request` (`400`) — the body is not JSON, is over 4 KiB, or does not fit the route;
+- `unknown_invitation` (`401`) — no open invitation has that ID: it was never issued, expired,
+  was cancelled, was used, or was closed after too many starts;
+- `proof_failed` (`401`) — the revealed key does not match the commitment, the key is unusable,
+  or `MAC("joiner")` is wrong;
+- `not_started` (`409`) — `finish` without a `start` before it, or a second `finish`;
+- `same_node` (`409`) — the joiner uses the inviter's own node ID;
+- `configured` (`409`) — the inviter's `happy.toml` already names a peer with the joiner's node
+  ID, which pairing never replaces;
+- `connected` (`409`) — a peer with the joiner's node ID has a ready session right now;
+- `busy` (`409`) — the invitation is completing another handshake;
+- `unavailable` (`503`) — the inviter could not store the peer; the invitation stays open;
+- `rate_limited` (`429`) — too many requests were refused recently.
+
+A joiner treats `404` at one host as no invitation there and tries the next. It treats a
+refusal with a `code` as final, and never shows the inviter's `error` text to a person or a
+model: it reports the refusal in its own words.
+
+Each `start` replaces an earlier handshake of the same invitation that did not finish, and one
+`finish` is accepted per `start`: a wrong proof spends the handshake. An invitation accepts five
+`start` requests; a sixth closes it. Across all invitations, ten refused requests within one
+minute close the routes to everyone, with `rate_limited`, until the oldest of the ten is a
+minute old; the `invalid_request`, `unknown_invitation`, `proof_failed`, and `not_started`
+refusals count, and a request turned away by the limit does not. At most eight pairing requests
+are answered at once, and one more receives the bare `404`. The listener's existing limits on
+sockets, headers, and time apply unchanged.
+
+The inviter stores the peer and ends the invitation before it answers `finish`, so a code never
+joins two installations. If its answer is lost, the inviter holds a peer the joiner does not;
+the joiner pairs again with a new code, which replaces that entry, because a peer the daemon
+holds may be replaced by a new pairing while it has no ready session.
+
+### Removing a paired peer
+
+`pairing.forget` is a mesh procedure. It asks a node to delete the calling node from its own
+settings, so that removing a device on one installation removes the pair on both. It takes no
+parameters:
+
+```json
+{
+    "type": "request",
+    "requestId": "q123456789012345678901234",
+    "method": "pairing.forget",
+    "params": {},
+    "timeoutMs": 5000
+}
+```
+
+and answers `{ "forgotten": true }`, or `{ "forgotten": false }` when the answering node's own
+`happy.toml` names the caller, which the daemon does not rewrite. A node can only ask for
+itself: the session names the caller. The answering node deletes the entry after it has written
+the answer, which closes the session. An installation that removes a peer sends this first, with
+a five-second deadline, then deletes its own entry whatever the answer. A peer that is offline,
+or runs a daemon without the procedure, keeps its entry until it is removed there too; its token
+is no longer accepted, so its session never becomes ready again.
+
+### Tools
+
+Active admin bots are also offered `create_node_invitation`, `accept_node_invitation`, and
+`remove_node`, which do what the client routes do and recheck bot authority when they run. They
+are offered before any peer exists. Each declares its boundary for Auto review: opening the
+listener and issuing a code, contacting another installation and storing a shared credential,
+and revoking a peer here and there.

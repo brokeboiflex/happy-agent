@@ -1724,6 +1724,9 @@ Fields:
   `mesh: true` advertises `GET /v0/mesh/nodes`, `POST /v0/mesh/nodes/:nodeId/wake`, and the
   `mesh.updated` event, described under Mesh. The protocol number does not move for the mesh;
   clients detect it by this flag alone.
+  `meshPairing: true` advertises the routes under `/v0/mesh/pairing`, `DELETE
+  /v0/mesh/nodes/:nodeId`, and the `source` and `removable` fields of a mesh node, described
+  under Mesh pairing; clients offer adding and removing a device only with it.
 - `instanceId` — optional; this installation's identity, used by instance links under Happy links.
   It is a CUID2 of exactly 24 characters matching `^[a-z][a-z0-9]{23}$`, generated once and
   persisted with the installation's data, so it survives restarts and upgrades. It is reported
@@ -16248,6 +16251,200 @@ wake is never retried or queued, changes no stored state, and publishes no event
 
 Private address ranges repeat between networks. A peer on an unrelated network that happens to
 use the same subnet numbering reports a packet as sent although it cannot reach the node.
+
+### Mesh pairing
+
+Pairing adds a device to the mesh with one action on each side, without editing settings. On
+the device that invites, a client creates an invitation and shows its pairing code. On the other
+device, a client submits that code. The two daemons then prove to each other that they hold the
+code's secret, agree on a pair token, store each other as peers, and open their session. A
+daemon that serves pairing reports `capabilities.meshPairing: true` from health; older daemons
+omit the flag and answer these routes with `404`. Pairing does not move the protocol number.
+
+The exchange between the two daemons, the format of the code, and the address the peer listener
+binds are specified under "Pairing" in `API_P2P.md`. In short: the code is a single string of
+capital letters and digits beginning `HPAIR1`, suitable for copying and for a QR code. It
+carries the inviter's node ID and display name, the addresses to reach it, and a one-time
+secret, and is valid for ten minutes and for one device. The secret is never sent to the other
+daemon; an observer of the exchange cannot pair. The code itself is the credential while it
+lasts: clients show it only to the person who asked for it and never log it.
+
+In team mode only the owner may use the routes of this section; other members and guests
+receive `403 forbidden`. A failure of these routes carries, beside `error` and `code`, a stable
+`reason` naming what happened:
+
+| `reason`               | status | `code`               | meaning                                                                                  |
+| ---------------------- | ------ | -------------------- | ---------------------------------------------------------------------------------------- |
+| `invalid_code`         | `400`  | `invalid_invitation` | The text is not a pairing code, or it is damaged.                                        |
+| `unsupported_code`     | `400`  | `invalid_invitation` | The code was made by a newer daemon than this one understands.                           |
+| `expired`              | `400`  | `invalid_invitation` | The code's own expiry has passed.                                                        |
+| `closed`               | `409`  | `invalid_invitation` | The inviter has no open invitation for it: used, cancelled, expired, or cannot pair.     |
+| `refused`              | `409`  | `invalid_invitation` | One daemon could not prove to the other that it holds the code. Nothing was paired.      |
+| `unreachable`          | `503`  | `remote_unavailable` | None of the code's addresses answered.                                                   |
+| `rate_limited`         | `429`  | `rate_limited`       | The inviter refused too many pairing requests in the last minute.                        |
+| `same_node`            | `409`  | `conflict`           | The code was created by this daemon, or both use the same node ID.                       |
+| `configured`           | `409`  | `conflict`           | The node is set up in `happy.toml`, which the daemon does not rewrite.                   |
+| `connected`            | `409`  | `conflict`           | A device with that node ID is connected right now; remove it first.                      |
+| `too_many_invitations` | `409`  | `conflict`           | Eight invitations are already open.                                                      |
+| `listener_unavailable` | `409`  | `conflict`           | The peer listener is not serving, for example because its port is taken.                 |
+| `no_address`           | `409`  | `conflict`           | This machine has no address another device could dial.                                   |
+| `not_found`            | `404`  | `not_found`          | No peer has that node ID.                                                                |
+| `failed`               | `500`  | `internal`           | The settings could not be stored or applied.                                             |
+
+Later daemons may add reasons; a client that does not know one falls back on `code` and the
+status.
+
+A joined peer appears in `GET /v0/mesh/nodes` and `mesh.updated` on both daemons like any other.
+There is no separate pairing event: a client that showed a code learns it was used when the new
+node arrives in the registry, and finds the invitation gone from the list.
+
+#### Where a peer comes from
+
+Every peer in `GET /v0/mesh/nodes` and `mesh.updated` carries two additional optional fields.
+Daemons without pairing omit both, and this node's own entry never carries either.
+
+- `source` — `"config"` for a peer the person wrote in their own `happy.toml`; `"pairing"` for
+  one that joined, or was joined, through an invitation; `"runtime"` for one an administration
+  tool added to the daemon's own settings while it ran. Later daemons may name more.
+- `removable` — whether `DELETE /v0/mesh/nodes/:nodeId` can remove the peer. It is `false` for
+  `"config"` peers: the daemon never rewrites `happy.toml`, so the person removes those there.
+  Clients offer removal only where it is `true`.
+
+```json
+{
+    "nodeId": "pc",
+    "self": false,
+    "online": true,
+    "since": 1755400000000,
+    "record": null,
+    "recordedAt": null,
+    "wakeable": false,
+    "source": "pairing",
+    "removable": true
+}
+```
+
+#### `POST /v0/mesh/pairing/invitations`
+
+Opens an invitation for one other device. The request has no fields; the body is absent or
+`{}`. The daemon first makes itself dialable: it turns peer messaging and its peer listener on
+when they are off, takes a node ID when it has none, and binds the listener where another
+machine can reach it unless the person set its `host` themselves. Response — `201`:
+
+```json
+{
+    "invitation": {
+        "invitationId": "TA2pURd831F31XaEZis-Jw",
+        "nodeId": "steves-mac-k3f9x2",
+        "name": "Steve's Mac",
+        "createdAt": 1755400000000,
+        "expiresAt": 1755400600000,
+        "addresses": ["100.72.10.5:24780", "192.168.1.20:24780"],
+        "loopbackOnly": false
+    },
+    "code": "HPAIR1…"
+}
+```
+
+- `code` — the pairing code, returned only here. Show it as text, as a QR code of the same
+  text, or both.
+- `invitation.invitationId` — the invitation's public name, 22 base64url characters. It is not a
+  secret and cannot be used to pair.
+- `invitation.nodeId`, `invitation.name` — this daemon, as the other device will know it.
+- `invitation.expiresAt` — epoch milliseconds on a whole second, ten minutes after `createdAt`
+  less the fraction of a second that rounding removes.
+- `invitation.addresses` — `host:port` of each address the code offers, in the order the other
+  device tries them: Tailscale addresses first, then local network addresses. An IPv6 literal is
+  written in brackets.
+- `invitation.loopbackOnly` — `true` when every address names this machine alone, which happens
+  when the person bound the peer listener to loopback. Such a code works only from this same
+  machine or through a tunnel of the person's own; clients say so instead of showing it as an
+  ordinary code.
+
+Fails with `too_many_invitations`, `listener_unavailable`, `no_address`, or `failed`.
+
+On macOS and Windows, binding the listener to the network for the first time can make the
+operating system ask the person whether to allow incoming connections. The daemon cannot answer
+that for them.
+
+#### `GET /v0/mesh/pairing/invitations`
+
+Response — `200`: `{ "invitations": [ … ] }`, every invitation that can still be used, oldest
+first, each in the shape above. The codes are not included and cannot be read again; a client
+that lost a code cancels the invitation and creates another. An invitation leaves the list when
+it is used, cancelled, or expired, and when the daemon restarts.
+
+#### `DELETE /v0/mesh/pairing/invitations/:invitationId`
+
+Closes an invitation before it is used. Response — `200`:
+
+```json
+{ "invitationId": "TA2pURd831F31XaEZis-Jw", "cancelled": true }
+```
+
+An invitation that is not open, or a malformed ID, returns `404 not_found`. The code stops
+working at once.
+
+#### `POST /v0/mesh/pairing/accept`
+
+Joins the device that created a pairing code.
+
+```json
+{ "code": "HPAIR1…" }
+```
+
+`code` is the text as it was copied or scanned, at most 1,024 characters. Case, spaces, line
+breaks, and punctuation around or inside it do not matter. The daemon tries the code's addresses
+in turn, completes the exchange, stores the peer, and starts its link before it answers, which
+can take up to four seconds per address that does not answer. Response — `200`:
+
+```json
+{ "nodeId": "steves-mac-k3f9x2", "name": "Steve's Mac", "address": "100.72.10.5:24780", "online": true }
+```
+
+- `nodeId`, `name` — the node this daemon is now paired with.
+- `address` — the `host:port` that answered. The daemon dials it from now on.
+- `online` — whether the session was already ready when the daemon answered. It waits up to five
+  seconds for that; `false` is not a failure, and `mesh.updated` reports the node coming online.
+
+Fails with `invalid_code`, `unsupported_code`, `expired`, `closed`, `refused`, `unreachable`,
+`rate_limited`, `same_node`, `configured`, `connected`, or `failed`. Nothing is stored on this
+daemon unless the answer is `200`. Accepting turns peer messaging on and takes a node ID when
+this daemon has none; it never opens a listener.
+
+The pairing survives restarts of either daemon. The joining daemon keeps dialing the address
+that answered; if that address stops reaching the inviter, the node shows offline until the two
+are paired again.
+
+#### `DELETE /v0/mesh/nodes/:nodeId`
+
+Removes a peer. The daemon asks the peer to forget this node, waiting up to five seconds, then
+deletes the peer from its own settings, which closes the session and removes its record. The
+request has no body. Response — `200`:
+
+```json
+{
+    "nodeId": "pc",
+    "removed": true,
+    "peerForgot": true,
+    "peerOutcome": "forgot",
+    "message": "Node pc was removed here, and it has forgotten this device too."
+}
+```
+
+- `removed` — always `true`: the peer is gone from this daemon.
+- `peerForgot` — whether the other daemon deleted this node too.
+- `peerOutcome` — `forgot`; `unreachable` when the other daemon could not be asked, because it is
+  offline or cannot be asked; or `kept` when it answered that its own `happy.toml` names this
+  node. Later daemons may add outcomes; `peerForgot` alone decides.
+- `message` — one human-readable sentence saying the same.
+
+Telling the other side is best effort. When `peerForgot` is `false`, that device still lists
+this one, offline, until it is removed there as well; its pair token is no longer accepted here.
+
+A peer whose `source` is `"config"` returns `409 conflict` with `reason: "configured"`. A node
+ID that is not a configured peer, this daemon's own node ID, or a malformed one returns
+`404 not_found`.
 
 ## Live voice sessions
 
