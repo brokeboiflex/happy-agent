@@ -193,6 +193,7 @@ import {
 import { resolveDefaultNodeName } from "./impl/resolveDefaultNodeName.js";
 import { nativeAccountIdentityMigrations } from "./persistence/nativeAccountIdentity.js";
 import {
+    mergePeerMessagingConfig,
     peerMessagingConfigSchema,
     validatePeerMessagingConfig,
     type PeerMessagingConfig,
@@ -1978,6 +1979,8 @@ export class ConfigModule implements AgentModule {
     #connections: Record<string, RemoteConnectionEntry>;
     #instanceId: string | undefined;
     #peerMessaging: PeerMessagingConfig;
+    /** What the person's own `happy.toml` says under `[peer_messaging]`, read once at load. */
+    readonly #userPeerMessaging: PeerMessagingConfig | undefined;
     readonly #accountUsageListeners = new Set<(usage: ProviderUsage) => void>();
     #harnessAsker: HarnessPermissionAsker | undefined;
     #harnessReviewer: HarnessPermissionReviewer | undefined;
@@ -2302,6 +2305,7 @@ export class ConfigModule implements AgentModule {
         runtimeValues: PartialValues,
         scripted: ConfigInferenceOverride | ConfigInferenceFactory | undefined,
         environment: Readonly<NodeJS.ProcessEnv>,
+        userPeerMessaging: PeerMessagingConfig | undefined,
     ) {
         this.#configuration = configuration;
         this.#mcpServers = configuration.values.mcpServers;
@@ -2320,6 +2324,7 @@ export class ConfigModule implements AgentModule {
         this.#tailcatEnabled = configuration.values.feature.tailcat.enabled;
         this.#connections = structuredClone(configuration.values.connections ?? {});
         this.#peerMessaging = structuredClone(configuration.values.peer_messaging ?? {});
+        this.#userPeerMessaging = structuredClone(userPeerMessaging);
         for (const id of Object.keys(configuration.values.providers)) {
             this.#providerEnabled.set(id, this.configuredProviderOverride(id) ?? false);
         }
@@ -3059,6 +3064,37 @@ export class ConfigModule implements AgentModule {
             await writeRuntimeConfigurationFile(this.configuration.paths.runtimeConfigPath, next);
             this.#runtimeValues = next;
             this.#peerMessaging = structuredClone(settings);
+        });
+    }
+
+    /**
+     * The `[peer_messaging]` the person wrote in their own `happy.toml`, as it was when the daemon
+     * started. A peer named here is the person's to change; the daemon never rewrites that file.
+     */
+    get userPeerMessaging(): PeerMessagingConfig {
+        return structuredClone(this.#userPeerMessaging ?? {});
+    }
+
+    /** The daemon's own `[peer_messaging]`, the part generated `runtime.toml` holds. */
+    get runtimePeerMessaging(): PeerMessagingConfig {
+        return structuredClone(this.#runtimeValues.peer_messaging ?? {});
+    }
+
+    /**
+     * Replace only the daemon's own `[peer_messaging]` in generated `runtime.toml`. The settings in
+     * effect become the person's `happy.toml` with this layer over it, exactly as a restart would
+     * read them, so nothing the person wrote is copied into `runtime.toml` and what they change
+     * there later still applies.
+     */
+    async updateRuntimePeerMessagingLayer(ctx: Context, layer: PeerMessagingConfig): Promise<void> {
+        const effective = mergePeerMessagingConfig(this.#userPeerMessaging, layer);
+        validatePeerMessagingConfig(effective);
+        await this.#runtimeLock.runInLock(ctx, async () => {
+            const next = structuredClone(this.#runtimeValues);
+            next.peer_messaging = structuredClone(layer);
+            await writeRuntimeConfigurationFile(this.configuration.paths.runtimeConfigPath, next);
+            this.#runtimeValues = next;
+            this.#peerMessaging = structuredClone(effective);
         });
     }
 
@@ -4752,6 +4788,7 @@ export class ConfigModule implements AgentModule {
             runtimeValues,
             options.inference,
             Object.freeze({ ...options.environment }),
+            globalValues.peer_messaging,
         );
     }
 }
@@ -5252,11 +5289,10 @@ function mergeValues(...partials: readonly PartialValues[]): HappyAgentConfigVal
         if (partial.connections !== undefined)
             merged.connections = { ...merged.connections, ...partial.connections };
         if (partial.peer_messaging !== undefined) {
-            merged.peer_messaging = {
-                ...merged.peer_messaging,
-                ...partial.peer_messaging,
-                peers: { ...merged.peer_messaging?.peers, ...partial.peer_messaging.peers },
-            };
+            merged.peer_messaging = mergePeerMessagingConfig(
+                merged.peer_messaging,
+                partial.peer_messaging,
+            );
         }
         if (partial.runners !== undefined) {
             merged.runners = {

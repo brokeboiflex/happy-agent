@@ -1,0 +1,78 @@
+{
+  "capabilities": [
+    "Invite another of the person's devices to join this one's mesh."
+  ],
+  "defer": true,
+  "description": "Create a one-time pairing code that lets another Happy Agent installation join this one. Give the code to the person exactly as returned; they paste it on the other device, or its admin bot passes it to accept_node_invitation there. The code is a secret for the ten minutes it is valid and joins exactly one device. Creating it turns peer messaging on and opens this installation's peer listener to its network and Tailscale addresses, unless the person bound the listener to an address of their own in happy.toml. The result lists the addresses the other device will try; loopbackOnly=true means only this same computer can use the code. Only active admin bots may use this tool.",
+  "durable": false,
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+  },
+  "name": "create_node_invitation",
+  "requiresAutoOrFullAccess": true,
+  "returnType": {
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "invitation": {
+        "properties": {
+          "addresses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "createdAt": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expiresAt": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "invitationId": {
+            "pattern": "^[A-Za-z0-9_-]{22}$",
+            "type": "string"
+          },
+          "loopbackOnly": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nodeId": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "invitationId",
+          "nodeId",
+          "name",
+          "createdAt",
+          "expiresAt",
+          "addresses",
+          "loopbackOnly"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "invitation",
+      "code"
+    ],
+    "type": "object"
+  },
+  "searchKeywords": [
+    "add device",
+    "pair device",
+    "pairing code",
+    "invite node",
+    "connect another computer"
+  ]
+}

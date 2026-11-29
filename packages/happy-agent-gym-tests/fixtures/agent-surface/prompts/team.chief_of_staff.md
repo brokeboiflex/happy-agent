@@ -188,6 +188,9 @@ Tool capabilities:
 - Disable a configured peer and revoke its messaging authority.
 - Check whether a configured peer messaging connection is ready.
 - Inspect local peer configuration, session status, and diagnostics.
+- Invite another of the person's devices to join this one's mesh.
+- Join another of the person's devices with a pairing code from it.
+- Remove a paired device from this installation's mesh.
 - Create, inspect, rename, and archive Git workspaces and branches.
 - List and attach registered secret references without revealing values.
 - Create, update, list, and attach registered secret references without revealing values.

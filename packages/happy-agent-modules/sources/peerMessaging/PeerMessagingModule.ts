@@ -1,8 +1,9 @@
 import { timingSafeEqual } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { isDeepStrictEqual } from "node:util";
 import type { Socket } from "node:net";
 import { WebSocket, WebSocketServer } from "ws";
+import { createId } from "@paralleldrive/cuid2";
 import type { AgentModule, AgentModuleHooks, AgentSystemRef } from "@slopus/happy-agent-base";
 import { withAgentDatabase } from "@slopus/happy-agent-base";
 import { Type } from "@sinclair/typebox";
@@ -11,6 +12,7 @@ import { asyncLock, detach, withLifetime, type Context } from "@steve.kite/stdli
 import { BotsModule } from "../bots/index.js";
 import {
     ConfigModule,
+    mergePeerMessagingConfig,
     peerNodeIdSchema,
     type PeerMessagingConfig,
     type PeerConnection,
@@ -18,19 +20,32 @@ import {
 import { DurableFunctionsModule } from "../durableFunctions/index.js";
 import {
     advertisesPeerMesh,
+    peerLinkMutationSchema,
     peerMessageSchema,
     peerMutationSchema,
+    PEER_DEFAULT_PORT,
     PEER_FEATURES_HEADER,
+    PEER_LOOPBACK_HOST,
     PEER_MESH_FEATURE,
+    PEER_NETWORK_HOST,
+    PEER_PAIRING_MAX_BODY,
+    PEER_PAIRING_PATHS,
     type PeerMutation,
     type PeerMessage,
     type PeerCheck,
     type PeerDebug,
     type PeerAccepted,
     type PeerLink,
+    type PeerLinkChange,
+    type PeerLinkMutation,
+    type PeerLinkOperation,
+    type PeerListener,
+    type PeerListenerReach,
     type PeerMeshFrame,
     type PeerMeshWrite,
     type PeerMutationAccepted,
+    type PeerPairingAnswer,
+    type PeerPairingHandler,
 } from "./PeerProtocol.js";
 import { PeerSession, PEER_DEADLINE, PEER_MAX_FRAME } from "./PeerSession.js";
 import { stableId } from "./stableId.js";
@@ -42,6 +57,11 @@ const connectorArguments = Type.Object(
     { additionalProperties: false },
 );
 type SessionRecord = { session: PeerSession; peer: PeerConnection; localId: string };
+type LinkWaiter = { resolve: () => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
+/** How long an admitted link change may take to come into effect before its caller is told no. */
+const PEER_LINK_DEADLINE = 15000;
+/** Pairing requests answered at once; one more is told the routes do not exist. */
+const MAX_PAIRING_REQUESTS = 8;
 
 /** A separate peer API: one outbound connection carries agent messages in both directions. */
 export class PeerMessagingModule implements AgentModule {
@@ -73,6 +93,11 @@ export class PeerMessagingModule implements AgentModule {
     #listenerError: string | null = null;
     #closed = false;
     #receiving = 0;
+    #started = false;
+    #reach: PeerListenerReach = "loopback";
+    #pairingHandler: PeerPairingHandler | undefined;
+    #pairingRequests = 0;
+    readonly #linkWaiters = new Map<string, LinkWaiter>();
 
     constructor(config: ConfigModule, bots: BotsModule, durable: DurableFunctionsModule) {
         this.#config = config;
@@ -111,6 +136,37 @@ export class PeerMessagingModule implements AgentModule {
                 return null;
             },
         });
+        durable.register({
+            name: "peer-messaging-link",
+            argumentsSchema: peerLinkMutationSchema,
+            resultSchema: Type.Null(),
+            executor: async (ctx, call) => {
+                const change = call.arguments;
+                try {
+                    await this.#lock.runInLock(ctx, async () => {
+                        if (this.#closed) throw new Error("Peer messaging is shutting down.");
+                        await this.#config.updateRuntimePeerMessagingLayer(
+                            ctx,
+                            this.#nextLayer(change),
+                        );
+                        const nodeId = change.kind === "link" ? change.peer?.nodeId : change.nodeId;
+                        if (nodeId !== undefined) this.#diagnostics.delete(nodeId);
+                        // Only the named peer's session and connector start again; every other
+                        // link stays up while a device is added or removed.
+                        await this.#apply(ctx, nodeId !== undefined, nodeId);
+                    });
+                    this.#linksChanged();
+                    this.#settleLink(change.operationId);
+                } catch (error) {
+                    this.#settleLink(
+                        change.operationId,
+                        new Error("The peer settings could not be applied."),
+                    );
+                    throw error;
+                }
+                return null;
+            },
+        });
     }
     readonly beforeStart = (ctx: Context, agents: AgentSystemRef): AgentModuleHooks => {
         this.#agents = agents;
@@ -118,10 +174,10 @@ export class PeerMessagingModule implements AgentModule {
         this.#ctx = ctx.lifetime === undefined ? root : withLifetime(root, ctx.lifetime);
         return {
             afterStart: async (startCtx) => {
-                await this.#lock.runInLock(
-                    startCtx,
-                    async () => await this.#apply(startCtx, false),
-                );
+                await this.#lock.runInLock(startCtx, async () => {
+                    await this.#apply(startCtx, false);
+                    this.#started = true;
+                });
                 this.#linksChanged();
             },
             tools: async (toolCtx, scope) =>
@@ -208,6 +264,129 @@ export class PeerMessagingModule implements AgentModule {
         if (this.#closed || !this.enabled || session?.connected !== true) return "offline";
         return session.writeMesh(frame);
     }
+    /** Whether this agent may administer peers: only an active admin bot. */
+    async administrator(ctx: Context, agentId: string): Promise<boolean> {
+        return await this.#isAdmin(ctx, agentId);
+    }
+    /**
+     * Where a peer's settings come from: `config` for one the person wrote in `happy.toml`, which
+     * the daemon never rewrites, and `runtime` for one the daemon holds in its own settings.
+     */
+    peerSource(nodeId: string): "config" | "runtime" | undefined {
+        if (Object.hasOwn(this.#config.userPeerMessaging.peers ?? {}, nodeId)) return "config";
+        if (Object.hasOwn(this.#config.runtimePeerMessaging.peers ?? {}, nodeId)) return "runtime";
+        return undefined;
+    }
+    /** The address the listener is bound to, or would bind, and whether it is serving now. */
+    get listener(): PeerListener {
+        const settings = this.#config.peerMessaging;
+        return {
+            listening: this.#server?.listening === true,
+            host: this.#bindHost(settings),
+            port: settings.port ?? PEER_DEFAULT_PORT,
+            error: this.#listenerError,
+        };
+    }
+    /**
+     * Choose how far the listener reaches while the person has set no `host`. A `host` in the
+     * settings always decides; this only replaces the loopback default, and is not stored: its
+     * caller says again after every start whether another machine has a reason to dial in.
+     */
+    async setListenerReach(ctx: Context, reach: PeerListenerReach): Promise<void> {
+        await this.#lock.runInLock(ctx, async () => {
+            if (this.#reach === reach) return;
+            this.#reach = reach;
+            // Before the daemon has started, its first bind reads the reach set here.
+            if (this.#started && !this.#closed) await this.#listener(this.#config.peerMessaging);
+        });
+    }
+    /**
+     * Serve the pairing routes of the listener. While no handler is attached, or it answers
+     * without a body, they receive the same bare `404` as every other ordinary request.
+     */
+    onPairingRequest(handler: PeerPairingHandler): () => void {
+        this.#pairingHandler = handler;
+        return () => {
+            if (this.#pairingHandler === handler) this.#pairingHandler = undefined;
+        };
+    }
+    /**
+     * Admit one change to the daemon's own peer settings, for a pairing or a removal the person
+     * asked for. It joins the caller's transaction and is applied after that commits; `applied`
+     * says when. A peer the person wrote in `happy.toml` is refused: the daemon neither replaces
+     * nor deletes it.
+     */
+    async link(ctx: Context, change: PeerLinkChange): Promise<PeerLinkOperation> {
+        const mutation: PeerLinkMutation = { ...change, operationId: createId() };
+        if (!Value.Check(peerLinkMutationSchema, mutation))
+            throw new Error("The peer link change is invalid.");
+        const nodeId = mutation.kind === "link" ? mutation.peer?.nodeId : mutation.nodeId;
+        const source = nodeId === undefined ? undefined : this.peerSource(nodeId);
+        if (source === "config" || (mutation.kind === "unlink" && source !== "runtime"))
+            throw new Error("That peer is not one the daemon holds in its own settings.");
+        this.#config.validatePeerMessaging(
+            mergePeerMessagingConfig(this.#config.userPeerMessaging, this.#nextLayer(mutation)),
+        );
+        const applied = new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(
+                () =>
+                    this.#settleLink(
+                        mutation.operationId,
+                        new Error("The peer settings were not applied in time."),
+                    ),
+                PEER_LINK_DEADLINE,
+            );
+            timer.unref();
+            this.#linkWaiters.set(mutation.operationId, { resolve, reject, timer });
+        });
+        // A caller whose transaction rolls back never awaits this; its deadline must not escape.
+        void applied.catch(() => undefined);
+        try {
+            await this.#durable.invoke(ctx, {
+                function: "peer-messaging-link",
+                arguments: mutation,
+                lockKeys: ["peer-messaging-config"],
+            });
+        } catch (error) {
+            this.#settleLink(
+                mutation.operationId,
+                new Error("The peer settings could not be admitted."),
+            );
+            throw error;
+        }
+        return { applied };
+    }
+    #settleLink(operationId: string, error?: Error): void {
+        const waiter = this.#linkWaiters.get(operationId);
+        if (waiter === undefined) return;
+        this.#linkWaiters.delete(operationId);
+        clearTimeout(waiter.timer);
+        if (error === undefined) waiter.resolve();
+        else waiter.reject(error);
+    }
+    /** The daemon's own layer after `change`, leaving what the person's `happy.toml` decides. */
+    #nextLayer(change: PeerLinkMutation): PeerMessagingConfig {
+        const { peers: owned = {}, ...layer } = this.#config.runtimePeerMessaging;
+        const effective = this.#config.peerMessaging;
+        let peers = owned;
+        if (change.kind === "unlink") {
+            peers = Object.fromEntries(
+                Object.entries(owned).filter(([nodeId]) => nodeId !== change.nodeId),
+            );
+        } else {
+            if (effective.enabled !== true) layer.enabled = true;
+            if (effective.node_id === undefined) layer.node_id = change.defaultNodeId;
+            if (change.listen && effective.listen !== true) layer.listen = true;
+            if (change.peer !== undefined)
+                peers = { ...owned, [change.peer.nodeId]: change.peer.connection };
+        }
+        return Object.keys(peers).length === 0 ? layer : { ...layer, peers };
+    }
+    #bindHost(settings: PeerMessagingConfig): string {
+        return (
+            settings.host ?? (this.#reach === "network" ? PEER_NETWORK_HOST : PEER_LOOPBACK_HOST)
+        );
+    }
     #linksChanged(): void {
         for (const listener of this.#linkListeners) {
             try {
@@ -235,18 +414,32 @@ export class PeerMessagingModule implements AgentModule {
         return { accepted: true };
     }
 
-    async #apply(ctx: Context, reset: boolean): Promise<void> {
+    /**
+     * Bring the listener, the sessions, and the connector workers in line with the settings. With
+     * `reset`, the session and connector of `only`, or of every peer, are closed and admitted anew.
+     */
+    async #apply(ctx: Context, reset: boolean, only?: string): Promise<void> {
         const settings = this.#config.peerMessaging;
         if (reset) {
             // Cancellation and replacement admission share one commit. A replacement waits for
             // the old connector to release only its own key, never the configuration key.
-            for (const worker of this.#workers.values()) worker.abort();
-            for (const record of this.#sessions.values()) record.session.close();
-            this.#sessions.clear();
+            for (const [nodeId, worker] of this.#workers)
+                if (only === undefined || nodeId === only) worker.abort();
+            for (const [nodeId, record] of this.#sessions) {
+                if (only !== undefined && nodeId !== only) continue;
+                record.session.close();
+                this.#sessions.delete(nodeId);
+            }
         }
         await this.#listener(settings);
+        const peers = Object.entries(settings.peers ?? {}).filter(
+            ([nodeId]) => only === undefined || nodeId === only,
+        );
         await ctx.inTx(async (txCtx) => {
-            for (const [nodeId, peer] of Object.entries(settings.peers ?? {})) {
+            // A peer deleted from the settings leaves no entry to visit; its connector still goes.
+            if (only !== undefined && peers.length === 0)
+                await this.#durable.cancel(txCtx, `peer-connect-${only}`);
+            for (const [nodeId, peer] of peers) {
                 const operationId = `peer-connect-${nodeId}`;
                 if (
                     reset ||
@@ -268,8 +461,8 @@ export class PeerMessagingModule implements AgentModule {
 
     async #listener(settings: PeerMessagingConfig): Promise<void> {
         const binding = {
-            host: settings.host ?? "127.0.0.1",
-            port: settings.port ?? 24780,
+            host: this.#bindHost(settings),
+            port: settings.port ?? PEER_DEFAULT_PORT,
             nodeId: settings.node_id,
         };
         if (
@@ -295,9 +488,8 @@ export class PeerMessagingModule implements AgentModule {
             if (this.#meshListeners.size > 0)
                 headers.push(`${PEER_FEATURES_HEADER}: ${PEER_MESH_FEATURE}`);
         });
-        const server = createServer({ maxHeaderSize: 8192 }, (_request, response) => {
-            response.writeHead(404, { Connection: "close" });
-            response.end();
+        const server = createServer({ maxHeaderSize: 8192 }, (request, response) => {
+            void this.#http(request, response).catch(() => response.destroy());
         });
         server.on("connection", (socket) => {
             this.#sockets.add(socket);
@@ -378,6 +570,59 @@ export class PeerMessagingModule implements AgentModule {
             server.close();
             wss.close();
             this.#listenerError = "The peer listener could not bind its configured host and port.";
+        }
+    }
+
+    /**
+     * Every request that is not a session upgrade. The pairing routes are answered by the
+     * attached handler; anything else, and those routes while nothing serves them, is a `404`.
+     */
+    async #http(request: IncomingMessage, response: ServerResponse): Promise<void> {
+        const absent = (): void => {
+            response.writeHead(404, { Connection: "close" });
+            response.end();
+        };
+        const step =
+            request.method === "POST" ? PEER_PAIRING_PATHS.get(request.url ?? "") : undefined;
+        const handler = this.#pairingHandler;
+        const current = this.#config.peerMessaging;
+        if (
+            step === undefined ||
+            handler === undefined ||
+            this.#closed ||
+            current.enabled !== true ||
+            current.listen !== true ||
+            this.#pairingRequests >= MAX_PAIRING_REQUESTS
+        ) {
+            absent();
+            return;
+        }
+        this.#pairingRequests++;
+        try {
+            let answer: PeerPairingAnswer;
+            try {
+                // A body that cannot be read is the handler's to refuse and to count.
+                answer = await handler(step, await readPairingBody(request));
+            } catch {
+                answer = {
+                    status: 500,
+                    body: { error: "The pairing request could not be answered.", code: "internal" },
+                };
+            }
+            if (answer.body === undefined) {
+                absent();
+                return;
+            }
+            const encoded = JSON.stringify(answer.body);
+            response.writeHead(answer.status, {
+                "Cache-Control": "no-store",
+                Connection: "close",
+                "Content-Length": Buffer.byteLength(encoded),
+                "Content-Type": "application/json",
+            });
+            response.end(encoded);
+        } finally {
+            this.#pairingRequests--;
         }
     }
 
@@ -636,8 +881,8 @@ export class PeerMessagingModule implements AgentModule {
             nodeId: settings.node_id ?? null,
             listening: this.#server?.listening === true,
             listenEnabled: settings.listen === true,
-            host: settings.host ?? "127.0.0.1",
-            port: settings.port ?? 24780,
+            host: this.#bindHost(settings),
+            port: settings.port ?? PEER_DEFAULT_PORT,
             listenerError: this.#listenerError,
             peers: Object.entries(settings.peers ?? {}).flatMap(([nodeId, peer]) =>
                 peer.enabled === false
@@ -685,6 +930,9 @@ export class PeerMessagingModule implements AgentModule {
     async close(ctx: Context): Promise<void> {
         await this.#lock.runInLock(ctx, async () => {
             this.#closed = true;
+            this.#pairingHandler = undefined;
+            for (const operationId of this.#linkWaiters.keys())
+                this.#settleLink(operationId, new Error("Peer messaging is shutting down."));
             for (const worker of this.#workers.values()) worker.abort();
             const sessions = [...this.#sessions.values()]
                 .map((record) => record.session)
@@ -694,6 +942,22 @@ export class PeerMessagingModule implements AgentModule {
             await this.#stopListener();
             await Promise.all(sessions.map((session) => session.drain()));
         });
+    }
+}
+
+/** The JSON body of one pairing request, or `undefined` when it is too large or not JSON. */
+async function readPairingBody(request: IncomingMessage): Promise<unknown> {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    try {
+        for await (const chunk of request as AsyncIterable<Buffer>) {
+            size += chunk.length;
+            if (size > PEER_PAIRING_MAX_BODY) return undefined;
+            chunks.push(chunk);
+        }
+        return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+    } catch {
+        return undefined;
     }
 }
 

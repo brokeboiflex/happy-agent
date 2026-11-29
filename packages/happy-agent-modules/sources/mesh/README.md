@@ -19,6 +19,9 @@ extension" of [`API_P2P.md`](../../../happy-agent/API_P2P.md); the client contra
 
    GET /v0/mesh/nodes, POST .../wake, mesh.updated  <- ApiModule
    list_nodes, wake_node                            <- agents
+   /v0/mesh/pairing/..., DELETE /v0/mesh/nodes/:id  <- ApiModule
+   create_node_invitation, accept_node_invitation,
+   remove_node                                      <- admin bots
 ```
 
 It takes Config (the daemon version), Node (the display name), Peer Messaging (the sessions and
@@ -89,18 +92,64 @@ address and to `255.255.255.255`; broadcasting is enabled only after the bind. T
 each node's attempt, or says why nothing was sent: no record yet, no usable interface in it, or
 no awake node on its subnet.
 
+## Pairing
+
+`MeshPairing` joins two installations with one code, so nobody writes peers into a file. The
+wire contract is "Pairing" in [`API_P2P.md`](../../../happy-agent/API_P2P.md) and the client
+contract "Mesh pairing" in [`API.md`](../../../happy-agent/API.md).
+
+```text
+ inviter                                             joiner
+ createInvitation -> code  ......person carries it......>  acceptInvitation(code)
+ peer listener: POST /p2p/v1/pairing/start   <----------   commitment, node ID
+                POST /p2p/v1/pairing/finish  <----------   key, nonce, MAC("joiner")
+                MAC("inviter")               ---------->   check, then save and connect
+ save peer (accept, token)                                 save peer (connect, url, token)
+```
+
+`createInvitation` makes the installation dialable, then keeps a 32-byte secret in memory for
+ten minutes and returns it inside the code with the node ID, display name, port, and the
+addresses to try. `acceptInvitation` dials those addresses in turn and runs the other half of
+the key agreement: X25519, a transcript hash that includes the secret and both node IDs,
+HKDF-SHA256, and an HMAC from each side. The secret and the pair token never cross the wire.
+Both sides then hold the same token in the daemon's own `[peer_messaging]` settings, through
+`PeerMessagingModule.link`, which starts only that peer's session and leaves every other link
+up. A row in `happy_agent_mesh_pairings` records that the peer was joined by invitation, in the
+same transaction that admits the settings change.
+
+That row is why `nodes(ctx)` can say where a peer comes from: `source` is `config` for one in
+the person's `happy.toml`, `pairing` for one with a row, and `runtime` for one an
+administration tool added; `removable` is false only for `config`. `removeNode` asks the peer
+to forget this node with the `pairing.forget` procedure, then deletes it here whatever the
+answer, and reports whether the other side forgot.
+
+The row also decides how far the peer listener reaches. While an invitation is open, or a peer
+joined by invitation dials in, the mesh asks Peer Messaging for a listener on every IPv4
+interface; otherwise for loopback. It asks again from `beforeStart` on every start, before the
+listener first binds. A `host` the person set always wins over either.
+
+The pairing routes exist only while an invitation is open. Refused requests are bounded across
+all invitations, and each invitation accepts a fixed number of handshakes.
+
 ## Tools and instructions
 
 While peer messaging is enabled and names at least one peer, every agent is offered `list_nodes`
 and `wake_node`, and one static paragraph of instructions. Live node state is deliberately kept
-out of the prompt, where it would invalidate the prompt cache on every link change.
+out of the prompt, where it would invalidate the prompt cache on every link change. An active
+admin bot is also offered `create_node_invitation`, `accept_node_invitation`, and `remove_node`,
+whether or not a peer exists yet: they are how the first one is added.
 
 ## Files
 
 - `MeshModule.ts` — the module: registry, announcements, wake, and the public operations.
 - `MeshNode.ts` — the schemas of records, nodes, the registry, and wake results.
 - `MeshRpc.ts` — method definitions, typed results, correlation, and bounds.
+- `MeshPairing.ts` — invitations, both halves of the handshake, removal, and the listener's
+  reach.
+- `MeshPairingProtocol.ts` — the schemas of the pairing routes and results, and
+  `MeshPairingError`.
 - `impl/` — interface filtering and subnet arithmetic, the magic packet, the Windows adapter
-  probe, and the record builder.
-- `persistence/` — the registry table.
-- `tools/` — the two agent tools.
+  probe, the record builder, and the pieces of pairing: the code, the key agreement, the
+  addresses, the attempt bound, the default node ID, and the HTTP request.
+- `persistence/` — the registry table and the pairings table.
+- `tools/` — the agent tools.

@@ -26,6 +26,13 @@ import {
     type MeshWakeResult,
     type MeshWakeTarget,
 } from "./MeshNode.js";
+import { MeshPairing } from "./MeshPairing.js";
+import type {
+    MeshInvitation,
+    MeshInvitationCreated,
+    MeshNodeRemoval,
+    MeshPairingAccepted,
+} from "./MeshPairingProtocol.js";
 import {
     defineMeshRpcMethod,
     MeshRpc,
@@ -45,6 +52,8 @@ import {
     saveMeshNode,
     type StoredMeshNode,
 } from "./persistence/meshNodes.js";
+import { meshPairingMigrations } from "./persistence/meshPairings.js";
+import { meshPairingTools } from "./tools/meshPairingTools.js";
 import { meshTools } from "./tools/meshTools.js";
 
 const WATCH = "mesh-node-watch";
@@ -92,13 +101,14 @@ const UNKNOWN_PEER: PeerState = {
  */
 export class MeshModule implements AgentModule {
     readonly name = "mesh";
-    readonly migrations = meshMigrations;
+    readonly migrations = [...meshMigrations, ...meshPairingMigrations];
     readonly #config: ConfigModule;
     readonly #node: NodeModule;
     readonly #peers: PeerMessagingModule;
     readonly #surfaces: SurfacesModule;
     readonly #durable: DurableFunctionsModule;
     readonly #rpc: MeshRpc;
+    readonly #pairing: MeshPairing;
     readonly #listeners = new Set<(snapshot: MeshSnapshot) => void>();
     readonly #unsubscribe: Array<() => void> = [];
     readonly #nextVersion = createUuidV7Factory();
@@ -141,6 +151,14 @@ export class MeshModule implements AgentModule {
         this.#rpc.register(meshWakeSendMethod, async (_ctx, params) => ({
             packets: await this.#wakeSend(params.targets),
         }));
+        this.#pairing = new MeshPairing({
+            config,
+            node,
+            peers: peerMessaging,
+            rpc: this.#rpc,
+            self: async (ctx) => await this.#currentRecord(ctx),
+            changed: () => this.#requestSync(),
+        });
         this.#unsubscribe.push(
             peerMessaging.onLinksChanged(() => this.#linksChanged()),
             peerMessaging.onMeshFrame((nodeId, frame) => this.#frame(nodeId, frame)),
@@ -168,15 +186,63 @@ export class MeshModule implements AgentModule {
                 sessionId: null,
                 onlineSince: null,
             });
+        // Before any module's afterStart, so the peer listener binds once, where it belongs.
+        await this.#pairing.start(this.#ctx);
         return {
             afterStart: () => {
                 this.#started = true;
                 this.#requestSync();
             },
-            tools: () => (this.#active ? meshTools(this) : []),
+            // Pairing is offered before any peer exists: it is how the first one is added.
+            tools: async (toolCtx, scope) => [
+                ...(this.#active ? meshTools(this) : []),
+                ...((await this.#peers.administrator(toolCtx, scope.agent.id))
+                    ? meshPairingTools(this, scope.agent.id)
+                    : []),
+            ],
             instructions: () => (this.#active ? INSTRUCTIONS : ""),
         };
     };
+
+    /** Whether this agent may pair and remove devices: only an active admin bot. */
+    async administrator(ctx: Context, agentId: string): Promise<boolean> {
+        return await this.#peers.administrator(ctx, agentId);
+    }
+
+    /**
+     * Open an invitation for one other installation and return its pairing code. This turns
+     * peer messaging on and makes the peer listener reachable from other machines, unless the
+     * person bound it to an address of their own. Throws `MeshPairingError`.
+     */
+    async createInvitation(ctx: Context): Promise<MeshInvitationCreated> {
+        return await this.#pairing.createInvitation(ctx);
+    }
+
+    /** The invitations that can still be used. Their codes are not kept in a readable form. */
+    invitations(): MeshInvitation[] {
+        return this.#pairing.invitations();
+    }
+
+    /** Close an invitation before it is used. False when no open invitation has that ID. */
+    async cancelInvitation(ctx: Context, invitationId: string): Promise<boolean> {
+        return await this.#pairing.cancelInvitation(ctx, invitationId);
+    }
+
+    /**
+     * Join the installation that created a pairing code. Resolves once the peer is saved and
+     * its link has been started, with the node that was joined. Throws `MeshPairingError`.
+     */
+    async acceptInvitation(ctx: Context, code: string): Promise<MeshPairingAccepted> {
+        return await this.#pairing.accept(ctx, code);
+    }
+
+    /**
+     * Forget a peer on this installation and ask it to forget this one. A peer from the
+     * person's `happy.toml` is not the daemon's to remove. Throws `MeshPairingError`.
+     */
+    async removeNode(ctx: Context, nodeId: string): Promise<MeshNodeRemoval> {
+        return await this.#pairing.remove(ctx, nodeId);
+    }
 
     /**
      * Answer `method` when a peer asks. A feature registers its procedures from its own
@@ -333,6 +399,7 @@ export class MeshModule implements AgentModule {
         if (this.#closed) return;
         this.#closed = true;
         for (const unsubscribe of this.#unsubscribe.splice(0)) unsubscribe();
+        this.#pairing.close();
         this.#rpc.close();
         await this.#syncing;
         const ctx = this.#ctx;
@@ -463,6 +530,18 @@ export class MeshModule implements AgentModule {
         });
     }
 
+    /** This node's record as the operating system describes the machine right now. */
+    async #currentRecord(ctx: Context): Promise<MeshNodeRecord> {
+        // A pass rereads the interfaces, so an address that appeared a moment ago is offered.
+        this.#engage();
+        this.#requestSync();
+        await this.#syncing;
+        const record = (await this.nodes(ctx)).nodes.find((node) => node.self)?.record;
+        if (record === undefined || record === null)
+            throw new Error("This node's mesh record has not been built.");
+        return record;
+    }
+
     /** Rebuild this node's record; true when it differs from the last one. */
     async #refreshSelf(ctx: Context): Promise<boolean> {
         if (this.#probing !== undefined) {
@@ -568,6 +647,7 @@ export class MeshModule implements AgentModule {
         this.#states.clear();
         for (const [nodeId, state] of next) this.#states.set(nodeId, state);
         for (const nodeId of removed) this.#announced.delete(nodeId);
+        if (removed.length > 0) await this.#pairing.reconcile(ctx, removed);
         this.#announce(links);
         if (!changed || this.#self === undefined) return;
         this.#version = this.#nextVersion();
@@ -604,8 +684,9 @@ export class MeshModule implements AgentModule {
         if (self === undefined) throw new Error("This node's mesh record has not been built.");
         const peers = [...this.#states]
             .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-            .map(
-                ([nodeId, state]): MeshNode => ({
+            .map(([nodeId, state]): MeshNode => {
+                const source = this.#pairing.source(nodeId);
+                return {
                     nodeId,
                     self: false,
                     online: state.sessionId !== null,
@@ -613,8 +694,10 @@ export class MeshModule implements AgentModule {
                     record: state.record,
                     recordedAt: state.recordedAt,
                     wakeable: (state.record?.interfaces.length ?? 0) > 0,
-                }),
-            );
+                    ...(source === undefined ? {} : { source }),
+                    removable: source !== undefined && source !== "config",
+                };
+            });
         return {
             version: this.#version,
             nodes: [

@@ -1,0 +1,55 @@
+{
+  "capabilities": [
+    "Join another of the person's devices with a pairing code from it."
+  ],
+  "defer": true,
+  "description": "Join the installation that created a pairing code. Pass the code exactly as the person gave it. This installation tries the addresses in the code, proves to the other device that it holds the code without sending it, and saves a long-lived pair token on both sides; the link then comes up by itself and survives restarts. The result names the node that was joined and whether the link is already online. A code that is expired, cancelled, already used, or not reachable from this network is refused with the reason. Only active admin bots may use this tool.",
+  "durable": false,
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "code": {
+        "maxLength": 1024,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "code"
+    ],
+    "type": "object"
+  },
+  "name": "accept_node_invitation",
+  "requiresAutoOrFullAccess": true,
+  "returnType": {
+    "properties": {
+      "address": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "nodeId": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+        "type": "string"
+      },
+      "online": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "nodeId",
+      "name",
+      "address",
+      "online"
+    ],
+    "type": "object"
+  },
+  "searchKeywords": [
+    "pair with code",
+    "join device",
+    "accept invitation",
+    "pairing code",
+    "connect to my other computer"
+  ]
+}

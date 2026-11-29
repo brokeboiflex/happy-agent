@@ -464,6 +464,10 @@
     "team.auto_review.garbled.result",
     "team.member.main"
   ],
+  "accept_node_invitation": [
+    "chief_of_staff",
+    "team.chief_of_staff"
+  ],
   "add_server_connection": [
     "chief_of_staff",
     "team.chief_of_staff"
@@ -1741,6 +1745,10 @@
     "main.with_collaborators",
     "mcp.claude-opus-5-5",
     "mcp.codex-gpt-6-1-sol"
+  ],
+  "create_node_invitation": [
+    "chief_of_staff",
+    "team.chief_of_staff"
   ],
   "create_project": [
     "main.claude-opus-5-5",
@@ -5249,6 +5257,10 @@
     "team.member.main"
   ],
   "remove_exported_bot": [
+    "chief_of_staff",
+    "team.chief_of_staff"
+  ],
+  "remove_node": [
     "chief_of_staff",
     "team.chief_of_staff"
   ],

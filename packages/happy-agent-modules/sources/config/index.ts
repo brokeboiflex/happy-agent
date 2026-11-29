@@ -65,6 +65,7 @@ export type {
     ProviderExecutionKind,
 } from "./impl/ProviderExecutionObservations.js";
 export {
+    mergePeerMessagingConfig,
     peerNodeIdSchema,
     peerConnectionSchema,
     peerMessagingConfigSchema,

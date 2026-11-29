@@ -61,3 +61,37 @@ PowerShell, which a daemon that never uses the mesh has no reason to do on every
 record is built and the refresh worker started only once a peer is configured or a client or
 tool reads the registry. The first answer can therefore lack GPUs for a moment; the completed
 record follows as an update.
+
+## A code joins two machines; nobody compares emoji
+
+The owner wanted adding a device to be one action on each machine: get a code here, paste it
+there. Master plan 15 describes an invitation whose token is checked by two people comparing
+emoji. Pairing keeps the invitation, its short life, its single use, and its memory-only secret,
+and drops the comparison: the code carries a 256-bit secret out of band, both daemons prove
+they hold it inside the key agreement, and neither the secret nor the pair token is sent. The
+handshake still commits to the joiner's key before the inviter reveals its own, so a comparison
+can be added later without changing the routes. Until then the code is the credential for its
+ten minutes, and whoever holds it can join.
+
+## Text from the other end is never repeated
+
+A joiner dials addresses out of a code, and something other than the inviter may answer there.
+Passing the answer's error text on would put a stranger's words in front of the person, and into
+a tool result an admin bot reads. The joiner maps the refusal's stable code to a sentence of its
+own and drops the text.
+
+## The answer leaves before the session it travels on closes
+
+Asking a peer to forget this node closes the session the answer comes back on. Deleting the
+entry inside the handler raced the answer, and the asking side then reported a peer that had
+forgotten as one that could not be told. The handler now answers first and starts the deletion
+on the next turn of the event loop, on the module's own context.
+
+## Pairing tests bind loopback only, by the daemon's real setting
+
+The owner's machine has its firewall on, and a listener on another interface raises a dialog
+nobody is there to answer. Every installation in a pairing test sets `host = "127.0.0.1"` in its
+own `happy.toml`, which is how a person restricts the listener too. What the mesh asked for is
+read from the reach it requested, and the address a listener would bind is read from an
+installation that never listens. Which addresses an invitation offers on a real network is
+tested as a function over fixture records of a Windows machine and a Mac with Tailscale.

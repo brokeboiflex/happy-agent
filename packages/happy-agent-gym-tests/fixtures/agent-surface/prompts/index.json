@@ -477,7 +477,7 @@
       "shell"
     ],
     "providerKind": "claude",
-    "toolCount": 186
+    "toolCount": 189
   },
   {
     "builtBy": "bots/BotsModule.ts:BotsModule",
@@ -1003,7 +1003,7 @@
       "shell"
     ],
     "providerKind": "claude",
-    "toolCount": 179
+    "toolCount": 182
   },
   {
     "builtBy": "bots/BotsModule.ts:BotsModule",

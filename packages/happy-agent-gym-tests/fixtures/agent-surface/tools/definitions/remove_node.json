@@ -1,0 +1,72 @@
+{
+  "capabilities": [
+    "Remove a paired device from this installation's mesh."
+  ],
+  "defer": true,
+  "description": "Forget a peer node: delete it from this installation's own settings, close its link, and ask the other installation to forget this one too. peerForgot=false means the other side could not be told, usually because it is offline, and still lists this device until it is removed there. A node the person wrote in happy.toml cannot be removed with this tool; say so and tell them to edit that file. Use list_nodes for the node IDs. Only active admin bots may use this tool.",
+  "durable": false,
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "node_id": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "node_id"
+    ],
+    "type": "object"
+  },
+  "name": "remove_node",
+  "requiresAutoOrFullAccess": true,
+  "returnType": {
+    "properties": {
+      "message": {
+        "maxLength": 1024,
+        "type": "string"
+      },
+      "nodeId": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+        "type": "string"
+      },
+      "peerForgot": {
+        "type": "boolean"
+      },
+      "peerOutcome": {
+        "anyOf": [
+          {
+            "const": "forgot",
+            "type": "string"
+          },
+          {
+            "const": "unreachable",
+            "type": "string"
+          },
+          {
+            "const": "kept",
+            "type": "string"
+          }
+        ]
+      },
+      "removed": {
+        "const": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "nodeId",
+      "removed",
+      "peerForgot",
+      "peerOutcome",
+      "message"
+    ],
+    "type": "object"
+  },
+  "searchKeywords": [
+    "remove device",
+    "unpair",
+    "forget node",
+    "disconnect computer"
+  ]
+}

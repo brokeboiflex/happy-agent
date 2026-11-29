@@ -27,3 +27,14 @@ advertise it while upgrading: node records and request/response frames. This mod
 and bounds those frames and hands them to the Mesh module, which is their only consumer;
 `links()` and `onLinksChanged` tell it which peers are configured and which sessions are ready.
 A mesh frame that cannot be written is refused to its sender and never closes the session.
+
+Pairing reaches this module through four more operations, and owns none of its state. `link`
+admits one change to the daemon's own layer of the settings: turn peer messaging on, add or
+replace one peer, or delete one. It is applied by a durable function after the caller's
+transaction commits, restarts only the named peer's session and connector, and says when it is
+in effect. It refuses a peer the person wrote in `happy.toml`, and never copies anything from
+that file into `runtime.toml`. `peerSource` says which of the two a peer comes from.
+`onPairingRequest` lets the Mesh module answer `POST /p2p/v1/pairing/start` and `.../finish`;
+without a handler those paths are the same `404` as every other request. `setListenerReach`
+chooses the bind address while the person has set no `host`: loopback, or every IPv4 interface
+when another machine has a reason to dial in. A configured `host` always decides.

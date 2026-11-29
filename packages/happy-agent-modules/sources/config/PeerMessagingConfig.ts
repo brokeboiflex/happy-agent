@@ -44,6 +44,18 @@ export const peerMessagingConfigSchema = Type.Object(
 export type PeerMessagingConfig = Static<typeof peerMessagingConfigSchema>;
 export type PeerConnection = Static<typeof peerConnectionSchema>;
 
+/**
+ * One `[peer_messaging]` layer over another: a later scalar replaces an earlier one, and peers
+ * are merged by node ID. Loading the files and layering the daemon's own settings over the
+ * person's both go through here, so the two can never disagree.
+ */
+export function mergePeerMessagingConfig(
+    base: PeerMessagingConfig | undefined,
+    over: PeerMessagingConfig,
+): PeerMessagingConfig {
+    return { ...base, ...over, peers: { ...base?.peers, ...over.peers } };
+}
+
 export function validatePeerMessagingConfig(value: unknown): asserts value is PeerMessagingConfig {
     if (!Value.Check(peerMessagingConfigSchema, value))
         throw new Error("Peer messaging settings are invalid.");

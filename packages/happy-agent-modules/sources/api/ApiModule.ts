@@ -48,7 +48,7 @@ import {
 } from "../providerRoutes/index.js";
 import { FeedError, FeedModule } from "../feed/index.js";
 import { ViewersModule } from "../viewers/index.js";
-import { MeshModule } from "../mesh/index.js";
+import { MeshModule, MeshPairingError, meshInvitationIdSchema } from "../mesh/index.js";
 import { NodeSearchModule } from "../nodeSearch/index.js";
 import {
     closeWorkspaceBridgeRequestSchema,
@@ -488,6 +488,13 @@ const addServerConnectionRequestSchema = Type.Object(
 );
 /** `POST /v0/mesh/nodes/:nodeId/wake` takes no fields; an absent body is the same request. */
 const meshWakeRequestSchema = Type.Object({}, { additionalProperties: false });
+/** `POST /v0/mesh/pairing/invitations` takes no fields; an absent body is the same request. */
+const meshInvitationRequestSchema = Type.Object({}, { additionalProperties: false });
+/** `POST /v0/mesh/pairing/accept` */
+const meshPairingAcceptRequestSchema = Type.Object(
+    { code: Type.String({ minLength: 1, maxLength: 1024 }) },
+    { additionalProperties: false },
+);
 const createArtifactRequestSchema = Type.Composite([
     Type.Omit(publishedCreateArtifactRequestSchema, ["type"]),
     Type.Object({ type: artifactTypeSchema }),
@@ -1458,6 +1465,63 @@ export class ApiModule implements AgentModule {
                 if (result === undefined || result.outcome === "unknown_node")
                     throw notFound("The mesh node was not found.");
                 sendJson(response, 200, result);
+                return;
+            }
+            const meshInvitation = /^\/v0\/mesh\/pairing\/invitations\/([^/]+)$/.exec(url.pathname);
+            const meshNode = /^\/v0\/mesh\/nodes\/([^/]+)$/.exec(url.pathname);
+            if (
+                (url.pathname === "/v0/mesh/pairing/invitations" &&
+                    (request.method === "GET" || request.method === "POST")) ||
+                (url.pathname === "/v0/mesh/pairing/accept" && request.method === "POST") ||
+                (request.method === "DELETE" && (meshInvitation !== null || meshNode !== null))
+            ) {
+                if (this.#mesh === undefined) throw notFound("The mesh is unavailable.");
+                // Pairing decides which machines this installation trusts.
+                const user = teamUser(ctx);
+                if (user !== undefined && (isTeamGuest(user) || !user.isOwner))
+                    throw new ApiError(
+                        403,
+                        "forbidden",
+                        "Only the owner can pair or remove a device.",
+                    );
+                if (meshNode !== null) {
+                    const nodeId = meshNode[1]!;
+                    if (!Value.Check(peerNodeIdSchema, nodeId))
+                        throw notFound("The mesh node was not found.");
+                    sendJson(response, 200, await this.#mesh.removeNode(ctx, nodeId));
+                    return;
+                }
+                if (meshInvitation !== null) {
+                    const invitationId = meshInvitation[1]!;
+                    if (
+                        !Value.Check(meshInvitationIdSchema, invitationId) ||
+                        !(await this.#mesh.cancelInvitation(ctx, invitationId))
+                    )
+                        throw notFound("The invitation was not found.");
+                    sendJson(response, 200, { invitationId, cancelled: true });
+                    return;
+                }
+                if (request.method === "GET") {
+                    sendJson(response, 200, { invitations: this.#mesh.invitations() });
+                    return;
+                }
+                if (url.pathname === "/v0/mesh/pairing/accept") {
+                    const body = await bodyAs(
+                        request,
+                        meshPairingAcceptRequestSchema,
+                        "pairing request",
+                        4_096,
+                    );
+                    sendJson(response, 200, await this.#mesh.acceptInvitation(ctx, body.code));
+                    return;
+                }
+                await optionalBodyAs(
+                    request,
+                    meshInvitationRequestSchema,
+                    "invitation request",
+                    1_024,
+                );
+                sendJson(response, 201, await this.#mesh.createInvitation(ctx));
                 return;
             }
             if (request.method === "GET" && url.pathname === "/v0/connections") {
@@ -11237,7 +11301,7 @@ export class ApiModule implements AgentModule {
                           vaults: true,
                       }),
                 ...(this.#nodeSearch === undefined ? {} : { search: true }),
-                ...(this.#mesh === undefined ? {} : { mesh: true }),
+                ...(this.#mesh === undefined ? {} : { mesh: true, meshPairing: true }),
                 dailyUsage: true,
             },
             version: {
@@ -11534,7 +11598,7 @@ export class ApiModule implements AgentModule {
     }
 
     async #sendError(ctx: Context, response: ServerResponse, error: unknown): Promise<void> {
-        error = bridgeApiError(error) ?? error;
+        error = bridgeApiError(error) ?? meshPairingApiError(error) ?? error;
         if (response.headersSent) {
             response.end();
             return;
@@ -12006,6 +12070,30 @@ function bridgeApiError(error: unknown): ApiError | undefined {
         error.message,
         error.reason === undefined ? {} : { reason: error.reason },
     );
+}
+
+/** A pairing operation that did not happen, as its status, code, and stable `reason`. */
+function meshPairingApiError(error: unknown): ApiError | undefined {
+    if (!(error instanceof MeshPairingError)) return undefined;
+    const answers = {
+        invalid_code: [400, "invalid_invitation"],
+        unsupported_code: [400, "invalid_invitation"],
+        expired: [400, "invalid_invitation"],
+        closed: [409, "invalid_invitation"],
+        refused: [409, "invalid_invitation"],
+        unreachable: [503, "remote_unavailable"],
+        rate_limited: [429, "rate_limited"],
+        same_node: [409, "conflict"],
+        configured: [409, "conflict"],
+        connected: [409, "conflict"],
+        too_many_invitations: [409, "conflict"],
+        listener_unavailable: [409, "conflict"],
+        no_address: [409, "conflict"],
+        not_found: [404, "not_found"],
+        failed: [500, "internal"],
+    } as const satisfies Record<MeshPairingError["reason"], readonly [number, ApiErrorCode]>;
+    const [status, code] = answers[error.reason];
+    return new ApiError(status, code, error.message, { reason: error.reason });
 }
 
 async function optionalBodyAs<Schema extends TSchema>(

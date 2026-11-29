@@ -5,6 +5,7 @@ export {
     meshNodeRecordSchema,
     meshNodeSchema,
     meshNodeServicesSchema,
+    meshNodeSourceSchema,
     meshSnapshotSchema,
     meshWakeAttemptSchema,
     meshWakePacketSchema,
@@ -15,6 +16,7 @@ export {
     type MeshNode,
     type MeshNodeRecord,
     type MeshNodeServices,
+    type MeshNodeSource,
     type MeshSnapshot,
     type MeshWakeAttempt,
     type MeshWakePacket,
@@ -33,3 +35,19 @@ export {
     type MeshRpcRequestOptions,
     type MeshRpcResult,
 } from "./MeshRpc.js";
+export { MESH_INVITATION_TTL_MS, meshPairingForgetMethod } from "./MeshPairing.js";
+export {
+    MeshPairingError,
+    meshInvitationCreatedSchema,
+    meshInvitationIdSchema,
+    meshInvitationListSchema,
+    meshInvitationSchema,
+    meshNodeRemovalSchema,
+    meshPairingAcceptedSchema,
+    type MeshInvitation,
+    type MeshInvitationCreated,
+    type MeshInvitationList,
+    type MeshNodeRemoval,
+    type MeshPairingAccepted,
+    type MeshPairingFailure,
+} from "./MeshPairingProtocol.js";

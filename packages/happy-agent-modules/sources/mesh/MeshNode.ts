@@ -73,6 +73,17 @@ export function readMeshNodeRecord(value: unknown): MeshNodeRecord | null {
     return Value.Check(meshNodeRecordSchema, record) ? record : null;
 }
 
+/** Where a peer in the registry comes from. Only `config` is not the daemon's to remove. */
+export const meshNodeSourceSchema = Type.Union([
+    /** The person's own `happy.toml`. */
+    Type.Literal("config"),
+    /** Joined through an invitation. */
+    Type.Literal("pairing"),
+    /** Added to the daemon's own settings while it ran, by an administration tool. */
+    Type.Literal("runtime"),
+]);
+export type MeshNodeSource = Static<typeof meshNodeSourceSchema>;
+
 /** One node as clients and tools see it: this installation, or a configured peer. */
 export const meshNodeSchema = Type.Object({
     /** The peer-messaging node ID. `null` only for this node before it has one. */
@@ -91,6 +102,10 @@ export const meshNodeSchema = Type.Object({
     recordedAt: Type.Union([timestampSchema, Type.Null()]),
     /** Whether `record` lists an interface a magic packet can be aimed at. */
     wakeable: Type.Boolean(),
+    /** Where a peer's settings come from. Absent for this node. */
+    source: Type.Optional(meshNodeSourceSchema),
+    /** Whether the daemon can remove this peer: false for `config` peers. Absent for this node. */
+    removable: Type.Optional(Type.Boolean()),
 });
 export type MeshNode = Static<typeof meshNodeSchema>;
 

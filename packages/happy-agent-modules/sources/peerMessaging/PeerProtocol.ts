@@ -4,6 +4,7 @@ import {
     peerNodeIdSchema,
     peerConnectionSchema,
     peerMessagingConfigSchema,
+    type PeerConnection,
 } from "../config/index.js";
 
 export const peerMutationSchema = Type.Union([
@@ -25,6 +26,82 @@ export const peerMutationAcceptedSchema = Type.Object(
     { additionalProperties: false },
 );
 export type PeerMutationAccepted = Static<typeof peerMutationAcceptedSchema>;
+
+/**
+ * A change pairing makes to the daemon's own peer settings. `link` turns peer messaging on,
+ * with `defaultNodeId` when the installation has no node ID yet and the listener when `listen`
+ * asks for it, and adds or replaces `peer` when one is given. `unlink` deletes one peer the
+ * daemon owns. Neither touches what the person wrote in `happy.toml`.
+ */
+export const peerLinkMutationSchema = Type.Union([
+    Type.Object(
+        {
+            kind: Type.Literal("link"),
+            operationId: cuid2Schema,
+            defaultNodeId: peerNodeIdSchema,
+            listen: Type.Boolean(),
+            peer: Type.Optional(
+                Type.Object(
+                    { nodeId: peerNodeIdSchema, connection: peerConnectionSchema },
+                    { additionalProperties: false },
+                ),
+            ),
+        },
+        { additionalProperties: false },
+    ),
+    Type.Object(
+        { kind: Type.Literal("unlink"), operationId: cuid2Schema, nodeId: peerNodeIdSchema },
+        { additionalProperties: false },
+    ),
+]);
+export type PeerLinkMutation = Static<typeof peerLinkMutationSchema>;
+/** A link change without the operation ID the module assigns. */
+export type PeerLinkChange =
+    | {
+          readonly kind: "link";
+          readonly defaultNodeId: string;
+          readonly listen: boolean;
+          readonly peer?: { readonly nodeId: string; readonly connection: PeerConnection };
+      }
+    | { readonly kind: "unlink"; readonly nodeId: string };
+/** `applied` resolves once the admitted change is in effect, and rejects when it could not be. */
+export interface PeerLinkOperation {
+    readonly applied: Promise<void>;
+}
+
+/** The address the listener is bound to, or would bind, and whether it is serving. */
+export interface PeerListener {
+    readonly listening: boolean;
+    readonly host: string;
+    readonly port: number;
+    readonly error: string | null;
+}
+/**
+ * How far the listener reaches while the person has set no `host`: this machine alone, or every
+ * IPv4 interface so another machine can dial it.
+ */
+export type PeerListenerReach = "loopback" | "network";
+export const PEER_LOOPBACK_HOST = "127.0.0.1";
+export const PEER_NETWORK_HOST = "0.0.0.0";
+export const PEER_DEFAULT_PORT = 24780;
+
+/** The two pairing routes of the listener, `POST /p2p/v1/pairing/start` and `.../finish`. */
+export type PeerPairingStep = "start" | "finish";
+export const PEER_PAIRING_PATHS: ReadonlyMap<string, PeerPairingStep> = new Map([
+    ["/p2p/v1/pairing/start", "start"],
+    ["/p2p/v1/pairing/finish", "finish"],
+]);
+export const PEER_PAIRING_MAX_BODY = 4096;
+/** An answer without a body is the bare `404` every other request to the listener receives. */
+export interface PeerPairingAnswer {
+    readonly status: number;
+    readonly body?: unknown;
+}
+/** Decides one pairing request. `body` is the parsed JSON, not yet checked against anything. */
+export type PeerPairingHandler = (
+    step: PeerPairingStep,
+    body: unknown,
+) => Promise<PeerPairingAnswer>;
 
 export const peerMessageSchema = Type.Object(
     {

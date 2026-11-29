@@ -6,6 +6,22 @@ The desktop needs no incoming port, public address, or reverse URL. The contract
 is `API_P2P.md`, installed beside the Happy Agent docs; in a source checkout it lives at
 [`packages/happy-agent/API_P2P.md`](../../packages/happy-agent/API_P2P.md).
 
+## The short way: pair with a code
+
+When a person is at both machines, or can carry a code from one to the other, no settings
+need to be written at all. On the machine that can be reached, the active admin Chief of Staff
+invokes `create_node_invitation` and gives the person the returned `code`. It is a one-time
+secret, valid for ten minutes. On the other machine, its Chief of Staff invokes
+`accept_node_invitation` with that code, or the person pastes it into the app. Both
+installations then hold the same pair token and the link comes up by itself. `list_nodes` shows
+the new node; `remove_node` removes the pair on both sides.
+
+Creating the invitation turns peer messaging and the listener on. Unless `[peer_messaging] host`
+is set, the listener is then bound on every IPv4 interface, so the other machine can reach it
+over Tailscale or the local network; the result's `addresses` says where. Set `host` in
+`happy.toml` first to keep it on one address. The rest of this recipe is the manual setup, for
+when the two machines are configured without a person carrying a code.
+
 ## Reach both installations for administration
 
 The Chief of Staff on either installation coordinates both sides using existing
