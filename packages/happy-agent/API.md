@@ -1721,6 +1721,9 @@ Fields:
   as credit top-ups through Stripe Checkout; clients offer payments only with it. Only Happy Cloud
   takes payments, and only when Stripe is configured; its own API describes them. Happy Agent never
   reports it.
+  `mesh: true` advertises `GET /v0/mesh/nodes`, `POST /v0/mesh/nodes/:nodeId/wake`, and the
+  `mesh.updated` event, described under Mesh. The protocol number does not move for the mesh;
+  clients detect it by this flag alone.
 - `instanceId` — optional; this installation's identity, used by instance links under Happy links.
   It is a CUID2 of exactly 24 characters matching `^[a-z][a-z0-9]{23}$`, generated once and
   persisted with the installation's data, so it survives restarts and upgrades. It is reported
@@ -16053,6 +16056,199 @@ Like `document.presence`, the frame has no SSE `id:` line and no cursor, never e
 journal, and is never replayed. Clients apply frames in arrival order on top of the last `PUT`
 response; the next heartbeat's response repairs any race within 15 seconds.
 
+## Mesh
+
+A mesh is this installation together with the peer installations configured for peer messaging:
+a person's own machines, joined by the sessions `API_P2P.md` describes. Every node announces a
+record of what it is, and every daemon keeps the last record of each of its peers, so a machine
+that is asleep can still be described and woken. A daemon that serves the mesh reports
+`capabilities.mesh: true` from health; clients call the mesh routes only then. The mesh does not
+move the protocol number. Older daemons omit the flag and answer both routes with `404`, which
+clients treat as an unavailable feature.
+
+A node is addressed by its peer-messaging node ID, the same one `send_peer_agent_message` takes:
+1–64 letters, digits, underscores or hyphens, beginning with a letter or digit, case-sensitive.
+The mesh has no settings of its own. Its peers are the enabled entries of `[peer_messaging]`
+`peers`, and a peer joins the mesh when both installations advertise the mesh extension on their
+session. A peer running a daemon without the extension stays an ordinary messaging peer: it is
+listed, shows `online`, and never has a record.
+
+### `GET /v0/mesh/nodes`
+
+Returns this node and every configured peer without contacting any of them. Response — `200`:
+
+```json
+{
+    "version": "01991f3a-6d2f-7000-8000-3a0b2c4d5e6f",
+    "nodes": [
+        {
+            "nodeId": "mac",
+            "self": true,
+            "online": true,
+            "since": 1755400000000,
+            "recordedAt": 1755400000500,
+            "wakeable": true,
+            "record": {
+                "name": "Steve's Mac",
+                "platform": "darwin",
+                "arch": "arm64",
+                "hostname": "steves-mac.local",
+                "version": "2026.11.3",
+                "cpu": { "model": "Apple M4 Pro", "cores": 14 },
+                "memoryBytes": 68719476736,
+                "gpus": [{ "name": "Apple M4 Pro", "vendor": "apple", "vramBytes": null }],
+                "services": {},
+                "interfaces": [
+                    {
+                        "name": "en0",
+                        "address": "192.168.1.20",
+                        "netmask": "255.255.255.0",
+                        "broadcast": "192.168.1.255",
+                        "mac": "a4:83:e7:12:34:56"
+                    }
+                ],
+                "tailscale": ["100.72.10.5"]
+            }
+        },
+        {
+            "nodeId": "pc",
+            "self": false,
+            "online": false,
+            "since": 1755390000000,
+            "recordedAt": 1755380000000,
+            "wakeable": true,
+            "record": {
+                "name": "Gaming PC",
+                "platform": "win32",
+                "arch": "x64",
+                "hostname": "GAMING-PC",
+                "version": "2026.11.3",
+                "cpu": { "model": "AMD Ryzen 9 7950X", "cores": 32 },
+                "memoryBytes": 68719476736,
+                "gpus": [
+                    { "name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "vramBytes": 25757220864 }
+                ],
+                "services": {},
+                "interfaces": [
+                    {
+                        "name": "Ethernet",
+                        "address": "192.168.1.50",
+                        "netmask": "255.255.255.0",
+                        "broadcast": "192.168.1.255",
+                        "mac": "d8:bb:c1:12:34:56"
+                    }
+                ],
+                "tailscale": ["100.101.102.103"]
+            }
+        }
+    ]
+}
+```
+
+`nodes` holds this node first, then every enabled configured peer in ascending node ID order.
+
+- `nodeId` — the node's peer-messaging node ID. It is `null` only for this node, and only while
+  the installation has no node ID configured; such a daemon has no peers and lists itself alone.
+- `self` — `true` for exactly one entry, the daemon that answered.
+- `online` — whether the peer session to that node is ready. Always `true` for this node.
+- `since` — epoch milliseconds. For an online node, when its session became ready; for this
+  node, when the daemon started. For an offline node, the last moment this daemon knows it was
+  online, kept across restarts, or `null` when it has never connected.
+- `record` — what the node last announced about itself, or `null` before it has announced
+  anything: it never connected, or it runs a daemon without the mesh extension. The record of an
+  offline node is the last one it announced; the daemon stores it durably and returns it after
+  its own restart. This node's own record is always present.
+- `recordedAt` — when `record` last changed on this daemon, or `null` without a record.
+- `wakeable` — whether `record` lists at least one interface in `interfaces`. It says a magic
+  packet can be aimed at the node, not that the node will answer one. No node can wake itself.
+
+A record has `name`, the installation's display name, the one that node's `config.node.name`
+reports; `platform` and `arch`, the runtime's own names such as `darwin`, `win32`, `linux`,
+`arm64`, and `x64`; `hostname`; `version`, that daemon's product version; `cpu` with its `model`
+and logical `cores`; `memoryBytes`, the installed memory; and `gpus`, each with a `name`, a
+`vendor` of `nvidia`, `amd`, `apple`, `intel`, or `other`, and `vramBytes`, which is `null` when
+the machine does not report dedicated memory. `services` is an object naming what the node offers
+beyond its hardware. It is empty today. Each service adds one optional property of its own, and
+clients ignore properties they do not know. `interfaces` lists the interfaces Wake-on-LAN can
+reach, each with its `name`, IPv4 `address`, `netmask`, subnet `broadcast` address, and `mac`,
+lower-case and colon-separated. Tunnels, loopback, and addresses in `100.64.0.0/10` are left out;
+those addresses are listed in `tailscale` instead. A node rereads its interfaces every 30 seconds
+and announces a changed record, so a rotated private Wi-Fi MAC address replaces the old one.
+
+Reading the registry describes this machine on first use: the GPU list can be empty in the first
+answer and arrive a moment later with a `mesh.updated` event.
+
+`version` is a UUIDv7 naming the complete registry. It advances whenever anything in `nodes`
+changes, and a daemon start mints a new one, because link state begins again. The registry is
+not included in bootstrap. To close the snapshot/stream race, clients obtain an event cursor,
+fetch the registry, then follow events after that cursor; on `mesh.updated` they replace the
+entire registry if its version is greater than the one they hold, and ignore an equal or older
+one, including a delayed list response that arrives after a newer event. On a cursor gap or
+daemon replacement they fetch the registry again.
+
+Every authenticated caller may read the registry, including a phone on the mobile connector and
+every member in team mode.
+
+### `POST /v0/mesh/nodes/:nodeId/wake`
+
+Sends Wake-on-LAN magic packets for a peer, aimed at the interfaces in its last known record.
+The daemon sends from each of its own interfaces on the peer's subnet, and asks every online mesh
+peer to do the same from theirs, so a daemon on another network can wake a machine through a node
+that shares its network. The request has no fields; the body is absent or `{}`, and any other
+body returns `400 invalid_request`.
+
+Response — `200`:
+
+```json
+{
+    "nodeId": "pc",
+    "sent": true,
+    "outcome": "sent",
+    "message": "A magic packet for node pc was sent by node nas. It can take a minute to come online.",
+    "attempts": [
+        { "nodeId": "mac", "self": true, "outcome": "no_interface_on_subnet", "packets": [] },
+        {
+            "nodeId": "nas",
+            "self": false,
+            "outcome": "sent",
+            "packets": [
+                {
+                    "interface": "eth0",
+                    "address": "192.168.1.9",
+                    "mac": "d8:bb:c1:12:34:56",
+                    "destinations": ["192.168.1.255:9", "255.255.255.255:9"]
+                }
+            ]
+        }
+    ]
+}
+```
+
+- `sent` — `true` when at least one magic packet left some node. It does not prove the node woke:
+  the machine must be powered, reachable on that network segment, and have Wake-on-LAN enabled.
+  Clients watch `mesh.updated` for the node coming online.
+- `outcome` — `sent`, or why nothing was sent: `self` when the node ID names this daemon;
+  `no_record` when the peer has never announced a record here, so its addresses are unknown;
+  `no_interfaces` when its record lists no interface a magic packet can reach;
+  `no_node_on_subnet` when neither this daemon nor any online peer has an interface on the
+  peer's subnet; `send_failed` when a node on the subnet tried and its operating system refused
+  every packet. Later daemons may add outcomes; `sent` alone decides success.
+- `message` — one human-readable sentence saying the same.
+- `attempts` — one entry for this daemon, with `self: true`, then one for every online mesh peer
+  that was asked, in no particular order. It is empty when nothing was attempted. An attempt's
+  `outcome` is `sent`, `no_interface_on_subnet`, `send_failed`, or `unreachable` when the peer
+  did not answer within five seconds; `unreachable` carries a human-readable `error`. `packets`
+  lists each transmission: the sending `interface`, the local `address` it left from, the `mac`
+  it names, and the `destinations` it was written to. A packet the operating system refused has
+  empty `destinations` and an `error`.
+
+A node ID that is not an enabled configured peer, or is malformed, returns `404 not_found`. In
+team mode only the owner may wake a node; other members and guests receive `403 forbidden`. A
+wake is never retried or queued, changes no stored state, and publishes no event of its own.
+
+Private address ranges repeat between networks. A peer on an unrelated network that happens to
+use the same subnet numbering reports a packet as sent although it cannot reach the node.
+
 ## Live voice sessions
 
 GPT-Live controls the initiating desktop window through a fixed set of UI-equivalent actions.
@@ -17235,6 +17431,11 @@ version rules. Snapshot-to-stream cursor and version-gap recovery rules remain u
   matching version. Clients keep the greater version across reads and events. The event is
   available through journal pull, SSE, and `HappyAgentClient.updates()`. Credentials, transport
   addresses, and health status are absent; remote agents' own events stay in the remote journal.
+- `mesh.updated` — payload `{ "nodes": [...], "version": "<UUIDv7>" }`, a complete replacement
+  of the mesh registry in the same shape as `GET /v0/mesh/nodes`. It is published after a peer
+  session opens or closes, a peer announces a different record, this node's own record changes,
+  or the configured peers change. Clients keep the greater version across reads and events. See
+  Mesh. Daemons without `capabilities.mesh` never publish it.
 - `profile.updated` — a profile changed. Standalone mode includes `profile` (the full profile
   object). Team mode instead includes only `userId`; it is a server-wide invalidation delivered to
   every connected organization member so clients can invalidate state for exactly that identity.
