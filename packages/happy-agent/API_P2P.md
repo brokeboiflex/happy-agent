@@ -312,6 +312,316 @@ sends `wake.send` to every peer whose session is ready and advertised `mesh`, ex
 with a five-second deadline each. This is the only relay in the mesh: one named procedure with a
 fixed packet format, never forwarding of frames between sessions.
 
+### Delegated tasks
+
+An agent on one node hands a task to another node with `delegate_to_node`. Five procedures carry
+it. They are the first way one installation learns of, and starts, agents on another: version 1
+messaging above still has no agent enumeration, and an installation without the mesh extension is
+not affected.
+
+`delegate.start` asks the node to create a fresh agent for a task and hand it the prompt:
+
+```json
+{
+    "taskId": "tz4a98xxat96iws9zmbrgj3a",
+    "fromAgentId": "a123456789012345678901234",
+    "title": "Render the title frames",
+    "prompt": "Render three frames of the title screen and say where they are.",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "permissionMode": "auto"
+}
+```
+
+`taskId` is a cuid2 the asking node chose; it names the task on both nodes for good. `fromAgentId`
+is the asking agent. `title` is one line of 1–256 characters and becomes the name of the
+conversation. `prompt` holds 1–50,000 characters; a request that does not fit one frame fails on
+the asking side, so a longer brief travels as a file. `model`, `effort`, and `provider` are
+optional and name what the answering node offers; without `model` it uses its own default.
+`permissionMode` is `read_only`, `workspace_write`, `auto`, or `full_access`: the mode of the
+asking agent, or the narrower one it chose, and the mode the new agent runs in. The result is one
+of:
+
+```json
+{
+    "accepted": true,
+    "agentId": "b123456789012345678901234",
+    "folder": "C:\\Users\\steve\\happy\\Tasks\\render_the_title_frames"
+}
+```
+
+```json
+{
+    "accepted": false,
+    "code": "invalid_model",
+    "message": "Node pc does not offer the model \"gpt-9\". Node pc offers: ..."
+}
+```
+
+An accepted task is a task of the answering installation: one new agent in a folder of its own,
+listed with that installation's other tasks, which a person there can open, follow, and steer.
+The prompt is its first message, from the asking agent, and its instructions say whose task it
+is and that only its final message is sent back. Creating the agent, delivering the prompt, and
+recording the task commit together. Asking again with the same `taskId` creates nothing and
+answers with the same `agentId`, so a start whose answer was lost is safe to repeat. `code` is
+`invalid_model` when the model, provider, or effort is not offered there, or `unavailable`; later
+installations may add codes, and `message` is always a sentence for the asking agent.
+
+Nothing holds a request open while the task runs. When the new agent stops for the first time,
+the answering node records how the task ended in the transaction that settles the agent, and
+sends `delegate.finished` to the asking node:
+
+```json
+{
+    "taskId": "tz4a98xxat96iws9zmbrgj3a",
+    "agentId": "b123456789012345678901234",
+    "state": "completed",
+    "answer": "Three frames are in my folder: frames/0001.png ...",
+    "error": null
+}
+```
+
+`state` is `completed`, `failed`, or `cancelled`. `answer` is the agent's final message, verbatim:
+the text after its last tool call, never its progress before one. It is `null` unless `state` is
+`completed`. An answer over 40,000 characters is cut and says so. `error` is a sentence saying why
+there is no answer: the remote failure text, or that the run was stopped on that node. The result
+is `{ "received": true }`. The answering node sends it again, with growing pauses of at most 30
+seconds and at once when the session returns, until it is acknowledged, across closed sessions
+and restarts of either daemon, and stops only when the asking node is no longer one of its
+configured peers. The asking node acts on the first one and acknowledges every later one without
+effect, and it accepts a report only from the node the task was handed to. It gives the outcome to
+the asking agent once: as the result of the tool call still waiting for it, or else as a message in
+that agent's conversation. Later runs of the same remote conversation are not reported.
+
+`delegate.status` and `delegate.cancel` take `{ "taskId": "..." }` and answer alike:
+
+```json
+{
+    "known": true,
+    "state": "running",
+    "agentId": "b123456789012345678901234",
+    "folder": "C:\\Users\\steve\\happy\\Tasks\\render_the_title_frames",
+    "answer": null,
+    "error": null
+}
+```
+
+or `{ "known": false }` when the answering node has no task with that ID from the asking node,
+which also tells an asking node that an unconfirmed start never happened. `state` is `running` or
+one of the three final states. `delegate.cancel` ends a running task as `cancelled`, aborts its
+agent's current run and that agent's own collaborators at once, and answers with the task as it
+stands; the conversation itself stays. A task that had already ended is returned unchanged.
+
+`delegate.agents` takes `{}` and lists the agents another node's agents may address with a
+version 1 message:
+
+```json
+{
+    "agents": [
+        {
+            "agentId": "c123456789012345678901234",
+            "name": "Chief of Staff",
+            "kind": "bot",
+            "description": "Bot @chief, an administrator of that installation."
+        },
+        {
+            "agentId": "b123456789012345678901234",
+            "name": "Render the title frames",
+            "kind": "task",
+            "description": "Task working in C:\\Users\\steve\\happy\\Tasks\\render_the_title_frames."
+        }
+    ]
+}
+```
+
+It holds the answering installation's active bots, then its active tasks, most recently changed
+first, at most 200 entries in all. `kind` is `bot` or `task`; later installations may add kinds.
+
+### File transfers
+
+Files and folders move in ordinary requests, each answer within one frame; there is no stream
+and no second connection. The node that writes the files asks, so one set of procedures serves
+both directions: a node that wants to send asks the other to fetch. Every procedure answers
+either its result with `"ok": true`, or a refusal:
+
+```json
+{
+    "ok": false,
+    "code": "denied",
+    "message": "/Users/steve/.ssh/id_ed25519 is inside /Users/steve/.ssh, which holds SSH keys and is never transferred."
+}
+```
+
+`code` is `denied`, `not_found`, `unsupported_type`, `changed`, `listing_expired`,
+`too_many_files`, `invalid_path`, `cancelled`, `unknown_transfer`, or `io_error`; later
+installations may add codes, and an unknown one is treated as `io_error`. `message` is a sentence
+of at most 1,024 characters. Every request names its `transferId`, a cuid2 chosen by the node that
+started the transfer, under which both nodes keep their record of it.
+
+A path that names a place on a node is absolute there, or begins with `~/` for that node's home
+directory. Paths inside a transferred item are POSIX relative paths with `/` between names,
+relative to the parent of the item, so each begins with the name of the file or folder itself.
+
+`transfer.manifest` lists a source:
+
+```json
+{
+    "transferId": "tz4a98xxat96iws9zmbrgj3a",
+    "path": "~/happy/Tasks/render_the_title_frames/frames",
+    "destination": null,
+    "ifExists": "fail"
+}
+```
+
+```json
+{
+    "ok": true,
+    "listingId": "l123456789012345678901234",
+    "kind": "directory",
+    "name": "frames",
+    "total": 4,
+    "totalBytes": 6291456,
+    "offset": 0,
+    "entries": [
+        { "kind": "directory", "path": "frames" },
+        {
+            "kind": "file",
+            "path": "frames/0001.png",
+            "size": 2097152,
+            "mtimeMs": 1755400000000,
+            "mode": 420
+        },
+        {
+            "kind": "file",
+            "path": "frames/0002.png",
+            "size": 2097152,
+            "mtimeMs": 1755400001000,
+            "mode": 420
+        },
+        {
+            "kind": "file",
+            "path": "frames/0003.png",
+            "size": 2097152,
+            "mtimeMs": 1755400002000,
+            "mode": 420
+        }
+    ],
+    "skipped": { "links": 0, "denied": 0 }
+}
+```
+
+A listing is in a fixed order: each folder before what is in it, names in code-point order.
+Every folder is listed, so an empty one arrives too. `mtimeMs` is whole milliseconds. `mode` holds
+the permission bits of a POSIX source and is absent from a Windows one. Symbolic links and special
+files are never followed or listed, and a denied location inside the folder is left out with
+everything below it; `skipped` counts both. A source of more than 50,000 entries is refused with
+`too_many_files`. One answer carries at most 250 entries and about 96 KiB of them; the asking node
+requests the rest with the `listingId` and the `offset` of the next entry until it holds `total`.
+The answering node keeps a listing for five minutes, and only its eight newest; after that a page
+request answers `listing_expired` and the asking node lists again from the start. `destination` and `ifExists` say
+where the asking node means to write, for the answering node's own record of the transfer.
+
+`transfer.read` returns one byte range of one listed file:
+
+```json
+{
+    "transferId": "tz4a98xxat96iws9zmbrgj3a",
+    "path": "~/happy/Tasks/render_the_title_frames/frames",
+    "file": "frames/0001.png",
+    "offset": 0,
+    "length": 92160,
+    "size": 2097152,
+    "mtimeMs": 1755400000000
+}
+```
+
+```json
+{ "ok": true, "data": "iVBORw0KGgo..." }
+```
+
+`length` is 1–92,160 bytes, 90 KiB, so the base64 `data` and its envelope fit one 128 KiB frame.
+`size` and `mtimeMs` are the ones the listing gave. A file that no longer has them answers
+`changed`, which fails that file and never the transfer. When one answer is the whole file it
+also carries `sha256`. The asking node keeps at most four reads unanswered with one peer across
+all of its transfers, so transfers never crowd messages or other procedures off the session, and
+it holds at most that many ranges in memory. It writes ranges in order into a partial file beside
+the destination, named `<name>.<transferId>.part`.
+
+`transfer.hash` returns the SHA-256 of a listed file, or of its first `length` bytes:
+
+```json
+{
+    "transferId": "tz4a98xxat96iws9zmbrgj3a",
+    "path": "~/happy/Tasks/render_the_title_frames/frames",
+    "file": "frames/0001.png",
+    "size": 2097152,
+    "mtimeMs": 1755400000000,
+    "waitMs": 25000
+}
+```
+
+```json
+{
+    "ok": true,
+    "state": "ready",
+    "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+}
+```
+
+The answering node reads the file as a stream and keeps hashing after `waitMs`, 0–60,000, has
+passed; it then answers `{ "ok": true, "state": "pending" }`, and asking again waits for the same
+computation. The asking node hashes what it wrote as it writes, compares, and only on equality
+renames the partial file to its name; on a mismatch the file fails and the partial file is
+removed. When it finds a partial file of the same transfer, it asks for the hash of the first
+`length` bytes, where `length` is the largest whole number of 90 KiB ranges the partial file
+holds, compares that with its own, and continues from there when they agree or from the start
+when they do not. A transfer interrupted by a closed session or a restart of either daemon
+therefore resumes from bytes the source confirmed.
+
+`transfer.offer` asks the answering node to fetch `path` from the asking node, which is how a
+node sends:
+
+```json
+{
+    "transferId": "tz4a98xxat96iws9zmbrgj3a",
+    "path": "/Users/steve/game",
+    "destination": "D:\\incoming",
+    "ifExists": "overwrite"
+}
+```
+
+`destination` is a folder on the answering node, or absent or `null` for its inbox for the asking
+node; the item keeps its name inside it. `ifExists` is `fail` by default, `overwrite`, or `rename`.
+The answer is `{ "ok": true, "transfer": { ... } }` with the answering node's record of the
+transfer, in the shape of `GET /v0/mesh/transfers` in `API.md`. An offer for a transfer ID the
+answering node already has from that node creates nothing and answers with its record.
+
+`transfer.status` takes `{ "transferId", "seenUpdatedAt", "waitMs" }` and answers with the same
+record. With `waitMs`, 0–60,000, the answer waits until the record differs from the one whose
+`updatedAt` the asking node last saw, or the transfer has ended; progress changes the record at
+most once a second. This is how the node a transfer comes from follows it. `transfer.files` takes
+`{ "transferId", "offset" }` and answers `{ "ok": true, "files": [...], "nextOffset": ... }`, one
+page of at most 200 files as `GET /v0/mesh/transfers/:transferId/files` returns them.
+`transfer.cancel` takes `{ "transferId" }`, stops the transfer on the answering node, and answers
+with its record; either node of a transfer may ask. A node that cancelled a transfer refuses the
+other node's later requests for it with `cancelled`. All three refuse with `unknown_transfer`
+for a transfer the answering node does not have with the asking node.
+
+The receiving node makes names legal for its own platform. Everywhere it refuses a path that is
+absolute, has an empty, `.` or `..` name, holds a NUL, or names a bare drive letter. On Windows it
+also refuses a name beginning with a drive letter, replaces each of `< > : " | ? * \` and every
+control character with `_`, prefixes `_` to the reserved device names `CON`, `PRN`, `AUX`, `NUL`,
+`COM1`–`COM9`, and `LPT1`–`LPT9` with or without an extension, and replaces a trailing space or
+period with `_`. Where two entries would then take one place, including on a volume that folds
+letter case, the first keeps it and each later one fails with the reason; folders that differ only
+by case are not merged. It creates folders one level at a time and refuses to write through a
+symbolic link, so nothing is written outside the destination.
+
+Each node applies its own policy to both what it serves and where it writes, as "What a node
+shares" in `API.md` describes: only below its transfer roots, never inside its private state,
+settings, or credential stores, judged on the path with every link resolved. The pair token proves
+which installation asks; it does not widen that policy.
+
 ## Pairing
 
 Pairing joins two installations with one code instead of hand-written settings. It is additive:

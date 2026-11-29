@@ -1727,6 +1727,9 @@ Fields:
   `meshPairing: true` advertises the routes under `/v0/mesh/pairing`, `DELETE
   /v0/mesh/nodes/:nodeId`, and the `source` and `removable` fields of a mesh node, described
   under Mesh pairing; clients offer adding and removing a device only with it.
+  `meshTransfers: true` advertises the routes under `/v0/mesh/transfers` and the
+  `mesh.transfer.updated` event, described under Mesh file transfers. It does not move the
+  protocol number either. A team deployment never reports it.
 - `instanceId` — optional; this installation's identity, used by instance links under Happy links.
   It is a CUID2 of exactly 24 characters matching `^[a-z][a-z0-9]{23}$`, generated once and
   persisted with the installation's data, so it survives restarts and upgrades. It is reported
@@ -16446,6 +16449,173 @@ A peer whose `source` is `"config"` returns `409 conflict` with `reason: "config
 ID that is not a configured peer, this daemon's own node ID, or a malformed one returns
 `404 not_found`.
 
+## Mesh file transfers
+
+Agents move files and folders between the nodes of a mesh with the `send_to_node` and
+`fetch_from_node` tools, over the same peer sessions and without another listener; the procedures
+are the "File transfers" part of the mesh extension in `API_P2P.md`. The node that writes the files
+drives a transfer: it lists the source on the other node, asks for byte ranges a few at a time,
+writes each file to a partial file, checks its SHA-256 against the source's, and only then gives it
+its name. Both nodes keep a record of every transfer under the same ID. This section is the
+registry a client shows: which transfers are moving, how far they are, and how they ended.
+
+A daemon that serves the registry reports `capabilities.meshTransfers: true` from health; clients
+call these routes only then. The capability does not move the protocol number. Older daemons omit
+it and answer the routes with `404`. A transfer names paths on the owner's machines, so the
+registry belongs to a standalone installation: a team deployment omits the capability, answers
+the routes with `404 not_found`, and publishes no transfer events. Agents there keep the tools.
+
+### `GET /v0/mesh/transfers`
+
+Returns the transfers this node knows without contacting any node. Response — `200`:
+
+```json
+{
+    "transfers": [
+        {
+            "id": "tz4a98xxat96iws9zmbrgj3a",
+            "direction": "incoming",
+            "nodeId": "pc",
+            "source": "~/happy/Tasks/render_the_title_frames/frames",
+            "destination": "/Users/steve/Happy/Inbox/pc/frames",
+            "kind": "directory",
+            "ifExists": "fail",
+            "state": "running",
+            "error": null,
+            "filesDone": 2,
+            "filesFailed": 0,
+            "filesTotal": 3,
+            "bytesDone": 4194304,
+            "bytesTotal": 6291456,
+            "createdAt": 1755400000000,
+            "updatedAt": 1755400002000,
+            "finishedAt": null
+        }
+    ]
+}
+```
+
+`transfers` holds every transfer that has not ended and the 100 most recently ended ones, newest
+first by `createdAt`. Ended transfers beyond that are forgotten with their file lists. Records are
+stored durably, so a daemon restart returns the same list, and a transfer that was moving takes up
+again by itself.
+
+- `id` — the transfer's ID, a CUID2. The other node's record of the same transfer has the same one.
+- `direction` — `incoming` on the node that writes the files, `outgoing` on the node they come
+  from. A transfer an agent started with `fetch_from_node` is `incoming` here; one it started with
+  `send_to_node` is `outgoing` here and `incoming` on the other node.
+- `nodeId` — the other node.
+- `source` — the file or folder on the node it comes from, as it was asked for: an absolute path,
+  or one beginning with `~/` for that node's home directory.
+- `destination` — the absolute path of the file or folder on the node that writes it, or `null`
+  until that node has listed the source and settled where it goes. It names the transferred item
+  itself, not the folder it was put in, and already carries the name `rename` chose. Without a
+  requested destination this is inside the writing node's inbox for the sending node,
+  `<public Happy folder>/Inbox/<sending node ID>/`.
+- `kind` — `file` or `directory`, or `null` until the source has been listed.
+- `ifExists` — what was asked for when something that differs is already there: `fail`, the
+  default, refuses the whole transfer before writing anything; `overwrite` replaces the files that
+  differ; `rename` keeps what is there and writes beside it as `name (2)`. A file that is already
+  identical is never rewritten under any of them.
+- `state` — `queued` before the other node has been reached; `running`; `waiting` while the peer
+  session is down, from which it resumes by itself; and the final `completed`, `failed`, or
+  `cancelled`. Later daemons may add states: a transfer has ended exactly when `finishedAt` is not
+  `null`, and it succeeded exactly when its state is `completed`.
+- `error` — one human-readable sentence: why it failed or was cancelled, or while `waiting` that
+  it resumes by itself. `null` otherwise.
+- `filesDone`, `filesFailed`, `filesTotal` — files finished, how many of those ended in an error,
+  and files listed. `bytesDone` and `bytesTotal` count file bytes the same way. All are `0` until
+  the source has been listed. `bytesDone` includes the bytes kept from an interrupted run, so it
+  does not fall back when a transfer resumes. A transfer in which some files failed ends `failed`
+  with the others in place; the file list says why for each.
+- `createdAt`, `updatedAt` — epoch milliseconds. `updatedAt` advances with every change of the
+  record. `finishedAt` is when it ended, or `null`.
+
+The registry is not included in bootstrap. To close the snapshot/stream race, clients obtain an
+event cursor, fetch the registry, then follow events after that cursor, keeping per `id` the
+record with the greater `updatedAt`. On a cursor gap or daemon replacement they fetch it again.
+Clients never poll this route for progress.
+
+### `GET /v0/mesh/transfers/:transferId/files`
+
+Returns what became of each file of one transfer, in the order the files finished. The optional
+`offset` query parameter, a non-negative integer, selects the page; anything else returns
+`400 invalid_request`. Response — `200`:
+
+```json
+{
+    "files": [
+        {
+            "path": "frames/0001.png",
+            "destination": "/Users/steve/Happy/Inbox/pc/frames/0001.png",
+            "size": 2097152,
+            "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "status": "transferred",
+            "error": null
+        }
+    ],
+    "nextOffset": null
+}
+```
+
+A page holds at most 200 files. `nextOffset` is the `offset` of the next page, or `null` after the
+last. `path` is the file's path below the parent of the transferred item, `/`-separated, as the
+sending node listed it, so it begins with the name of the file or folder that was asked for.
+`destination` is where it was written, absolute, or `null` when it was not. `sha256` is the
+lower-case hexadecimal SHA-256 the two nodes agreed on, or `null` when the file never got that
+far. `status` is `transferred`, `unchanged` when an identical file was already in place, or
+`failed`, which carries a human-readable `error`. Later daemons may add statuses. Folders have no
+entry. The node a transfer comes from holds the same list once the transfer has ended; while it is
+moving only the writing node's list grows. An unknown transfer returns `404 not_found`.
+
+### `POST /v0/mesh/transfers/:transferId/cancel`
+
+Stops a transfer that has not ended, from either node. The request has no fields; the body is
+absent or `{}`, and any other body returns `400 invalid_request`. Response — `200`:
+
+```json
+{
+    "transfer": {
+        "id": "tz4a98xxat96iws9zmbrgj3a",
+        "direction": "incoming",
+        "nodeId": "pc",
+        "source": "~/happy/Tasks/render_the_title_frames/frames",
+        "destination": "/Users/steve/Happy/Inbox/pc/frames",
+        "kind": "directory",
+        "ifExists": "fail",
+        "state": "cancelled",
+        "error": "The transfer was cancelled on this node.",
+        "filesDone": 2,
+        "filesFailed": 0,
+        "filesTotal": 3,
+        "bytesDone": 4194304,
+        "bytesTotal": 6291456,
+        "createdAt": 1755400000000,
+        "updatedAt": 1755400003000,
+        "finishedAt": 1755400003000
+    }
+}
+```
+
+`transfer` is the complete record afterwards, in the shape `GET /v0/mesh/transfers` lists. Files
+that were already written stay where they are; partial files are removed. The other node is told
+at once when its session is up, and otherwise learns it from its next request for that transfer.
+A transfer that had already ended is returned unchanged. An unknown transfer returns
+`404 not_found`.
+
+### What a node shares
+
+A file-serving procedure answers outside every agent's own permission checks, so each node bounds
+it. A node reads and writes only below its transfer roots: the folders listed under
+`[mesh] transfer_roots` in its machine `happy.toml`, each absolute or beginning with `~`, or its
+home directory when the setting is absent; its inbox is always a root. Inside the roots it never
+reads or writes its own private state and settings, or the credential stores of its platform: SSH
+and GnuPG keys, cloud and package-registry sign-ins, coding-assistant sign-ins, the system keychain
+or credential vault, and browser profiles. A path is judged after every link in it is resolved,
+links inside a transferred folder are left out rather than followed, and a refusal says which rule
+applied. Project files cannot change the roots. A refused transfer ends `failed` with that sentence
+in `error`.
+
 ## Live voice sessions
 
 GPT-Live controls the initiating desktop window through a fixed set of UI-equivalent actions.
@@ -17633,6 +17803,12 @@ version rules. Snapshot-to-stream cursor and version-gap recovery rules remain u
   session opens or closes, a peer announces a different record, this node's own record changes,
   or the configured peers change. Clients keep the greater version across reads and events. See
   Mesh. Daemons without `capabilities.mesh` never publish it.
+- `mesh.transfer.updated` — payload `{ "transfer": { ... } }`, one file transfer's complete
+  record in the shape `GET /v0/mesh/transfers` lists. It is published when a transfer is created,
+  changes state, settles its destination, or ends, and for progress at most once a second per
+  transfer. Clients keep, per `id`, the record with the greater `updatedAt`, and drop ended
+  transfers beyond the 100 most recent as the daemon does. See Mesh file transfers. Daemons
+  without `capabilities.meshTransfers` never publish it.
 - `profile.updated` — a profile changed. Standalone mode includes `profile` (the full profile
   object). Team mode instead includes only `userId`; it is a server-wide invalidation delivered to
   every connected organization member so clients can invalidate state for exactly that identity.
