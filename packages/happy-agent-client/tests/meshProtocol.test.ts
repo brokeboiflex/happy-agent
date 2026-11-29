@@ -3,7 +3,11 @@ import { describe, expect, it } from "vitest";
 
 import { HappyAgentClient } from "../sources/HappyAgentClient.js";
 import { healthResponseSchema } from "../sources/protocol/daemon.js";
-import { meshUpdatedPayloadSchema, type HappyAgentEvent } from "../sources/protocol/events.js";
+import {
+    meshTransferUpdatedPayloadSchema,
+    meshUpdatedPayloadSchema,
+    type HappyAgentEvent,
+} from "../sources/protocol/events.js";
 import { HappyAgentApiError } from "../sources/HappyAgentApiError.js";
 import {
     meshInvitationCancelResponseSchema,
@@ -12,11 +16,16 @@ import {
     meshNodeListResponseSchema,
     meshNodeRemoveResponseSchema,
     meshPairingAcceptResponseSchema,
+    meshTransferCancelResponseSchema,
+    meshTransferFilesResponseSchema,
+    meshTransferListResponseSchema,
     meshWakeResponseSchema,
     type MeshInvitationCreateResponse,
     type MeshNodeListResponse,
     type MeshNodeRemoveResponse,
     type MeshPairingAcceptResponse,
+    type MeshTransfer,
+    type MeshTransferFilesResponse,
     type MeshWakeResponse,
 } from "../sources/protocol/mesh.js";
 
@@ -309,6 +318,143 @@ describe("the mesh", () => {
         ).toBe(true);
         expect(
             Value.Check(healthResponseSchema, { ...health, capabilities: { meshPairing: 1 } }),
+        ).toBe(false);
+    });
+});
+
+const transfer: MeshTransfer = {
+    id: "tz4a98xxat96iws9zmbrgj3a",
+    direction: "incoming",
+    nodeId: "pc",
+    source: "~/happy/Tasks/render_the_title_frames/frames",
+    destination: "/Users/steve/Happy/Inbox/pc/frames",
+    kind: "directory",
+    ifExists: "fail",
+    state: "running",
+    error: null,
+    filesDone: 2,
+    filesFailed: 0,
+    filesTotal: 3,
+    bytesDone: 4194304,
+    bytesTotal: 6291456,
+    createdAt: 1755400000000,
+    updatedAt: 1755400002000,
+    finishedAt: null,
+};
+const files: MeshTransferFilesResponse = {
+    files: [
+        {
+            path: "frames/0001.png",
+            destination: "/Users/steve/Happy/Inbox/pc/frames/0001.png",
+            size: 2097152,
+            sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            status: "transferred",
+            error: null,
+        },
+        {
+            path: "frames/0002.png",
+            destination: null,
+            size: 2097152,
+            sha256: null,
+            status: "failed",
+            error: "It changed on the sending node while it was being transferred.",
+        },
+    ],
+    nextOffset: 200,
+};
+
+describe("mesh file transfers", () => {
+    it("reads the transfer registry and one transfer's files, page by page", async () => {
+        expect(Value.Check(meshTransferListResponseSchema, { transfers: [transfer] })).toBe(true);
+        expect(Value.Check(meshTransferFilesResponseSchema, files)).toBe(true);
+        const { instance, requests } = client((url) =>
+            Response.json(url.includes("/files") ? files : { transfers: [transfer] }),
+        );
+        await expect(instance.listMeshTransfers()).resolves.toEqual({ transfers: [transfer] });
+        await expect(instance.listMeshTransferFiles(transfer.id)).resolves.toEqual(files);
+        await instance.listMeshTransferFiles(transfer.id, { offset: 200 });
+        expect(requests).toEqual([
+            { url: "http://main/v0/mesh/transfers", method: "GET", body: undefined },
+            {
+                url: `http://main/v0/mesh/transfers/${transfer.id}/files`,
+                method: "GET",
+                body: undefined,
+            },
+            {
+                url: `http://main/v0/mesh/transfers/${transfer.id}/files?offset=200`,
+                method: "GET",
+                body: undefined,
+            },
+        ]);
+        await expect(instance.listMeshTransferFiles("../nodes")).rejects.toThrow("ID is invalid");
+        await expect(instance.listMeshTransferFiles(transfer.id, { offset: -1 })).rejects.toThrow(
+            "offset is invalid",
+        );
+        expect(requests).toHaveLength(3);
+    });
+
+    it("cancels a transfer and returns its record", async () => {
+        const cancelled = { ...transfer, state: "cancelled", finishedAt: 1755400003000 };
+        expect(Value.Check(meshTransferCancelResponseSchema, { transfer: cancelled })).toBe(true);
+        const { instance, requests } = client(() => Response.json({ transfer: cancelled }));
+        await expect(instance.cancelMeshTransfer(transfer.id)).resolves.toEqual({
+            transfer: cancelled,
+        });
+        expect(requests).toEqual([
+            {
+                url: `http://main/v0/mesh/transfers/${transfer.id}/cancel`,
+                method: "POST",
+                body: {},
+            },
+        ]);
+        await expect(instance.cancelMeshTransfer("../../config")).rejects.toThrow("ID is invalid");
+        expect(requests).toHaveLength(1);
+    });
+
+    it("tolerates a newer daemon's states and fields, and requires what clients rely on", () => {
+        // A state or policy a later daemon adds is still a readable record.
+        expect(
+            Value.Check(meshTransferListResponseSchema, {
+                transfers: [{ ...transfer, state: "verifying", ifExists: "merge", added: true }],
+            }),
+        ).toBe(true);
+        const { bytesDone: _bytesDone, ...withoutProgress } = transfer;
+        expect(Value.Check(meshTransferListResponseSchema, { transfers: [withoutProgress] })).toBe(
+            false,
+        );
+        expect(
+            Value.Check(meshTransferListResponseSchema, {
+                transfers: [{ ...transfer, direction: "sideways" }],
+            }),
+        ).toBe(false);
+    });
+
+    it("types one transfer's complete record as the mesh.transfer.updated event", () => {
+        const event: HappyAgentEvent = {
+            cursor: "01900000-0000-7000-8000-000000000002",
+            type: "mesh.transfer.updated",
+            occurredAt: 1,
+            payload: { transfer },
+        };
+        expect(Value.Check(meshTransferUpdatedPayloadSchema, event.payload)).toBe(true);
+        expect(Value.Check(meshTransferUpdatedPayloadSchema, { transfer: {} })).toBe(false);
+    });
+
+    it("is detected through a health capability of its own", () => {
+        const health = {
+            healthy: true,
+            ready: true,
+            status: "ready",
+            version: { protocol: 36, daemon: "2026.11.3" },
+        };
+        expect(
+            Value.Check(healthResponseSchema, {
+                ...health,
+                capabilities: { mesh: true, meshTransfers: true },
+            }),
+        ).toBe(true);
+        expect(
+            Value.Check(healthResponseSchema, { ...health, capabilities: { meshTransfers: 1 } }),
         ).toBe(false);
     });
 });

@@ -16,6 +16,9 @@ import {
     type MeshNodeListResponse,
     type MeshNodeRemoveResponse,
     type MeshPairingAcceptResponse,
+    type MeshTransferCancelResponse,
+    type MeshTransferFilesResponse,
+    type MeshTransferListResponse,
     type MeshWakeResponse,
 } from "./protocol/mesh.js";
 import type {
@@ -641,6 +644,66 @@ export class HappyAgentClient {
             signal: options.signal,
         });
     }
+
+    // --- mesh file transfers: begin ---
+
+    /**
+     * `GET /v0/mesh/transfers` — file transfers with peer nodes that are still moving, and the
+     * most recently finished ones, newest first. Follow `mesh.transfer.updated` for changes.
+     * Daemons without `capabilities.meshTransfers` answer `404`.
+     */
+    async listMeshTransfers(options: RequestOptions = {}): Promise<MeshTransferListResponse> {
+        return await this.#json({
+            method: "GET",
+            path: "v0/mesh/transfers",
+            signal: options.signal,
+        });
+    }
+
+    /**
+     * `GET /v0/mesh/transfers/:transferId/files` — what became of each file of a transfer:
+     * where it was written, its size, and its SHA-256. Pass the previous page's `nextOffset`
+     * as `offset` until it is `null`.
+     */
+    async listMeshTransferFiles(
+        transferId: string,
+        options: RequestOptions & { readonly offset?: number } = {},
+    ): Promise<MeshTransferFilesResponse> {
+        if (!/^[a-z][a-z0-9]{1,31}$/.test(transferId)) {
+            throw new Error("The mesh transfer ID is invalid.");
+        }
+        const offset = options.offset ?? 0;
+        if (!Number.isSafeInteger(offset) || offset < 0) {
+            throw new Error("The mesh transfer file offset is invalid.");
+        }
+        return await this.#json({
+            method: "GET",
+            path: `v0/mesh/transfers/${transferId}/files${offset === 0 ? "" : `?offset=${String(offset)}`}`,
+            signal: options.signal,
+        });
+    }
+
+    /**
+     * `POST /v0/mesh/transfers/:transferId/cancel` — stop a transfer that is still moving.
+     * Files already written stay. Resolves with the record; a transfer that had already ended
+     * is returned unchanged, and an unknown ID rejects with `404`.
+     */
+    async cancelMeshTransfer(
+        transferId: string,
+        options: RequestOptions = {},
+    ): Promise<MeshTransferCancelResponse> {
+        if (!/^[a-z][a-z0-9]{1,31}$/.test(transferId)) {
+            throw new Error("The mesh transfer ID is invalid.");
+        }
+        return await this.#json({
+            method: "POST",
+            path: `v0/mesh/transfers/${transferId}/cancel`,
+            json: {},
+            signal: options.signal,
+        });
+    }
+
+    // --- mesh file transfers: end ---
 
     /** `POST /v0/connections/:id/reorder` — guarded by the complete roster's version. */
     async reorderConnection(

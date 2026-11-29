@@ -375,6 +375,16 @@ offer removal only where `removable` is true, since a peer from the person's `ha
 refused with `409`. A rejected call carries a stable `reason` in `error.body` beside its `code`.
 Offer all of this only when health reports `capabilities.meshPairing`.
 
+File transfers between this node and its peers are read with `listMeshTransfers()` and followed
+through the typed `mesh.transfer.updated` event, which carries one transfer's complete record
+after every change, with progress at most once a second; keep the record with the greater
+`updatedAt` per `id`, and never poll. A record has its `direction`, the other `nodeId`, the
+`source`, the settled `destination`, `filesDone`/`filesTotal`, `bytesDone`/`bytesTotal`, its
+`state`, and an `error` sentence; it has ended exactly when `finishedAt` is not `null`.
+`listMeshTransferFiles(id, { offset })` pages through where each file was written with its size
+and SHA-256, and `cancelMeshTransfer(id)` stops one. A daemon that serves them reports
+`capabilities.meshTransfers`; team deployments and older daemons answer `404`.
+
 Provider-account usage is read with `getUsage()` and, from protocol 29, followed live: the typed
 `provider.usage.updated` event carries one account's complete entry state — the reading,
 `checkedAt`, `error`, `refreshedAt`, `refreshError`, `retryAt`, and `refreshing` — after every

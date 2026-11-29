@@ -1,6 +1,6 @@
 /** The mesh: this installation and its configured peer nodes, described under Mesh. */
 import { Type, type Static } from "@sinclair/typebox";
-import { Nullable, resourceVersionSchema, timestampSchema } from "./common.js";
+import { cuid2Schema, Nullable, resourceVersionSchema, timestampSchema } from "./common.js";
 
 /** A peer-messaging node ID, the one `send_peer_agent_message` addresses. */
 export const meshNodeIdSchema = Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" });
@@ -217,3 +217,84 @@ export const meshNodeRemoveResponseSchema = Type.Object({
     message: Type.String(),
 });
 export type MeshNodeRemoveResponse = Static<typeof meshNodeRemoveResponseSchema>;
+
+// --- mesh file transfers: begin ---
+
+/**
+ * One file transfer between this node and a peer, as this node knows it. The node that writes
+ * the files drives the transfer; both nodes keep a record of it under the same `id`.
+ */
+export const meshTransferSchema = Type.Object({
+    id: cuid2Schema,
+    /** `incoming` on the node that writes the files, `outgoing` on the node they come from. */
+    direction: Type.Union([Type.Literal("incoming"), Type.Literal("outgoing")]),
+    /** The other node. */
+    nodeId: meshNodeIdSchema,
+    /** The file or folder on the node it comes from, as it was asked for. */
+    source: Type.String(),
+    /**
+     * The file or folder on the node that writes it, absolute, once that node has settled it;
+     * `null` before. It already carries the name a `rename` chose.
+     */
+    destination: Nullable(Type.String()),
+    /** `file` or `directory`; `null` until the source has been listed. */
+    kind: Nullable(Type.String()),
+    /** `fail`, `overwrite`, or `rename`: what happens when something that differs is there. */
+    ifExists: Type.String(),
+    /**
+     * `queued`, `running`, `waiting` while the peer session is down, or the final `completed`,
+     * `failed`, or `cancelled`. Newer daemons may report more; a transfer has ended exactly when
+     * `finishedAt` is not `null`.
+     */
+    state: Type.String(),
+    /** One sentence saying why it failed, was cancelled, or is waiting; `null` otherwise. */
+    error: Nullable(Type.String()),
+    filesDone: Type.Integer(),
+    /** Files that ended in an error, counted in `filesDone` too. */
+    filesFailed: Type.Integer(),
+    filesTotal: Type.Integer(),
+    bytesDone: Type.Integer(),
+    bytesTotal: Type.Integer(),
+    createdAt: timestampSchema,
+    updatedAt: timestampSchema,
+    /** When it completed, failed, or was cancelled; `null` while it can still move. */
+    finishedAt: Nullable(timestampSchema),
+});
+export type MeshTransfer = Static<typeof meshTransferSchema>;
+
+/** `GET /v0/mesh/transfers` — transfers still moving and the most recent finished ones. */
+export const meshTransferListResponseSchema = Type.Object({
+    /** Newest first. */
+    transfers: Type.Array(meshTransferSchema),
+});
+export type MeshTransferListResponse = Static<typeof meshTransferListResponseSchema>;
+
+/** What became of one file of a transfer. */
+export const meshTransferFileSchema = Type.Object({
+    /** Its path below the parent of the transferred file or folder, `/`-separated, as sent. */
+    path: Type.String(),
+    /** Where it was written, absolute; `null` when it was not written. */
+    destination: Nullable(Type.String()),
+    size: Type.Integer(),
+    /** Lower-case hexadecimal; `null` when the file never got far enough to be checked. */
+    sha256: Nullable(Type.String()),
+    /** `transferred`, `unchanged` when an identical file was already there, or `failed`. */
+    status: Type.String(),
+    /** Why it failed; `null` otherwise. */
+    error: Nullable(Type.String()),
+});
+export type MeshTransferFile = Static<typeof meshTransferFileSchema>;
+
+/** `GET /v0/mesh/transfers/:transferId/files` — one page, in the order the files finished. */
+export const meshTransferFilesResponseSchema = Type.Object({
+    files: Type.Array(meshTransferFileSchema),
+    /** The `offset` of the next page, or `null` after the last. */
+    nextOffset: Nullable(Type.Integer()),
+});
+export type MeshTransferFilesResponse = Static<typeof meshTransferFilesResponseSchema>;
+
+/** `POST /v0/mesh/transfers/:transferId/cancel` */
+export const meshTransferCancelResponseSchema = Type.Object({ transfer: meshTransferSchema });
+export type MeshTransferCancelResponse = Static<typeof meshTransferCancelResponseSchema>;
+
+// --- mesh file transfers: end ---

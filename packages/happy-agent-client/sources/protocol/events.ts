@@ -97,7 +97,7 @@ import { storedUserSettingSchema } from "./userSettings.js";
 import { mobileConnectorSchema } from "./mobileConnector.js";
 import type { SlashCommand } from "./slashCommands.js";
 import { connectionListResponseSchema } from "./connections.js";
-import { meshNodeListResponseSchema } from "./mesh.js";
+import { meshNodeListResponseSchema, meshTransferSchema } from "./mesh.js";
 import { runnerListResponseSchema } from "./runners.js";
 import type { SkillsUpdatedPayload } from "./skills.js";
 import type { PluginsUpdatedPayload } from "./plugins.js";
@@ -748,6 +748,10 @@ export type ConnectionsUpdatedPayload = Static<typeof connectionsUpdatedPayloadS
 export const meshUpdatedPayloadSchema = meshNodeListResponseSchema;
 export type MeshUpdatedPayload = Static<typeof meshUpdatedPayloadSchema>;
 
+/** One file transfer's complete record; keep the one with the greater `updatedAt` per `id`. */
+export const meshTransferUpdatedPayloadSchema = Type.Object({ transfer: meshTransferSchema });
+export type MeshTransferUpdatedPayload = Static<typeof meshTransferUpdatedPayloadSchema>;
+
 /** Complete runner list replacement; keep the greater version across snapshots and events. */
 export const runnersUpdatedPayloadSchema = runnerListResponseSchema;
 export type RunnersUpdatedPayload = Static<typeof runnersUpdatedPayloadSchema>;
@@ -895,6 +899,7 @@ export type HappyAgentEvent =
     | EventEnvelope<"connections.updated", ConnectionsUpdatedPayload>
     | EventEnvelope<"runners.updated", RunnersUpdatedPayload>
     | EventEnvelope<"mesh.updated", MeshUpdatedPayload>
+    | EventEnvelope<"mesh.transfer.updated", MeshTransferUpdatedPayload>
     | EventEnvelope<"provider.usage.updated", ProviderUsageUpdatedPayload>
     | EventEnvelope<"profile.updated", ProfileUpdatedPayload>
     | EventEnvelope<"cloud.updated", CloudUpdatedPayload>
