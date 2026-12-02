@@ -848,6 +848,13 @@ variants, and `animated: true` on pictures are additive. Older compatible daemon
 measurement and may ignore `variant`, serving the original. Clients tolerate absent fields and
 fall back to the original on a variant's non-`2xx` answer.
 
+Browsing folders and creating a project's folder are additive and do not increment the protocol
+version. A daemon that has them serves `GET /v0/folders` and accepts `create` on
+`POST /v0/projects`. Older compatible daemons answer `GET /v0/folders` with `404`, and refuse a
+registration carrying `create` with `400 invalid_request`, because the registration body is
+closed. A client detects both with `GET /v0/folders` without `path`: `200` means they are
+available.
+
 ### Requests and responses
 
 - Request and response bodies are JSON, `content-type: application/json; charset=utf-8`.
@@ -6519,9 +6526,72 @@ Lists every project, archived ones included, in catalog order.
 
 Response — `200`: `{ "projects": [ /* project objects */ ] }`
 
+### `GET /v0/folders`
+
+Lists the folders inside one folder on the machine a project would be registered on, so a client
+on another device can choose a folder to register, or a place to create one. Whoever may register
+projects may browse: authorization is the same as for `GET /v0/projects`.
+
+Query:
+
+- `path` — optional; the absolute path of the folder to list. Omitted, the daemon lists the home
+  folder of the user its work runs as on that machine.
+- `runnerId` — optional; the runner whose filesystem to browse, chosen as in registration: without
+  it, the default runner while runners are configured, and this machine otherwise. An unknown
+  runner is `400 invalid_request`.
+
+Response — `200`:
+
+```json
+{
+    "folder": {
+        "path": "/Users/steve/Developer",
+        "name": "Developer",
+        "parent": "/Users/steve",
+        "home": "/Users/steve"
+    },
+    "entries": [
+        {
+            "name": "rig",
+            "path": "/Users/steve/Developer/rig",
+            "projectId": "rpnn68994ph1fy6izykhw1xz",
+            "git": true
+        },
+        {
+            "name": "scratch",
+            "path": "/Users/steve/Developer/scratch",
+            "projectId": null,
+            "git": false
+        }
+    ]
+}
+```
+
+- `folder.path` — the listed folder as its machine names it, with symbolic links resolved, the
+  same way registration records a project's path. `folder.name` is its last segment, or the path
+  itself at a filesystem root. `folder.parent` is the folder above it, `null` at a filesystem
+  root. `folder.home` is the folder an omitted `path` lists, named the same way.
+- `entries` — the folders directly inside, sorted case-insensitively by name. Only directories
+  are listed; a symbolic link counts when it resolves to a directory, and names that begin with
+  `.` are left out. An entry's `path` is `folder.path` joined with its `name`.
+- `projectId` — the ID of the project that is not archived and is registered at exactly that
+  path, or `null`.
+- `git` — `true` when the folder contains a `.git` entry, a directory or the file a worktree or
+  submodule has. It does not say whether the repository is usable. When the listed folder is the
+  home folder, the daemon does not look inside `Applications`, `Desktop`, `Documents`,
+  `Downloads`, `Library`, `Movies`, `Music` or `Pictures`, because on macOS that raises a privacy
+  prompt on the machine, so those entries always have `git` `false`.
+- `truncated` — `true` when the folder holds more folders than `entries` shows: at most 2,000
+  entries are returned, the first 2,000 in that order, and the daemon reads no more than 50,000
+  names of one folder. Omitted otherwise.
+
+A relative or empty `path` is `400 invalid_request`, as is a path that is not a directory. A path
+that does not exist is `404 not_found`, and a folder the daemon is not allowed to read is
+`403 forbidden`.
+
 ### `POST /v0/projects`
 
-Registers an existing local folder as a project.
+Registers an existing local folder as a project, or creates the folder first.
 
 Request:
 
@@ -6529,7 +6599,16 @@ Request:
 { "path": "/Users/steve/Developer/rig", "projectId": "k2h4j5l6" }
 ```
 
-- `path` — the folder to register. Must exist and be a directory.
+- `path` — the folder to register. Must exist and be a directory, unless `create` is `true`.
+- `create` — optional; `true` creates the folder `path` names when it does not exist yet, then
+  registers it as any other folder. Only the last segment is created: its parent must already
+  exist and be a directory. That segment must be one plain folder name — not empty, not `.` or
+  `..`, without `/` or NUL, and at most 255 bytes — or the request is `400 invalid_request`; it is
+  checked whether or not the folder exists. When `path` is already a directory nothing is created
+  and the request is answered exactly as without `create`, so repeating it is safe. A missing
+  parent, a parent that is not a directory, a `path` that is a file, and a folder that cannot be
+  created are `400 invalid_request`, like every other refused registration. Omitted or `false`, a
+  missing folder is refused as before.
 - `runnerId` — optional; the runner whose filesystem `path` belongs to, which then validates it.
   Without it, the default runner is used while runners are configured, and this machine otherwise.
   An unknown runner is `400 invalid_request`.
