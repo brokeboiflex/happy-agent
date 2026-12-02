@@ -287,6 +287,7 @@ import {
     type Project,
     type ProjectCompute,
     type ProjectEvent,
+    type ProjectFolderListing,
 } from "../projects/index.js";
 import { ProviderUsageModule, type ProviderUsageEntry } from "../providerUsage/index.js";
 import { ProviderNotFoundError, ProviderScanModule } from "../providerScan/index.js";
@@ -2294,6 +2295,10 @@ export class ApiModule implements AgentModule {
                         ),
                     ),
                 });
+                return;
+            }
+            if (request.method === "GET" && url.pathname === "/v0/folders") {
+                sendJson(response, 200, await this.#folderListing(ctx, url));
                 return;
             }
             if (await this.#handleProjectRoute(ctx, request, response, url)) return;
@@ -6971,6 +6976,32 @@ export class ApiModule implements AgentModule {
         heartbeat.unref();
     }
 
+    /**
+     * `GET /v0/folders`. The catalog checks the folder as registration checks one; here its
+     * refusal takes the status a browsing client acts on: missing, not allowed, or a bad request.
+     */
+    async #folderListing(ctx: Context, url: URL): Promise<ProjectFolderListing> {
+        for (const key of ["path", "runnerId"]) {
+            if (url.searchParams.getAll(key).length > 1)
+                throw invalidRequest("The folder query contains duplicate parameters.");
+        }
+        const path = url.searchParams.get("path");
+        const runnerId = url.searchParams.get("runnerId");
+        try {
+            return await this.#projects.listFolder(ctx, {
+                ...(path === null ? {} : { path }),
+                ...(runnerId === null ? {} : { runnerId }),
+            });
+        } catch (error) {
+            if (!(error instanceof ProjectRegistrationError)) throw error;
+            if (error.code === "path_missing") throw notFound(error.message);
+            if (error.code === "path_inaccessible") {
+                throw new ApiError(403, "forbidden", error.message);
+            }
+            throw invalidRequest(error.message);
+        }
+    }
+
     async #handleProjectRoute(
         ctx: Context,
         request: IncomingMessage,
@@ -6984,6 +7015,7 @@ export class ApiModule implements AgentModule {
                 async () =>
                     await this.#projects.register(ctx, {
                         path: body.path,
+                        ...(body.create === undefined ? {} : { create: body.create }),
                         ...(body.projectId === undefined ? {} : { projectId: body.projectId }),
                         ...(body.runnerId === undefined ? {} : { runnerId: body.runnerId }),
                     }),

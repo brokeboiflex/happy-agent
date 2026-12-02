@@ -209,3 +209,13 @@ When work runs as a separate Linux user, the daemon's own home is unreadable to 
 home project, its "home folder" check, and the location new folders are created under use the
 default workload user's home, which `RunnersModule.machineHome()` reports from its runner. While
 that runner cannot start, the home project shows no folder rather than the daemon's home.
+
+## A remote client chooses or creates the folder itself
+
+A phone could list projects and register a path, but it had no way to see the machine's folders or
+to make a new one, so it could only register a path someone typed. `listFolder` now lists the
+folders inside one folder on the machine `register` would use, placed the same way and checked by
+the same `validateRegistrationPath`, and `register` takes `create` to make the last segment first.
+Creation is one plain folder name under an existing parent, never recursive, so a typo cannot build
+a tree. The `create_project` tool keeps its contract: an agent still makes a new folder through its
+own permission-checked shell and then registers it.

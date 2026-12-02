@@ -40,6 +40,29 @@ export function validateManagedProjectFolderName(value: string): string {
     return name;
 }
 
+/** The longest folder name the common filesystems accept, in UTF-8 bytes. */
+const MAX_FOLDER_NAME_BYTES = 255;
+
+/**
+ * The last segment of a folder a registration is asked to create: one plain name, which is
+ * created exactly as written rather than trimmed or interpreted.
+ */
+export function validateNewFolderName(name: string): void {
+    if (
+        name.length === 0 ||
+        name === "." ||
+        name === ".." ||
+        name.includes("/") ||
+        name.includes("\0") ||
+        Buffer.byteLength(name, "utf8") > MAX_FOLDER_NAME_BYTES
+    ) {
+        throw new ProjectRegistrationError(
+            "invalid_request",
+            `The new folder needs a plain name: not empty, not "." or "..", without "/", and at most ${String(MAX_FOLDER_NAME_BYTES)} bytes.`,
+        );
+    }
+}
+
 /**
  * Accepts an identity a client chose for something it is creating, so a retry lands on the
  * entity the first attempt made rather than making a second one.

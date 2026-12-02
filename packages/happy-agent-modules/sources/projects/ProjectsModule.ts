@@ -73,6 +73,7 @@ import {
     type ProjectCreatorProfile,
     type RegisterProjectRequest,
 } from "./ProjectProvisioning.js";
+import type { ListProjectFolderRequest, ProjectFolderListing } from "./ProjectFolderListing.js";
 import { ProjectLifecycleError } from "./ProjectLifecycleError.js";
 import { ProjectRegistrationError } from "./ProjectRegistrationError.js";
 import { findHostingAvatar, findRepositoryAvatar } from "./impl/findProjectAvatar.js";
@@ -85,6 +86,8 @@ import {
     validateManagedProjectFolderName,
     validateProjectName,
 } from "./impl/projectNames.js";
+import { createRegistrationFolder } from "./impl/createRegistrationFolder.js";
+import { listFolderEntries, PRIVACY_GUARDED_HOME_FOLDERS } from "./impl/listFolderEntries.js";
 import { validateRegistrationPath } from "./impl/validateRegistrationPath.js";
 import { projectGitFactsFrom } from "./projectGitFacts.js";
 import { ProjectMutations } from "./ProjectMutations.js";
@@ -1547,6 +1550,7 @@ export class ProjectsModule implements AgentModule {
     /**
      * Adds one explicit project without starting a session. A Git folder must be the canonical
      * working-tree root; an ordinary readable directory is valid and gets copied workspaces.
+     * With `create`, a missing folder is made first, one segment under an existing parent.
      */
     async register(ctx: Context, request: RegisterProjectRequest): Promise<Project> {
         const runnerId = this.#place(request.runnerId);
@@ -1558,12 +1562,74 @@ export class ProjectsModule implements AgentModule {
             );
         }
         if (request.projectId !== undefined) clientChosenProjectId(request.projectId);
-        const path = await validateRegistrationPath(
-            await this.#runners.machine(runnerId),
-            paths,
-            request.path,
-        );
+        const machine = await this.#runners.machine(runnerId);
+        if (request.create === true) await createRegistrationFolder(machine, paths, request.path);
+        const path = await validateRegistrationPath(machine, paths, request.path);
         return await this.resolvePath(ctx, path, request.projectId, runnerId);
+    }
+
+    /**
+     * The folders inside one folder on the machine a registration would place a project on, each
+     * with the project already registered there, so a person on another device can choose a folder
+     * to register or a place to create one. The folder is checked as registration checks one.
+     */
+    async listFolder(
+        ctx: Context,
+        request: ListProjectFolderRequest,
+    ): Promise<ProjectFolderListing> {
+        const runnerId = this.#place(request.runnerId);
+        const paths = this.#runners.paths(runnerId);
+        const requested = request.path;
+        if (requested !== undefined && (!paths.isAbsolute(requested) || requested.includes("\0"))) {
+            throw new ProjectRegistrationError(
+                "invalid_request",
+                "The folder path must be absolute.",
+            );
+        }
+        const machine = await this.#runners.machine(runnerId);
+        const home = await this.#runners.canonicalPath(
+            runnerId,
+            this.#runners.machineHome(runnerId)?.home ?? this.#homeDirectory,
+        );
+        const path = await validateRegistrationPath(machine, paths, requested ?? home);
+        const listing = await listFolderEntries(
+            machine,
+            paths,
+            path,
+            path === home ? PRIVACY_GUARDED_HOME_FOLDERS : undefined,
+        );
+        const registered = await this.#activeProjectsByPath(ctx, runnerId);
+        const parent = paths.dirname(path);
+        return {
+            folder: {
+                path,
+                name: paths.basename(path) || path,
+                parent: parent === path ? null : parent,
+                home,
+            },
+            entries: listing.entries.map((entry) => ({
+                name: entry.name,
+                path: entry.path,
+                projectId: registered.get(entry.path) ?? null,
+                git: entry.git,
+            })),
+            ...(listing.truncated ? { truncated: true as const } : {}),
+        };
+    }
+
+    /** The projects that are not archived on one machine, by the folder each one is in. */
+    async #activeProjectsByPath(
+        ctx: Context,
+        runnerId: string | undefined,
+    ): Promise<ReadonlyMap<string, string>> {
+        const byPath = new Map<string, string>();
+        for (const project of await this.#allProjects(ctx)) {
+            if (project.status === "archived") continue;
+            const where = this.compute(project);
+            if ((where.type === "runner" ? where.runnerId : undefined) !== runnerId) continue;
+            if (where.path !== null) byPath.set(where.path, project.id);
+        }
+        return byPath;
     }
 
     /** The runner a new folder goes to, refusing a runner that is not configured. */

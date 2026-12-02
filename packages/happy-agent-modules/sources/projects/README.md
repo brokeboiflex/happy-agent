@@ -178,7 +178,12 @@ Folders, clones and Git — the module's own work:
   project if it is new. `register` validates and records one readable existing
   folder. A Git folder must be its repository root; an ordinary directory is
   equally valid and records Git as absent with unsupported worktrees, so child
-  workspaces naturally become copied folders.
+  workspaces naturally become copied folders. With `create`, it first makes a
+  missing folder's last segment under an existing parent.
+- `listFolder` lists the folders inside one folder on the machine registration
+  would place a project on — its home folder when no path is named — with the
+  active project registered at each, so a client on another device can choose
+  a folder to register or a place to create one.
   `createRemote` records a project that still has to be cloned and starts the
   clone. `retryRemoteProjects` picks up the clones a newly available credential
   unblocks.

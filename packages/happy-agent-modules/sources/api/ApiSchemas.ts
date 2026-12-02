@@ -41,6 +41,7 @@ export const mutationIdSchema = Type.String({ minLength: 1, maxLength: 512 });
 
 export const projectRegisterBodySchema = Type.Object(
     {
+        create: Type.Optional(Type.Boolean()),
         mutationId: Type.Optional(mutationIdSchema),
         path: Type.String({ minLength: 1, maxLength: 4_096 }),
         projectId: Type.Optional(apiIdSchema),

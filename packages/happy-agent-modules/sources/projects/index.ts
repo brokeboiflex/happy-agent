@@ -172,6 +172,17 @@ export {
     type RegisterProjectRequest,
 } from "./ProjectProvisioning.js";
 export {
+    MAX_FOLDER_LISTING_ENTRIES,
+    MAX_FOLDER_LISTING_NAMES,
+    projectFolderEntrySchema,
+    projectFolderListingSchema,
+    projectFolderSchema,
+    type ListProjectFolderRequest,
+    type ProjectFolder,
+    type ProjectFolderEntry,
+    type ProjectFolderListing,
+} from "./ProjectFolderListing.js";
+export {
     projectRegistrationErrorCodeSchema,
     ProjectRegistrationError,
     type ProjectRegistrationErrorCode,

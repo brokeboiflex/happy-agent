@@ -51,7 +51,8 @@ export async function validateRegistrationPath(
     }
 }
 
-function isMissingPathError(error: unknown): boolean {
+/** Whether a failed look at a path means nothing is there. */
+export function isMissingPathError(error: unknown): boolean {
     const code = (error as NodeJS.ErrnoException | null)?.code;
     return code === "ENOENT" || code === "ENOTDIR";
 }

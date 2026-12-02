@@ -22,6 +22,8 @@ export interface RegisterProjectRequest {
     readonly projectId?: string;
     /** The runner whose filesystem `path` is in; the default runner while runners are configured. */
     readonly runnerId?: string;
+    /** Make the folder first when it does not exist; only its last segment, under a real parent. */
+    readonly create?: boolean;
 }
 
 /** A project whose folder does not exist yet, because its repository still has to be cloned. */
