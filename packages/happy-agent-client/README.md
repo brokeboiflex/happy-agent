@@ -411,6 +411,13 @@ daemon's own machine while runners are configured fails with `409 local_executio
 compute `type` this client does not recognize means the folder is on another machine with no
 local-path actions.
 
+`listFolders({ path, runnerId })` lists the folders inside one folder on the machine a project
+would be registered on, the home folder when `path` is omitted, each with the `projectId` already
+registered there and whether it holds `.git`; `truncated` marks a folder with more than the 2,000
+returned. `registerProject({ path, create: true })` makes a missing folder's last segment under an
+existing parent, then registers it, and answers an existing folder exactly as without `create`.
+Older daemons answer `listFolders()` with `404` and refuse `create` with `400`.
+
 Installation display information is `config.node`, read through `getConfig()` and already included
 in desktop bootstrap's config. Its `avatar` is either `{ thumbhash }` or `null` when no image is set.
 Use `patchConfig({ node: { name } })` to rename the installation independently of `p2p.name`;

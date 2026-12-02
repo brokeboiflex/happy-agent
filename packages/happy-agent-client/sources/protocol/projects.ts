@@ -109,10 +109,16 @@ export const projectSettingsResponseSchema = Type.Object({
 });
 export type ProjectSettingsResponse = Static<typeof projectSettingsResponseSchema>;
 
-/** `POST /v0/projects` — registers an existing local folder. */
+/** `POST /v0/projects` — registers an existing local folder, or creates it first. */
 export const registerProjectRequestSchema = Type.Object({
-    /** The folder to register. Must exist and be a directory. */
+    /** The folder to register. Must exist and be a directory, unless `create` is `true`. */
     path: Type.String(),
+    /**
+     * Create the last segment of `path` when it does not exist yet, then register it. The parent
+     * must exist; an existing directory is registered as without it. Older daemons refuse it with
+     * `400 invalid_request`; detect support with {@link folderListResponseSchema | GET /v0/folders}.
+     */
+    create: Type.Optional(Type.Boolean()),
     /** Optional client-supplied ID, for callers that need it before the answer. */
     projectId: Type.Optional(cuid2Schema),
     /**
@@ -123,6 +129,49 @@ export const registerProjectRequestSchema = Type.Object({
     mutationId: Type.Optional(mutationIdSchema),
 });
 export type RegisterProjectRequest = Static<typeof registerProjectRequestSchema>;
+
+/** `GET /v0/folders` — which folder to list, and on which machine. */
+export const folderListQuerySchema = Type.Object({
+    /** An absolute path. Omitted, the home folder of the user the daemon's work runs as. */
+    path: Type.Optional(Type.String()),
+    /** The runner whose filesystem to browse, chosen as in registration. */
+    runnerId: Type.Optional(runnerIdSchema),
+});
+export type FolderListQuery = Static<typeof folderListQuerySchema>;
+
+/** The folder `GET /v0/folders` listed. */
+export const folderSchema = Type.Object({
+    /** As its machine names it, with symbolic links resolved. */
+    path: Type.String(),
+    /** The last segment, or the path itself at a filesystem root. */
+    name: Type.String(),
+    /** The folder above, `null` at a filesystem root. */
+    parent: Nullable(Type.String()),
+    /** The folder an omitted `path` lists. */
+    home: Type.String(),
+});
+export type Folder = Static<typeof folderSchema>;
+
+/** One folder directly inside the listed one. */
+export const folderEntrySchema = Type.Object({
+    name: Type.String(),
+    path: Type.String(),
+    /** The project registered at exactly this path and not archived, or `null`. */
+    projectId: Nullable(cuid2Schema),
+    /** Whether the folder contains a `.git` entry. */
+    git: Type.Boolean(),
+});
+export type FolderEntry = Static<typeof folderEntrySchema>;
+
+/** `GET /v0/folders` */
+export const folderListResponseSchema = Type.Object({
+    folder: folderSchema,
+    /** Directories only, dot-folders left out, sorted case-insensitively by name. */
+    entries: Type.Array(folderEntrySchema, { maxItems: 2_000 }),
+    /** `true` when the folder holds more folders than `entries` shows. */
+    truncated: Type.Optional(Type.Boolean()),
+});
+export type FolderListResponse = Static<typeof folderListResponseSchema>;
 
 /** `POST /v0/projects/clone` */
 export const cloneProjectRequestSchema = Type.Object({

@@ -317,6 +317,8 @@ import type {
 import type {
     ArchiveProjectRequest,
     CloneProjectRequest,
+    FolderListQuery,
+    FolderListResponse,
     ProjectListResponse,
     ProjectResponse,
     ProjectSettingsResponse,
@@ -1934,7 +1936,23 @@ export class HappyAgentClient {
         return await this.#json({ method: "GET", path: "v0/projects", signal: options.signal });
     }
 
-    /** `POST /v0/projects` — registers an existing local folder. */
+    /**
+     * `GET /v0/folders` — the folders inside one folder, so a person can pick one to register or
+     * a place to create one. Without `path`, the home folder.
+     */
+    async listFolders(
+        query: FolderListQuery = {},
+        options: RequestOptions = {},
+    ): Promise<FolderListResponse> {
+        return await this.#json({
+            method: "GET",
+            path: "v0/folders",
+            query: { path: query.path, runnerId: query.runnerId },
+            signal: options.signal,
+        });
+    }
+
+    /** `POST /v0/projects` — registers a local folder; `create: true` makes it first. */
     async registerProject(
         request: RegisterProjectRequest,
         options: RequestOptions = {},
