@@ -73,6 +73,7 @@ export * from "./mesh/index.js";
 export * from "./comfyui/index.js";
 export * from "./meshDelegation/index.js";
 export * from "./meshTransfers/index.js";
+export * from "./bible/index.js";
 export * from "./runners/index.js";
 export * from "./node/index.js";
 

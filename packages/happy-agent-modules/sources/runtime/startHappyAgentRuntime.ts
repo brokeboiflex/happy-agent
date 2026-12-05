@@ -6,6 +6,7 @@ import { MeshModule } from "../mesh/index.js";
 import { ComfyuiModule } from "../comfyui/index.js";
 import { MeshDelegationModule } from "../meshDelegation/index.js";
 import { MeshTransfersModule } from "../meshTransfers/index.js";
+import { BibleModule } from "../bible/index.js";
 import { RunnersModule } from "../runners/index.js";
 
 import {
@@ -195,6 +196,7 @@ export interface HappyAgentRuntimeModules {
     readonly meshDelegation: MeshDelegationModule;
     readonly meshTransfers: MeshTransfersModule;
     readonly comfyui: ComfyuiModule;
+    readonly bible: BibleModule;
     readonly runners: RunnersModule;
     readonly contextWindow: ContextWindowModule;
     readonly durableFunctions: DurableFunctionsModule;
@@ -728,6 +730,10 @@ export async function startHappyAgentRuntime(
         registerShutdown("mesh-delegation", async () => await meshDelegation.close());
         const comfyui = new ComfyuiModule(config, mesh, meshTransfers, chatMedia, durableFunctions);
         registerShutdown("comfyui", async () => await comfyui.close());
+        // --- bible: begin ---
+        const bible = new BibleModule(config, git, mesh, tasks, durableFunctions);
+        registerShutdown("bible", async () => await bible.close());
+        // --- bible: end ---
         registerShutdown(
             "connections",
             async (shutdownCtx) => await connections.close(shutdownCtx),
@@ -881,6 +887,7 @@ export async function startHappyAgentRuntime(
             viewers,
             mesh,
             meshTransfers,
+            bible,
         );
         api = apiModule;
 
@@ -913,6 +920,7 @@ export async function startHappyAgentRuntime(
             meshDelegation,
             meshTransfers,
             comfyui,
+            bible,
             runners,
             durableFunctions,
             events,
@@ -1025,6 +1033,8 @@ export async function startHappyAgentRuntime(
             meshTransfers,
             // After the transfers, which carry its files between nodes.
             comfyui,
+            // After the mesh, whose procedures it answers, and tasks, which run its merges.
+            bible,
             titles,
             activity,
             workspaces,

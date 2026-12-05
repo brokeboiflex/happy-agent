@@ -73,6 +73,7 @@ export {
     type PeerConnection,
 } from "./PeerMessagingConfig.js";
 export { comfyuiConfigSchema, type ComfyuiConfig } from "./ComfyuiConfig.js";
+export { bibleConfigSchema, bibleRemoteProblem, type BibleConfig } from "./BibleConfig.js";
 export { meshConfigSchema, type MeshConfig } from "./MeshConfig.js";
 export { VoiceControllerRouteError } from "./VoiceControllerRouteError.js";
 export {

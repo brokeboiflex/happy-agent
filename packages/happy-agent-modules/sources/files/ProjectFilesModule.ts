@@ -330,6 +330,26 @@ export class ProjectFilesModule implements AgentModule {
         };
     }
 
+    // --- bible: begin ---
+    /**
+     * Resolve a folder on this machine that the daemon owns outside every project, such as the
+     * Bible, under an ID of its own. Changes to it are published under that ID as well. The
+     * daemon chose the folder itself, so it is wherever its links lead, such as macOS's `/tmp`
+     * into `/private/tmp` or a home folder that is itself a link; no record can be stale.
+     */
+    async resolveFolderRoot(id: string, path: string): Promise<ProjectFileRoot> {
+        const machine = await this.#runners.machine(undefined);
+        let real: string;
+        try {
+            real = await machine.fs.realpath(PRODUCT, path);
+        } catch (error) {
+            if (isMachineRefusal(error)) throw error;
+            throw new ProjectFileError(404, "missing", "The selected root does not exist.");
+        }
+        return { projectId: id, workspaceId: id, ...(await this.#canonicalRoot(undefined, real)) };
+    }
+    // --- bible: end ---
+
     async search(root: ProjectFileRoot, query: FileSearchQuery): Promise<FileSearchResult> {
         assertSchema(fileSearchQuerySchema, query, "file search query");
         const limit = query.limit ?? MAX_SEARCH_RESULTS;

@@ -50,6 +50,8 @@ import { FeedError, FeedModule } from "../feed/index.js";
 import { ViewersModule } from "../viewers/index.js";
 import { MeshModule, MeshPairingError, meshInvitationIdSchema } from "../mesh/index.js";
 import { MeshTransfersModule } from "../meshTransfers/index.js";
+import { BibleModule } from "../bible/index.js";
+import { bibleRemoteProblem } from "../config/index.js";
 import { NodeSearchModule } from "../nodeSearch/index.js";
 import {
     closeWorkspaceBridgeRequestSchema,
@@ -488,6 +490,15 @@ const addServerConnectionRequestSchema = Type.Object(
     },
     { additionalProperties: false },
 );
+// --- bible: begin ---
+/** `PUT /v0/bible`: the repository to connect, or `null` to disconnect. */
+const bibleConnectRequestSchema = Type.Object(
+    { remote: Type.Union([Type.String({ maxLength: 2048 }), Type.Null()]) },
+    { additionalProperties: false },
+);
+/** The ID Bible files are read and written under, and that their `files.updated` events carry. */
+const BIBLE_FILES_ID = "bible";
+// --- bible: end ---
 /** `POST /v0/mesh/nodes/:nodeId/wake` takes no fields; an absent body is the same request. */
 const meshWakeRequestSchema = Type.Object({}, { additionalProperties: false });
 /** `POST /v0/mesh/pairing/invitations` takes no fields; an absent body is the same request. */
@@ -740,6 +751,7 @@ export class ApiModule implements AgentModule {
     readonly #viewers: ViewersModule | undefined;
     readonly #mesh: MeshModule | undefined;
     readonly #meshTransfers: MeshTransfersModule | undefined;
+    readonly #bible: BibleModule | undefined;
     readonly #teammates: TeammatesModule | undefined;
     /** The revocation signals each mobile connection already closes on. */
     readonly #mobileConnections = new WeakMap<MobileConnection, Set<AbortSignal>>();
@@ -928,10 +940,12 @@ export class ApiModule implements AgentModule {
         viewers?: ViewersModule,
         mesh?: MeshModule,
         meshTransfers?: MeshTransfersModule,
+        bible?: BibleModule,
     ) {
         this.#viewers = viewers;
         this.#mesh = mesh;
         this.#meshTransfers = meshTransfers;
+        this.#bible = bible;
         this.#secretRequests = secretRequests;
         this.#teammates = teammates;
         this.#userEnvironment = userEnvironment;
@@ -1529,6 +1543,12 @@ export class ApiModule implements AgentModule {
                 sendJson(response, 201, await this.#mesh.createInvitation(ctx));
                 return;
             }
+            // --- bible: begin ---
+            if (url.pathname === "/v0/bible" || url.pathname.startsWith("/v0/bible/")) {
+                await this.#handleBible(ctx, request, response, url);
+                return;
+            }
+            // --- bible: end ---
             // --- mesh file transfers: begin ---
             if (request.method === "GET" && url.pathname === "/v0/mesh/transfers") {
                 sendJson(response, 200, this.#requireMeshTransfers().list());
@@ -3338,6 +3358,16 @@ export class ApiModule implements AgentModule {
                           this.#journal.appendOutsideMutation("mesh.updated", snapshot);
                       }),
                   ]),
+            // --- bible: begin ---
+            // The whole status after each change; a Bible with nothing to do emits nothing.
+            ...(this.#bible === undefined || this.#team.enabled
+                ? []
+                : [
+                      this.#bible.onUpdated((status) => {
+                          this.#journal.appendOutsideMutation("bible.updated", { bible: status });
+                      }),
+                  ]),
+            // --- bible: end ---
             // --- mesh file transfers: begin ---
             // One transfer's whole record after each change; progress at most once a second.
             ...(this.#meshTransfers === undefined || this.#team.enabled
@@ -5239,6 +5269,120 @@ export class ApiModule implements AgentModule {
      * The transfer registry of a standalone installation. File paths are the owner's alone, so a
      * team deployment does not serve it.
      */
+    // --- bible: begin ---
+    /**
+     * The person's knowledge base on a standalone installation. Its folder and repository are the
+     * machine owner's alone, so a team deployment does not serve it.
+     */
+    #requireBible(): BibleModule {
+        if (this.#bible === undefined || this.#team.enabled)
+            throw notFound("The Bible is unavailable.");
+        return this.#bible;
+    }
+
+    async #handleBible(
+        ctx: Context,
+        request: IncomingMessage,
+        response: ServerResponse,
+        url: URL,
+    ): Promise<void> {
+        const bible = this.#requireBible();
+        if (url.pathname === "/v0/bible" && request.method === "GET") {
+            sendJson(response, 200, { bible: bible.status });
+            return;
+        }
+        if (url.pathname === "/v0/bible" && request.method === "PUT") {
+            const body = await bodyAs(request, bibleConnectRequestSchema, "Bible request", 8_192);
+            const remote = body.remote?.trim() ?? null;
+            if (remote !== null) {
+                const problem = bibleRemoteProblem(remote);
+                if (problem !== undefined) throw invalidRequest(problem);
+            }
+            sendJson(response, 200, { bible: await bible.connect(ctx, remote) });
+            return;
+        }
+        const kind = /^\/v0\/bible\/(files|file-tree|file)$/.exec(url.pathname)?.[1];
+        const allowed =
+            (kind === "file" && (request.method === "GET" || request.method === "PUT")) ||
+            ((kind === "files" || kind === "file-tree") && request.method === "GET");
+        if (!allowed) throw notFound("The Bible route was not found.");
+        if (bible.status.remote === null)
+            throw new ApiError(409, "conflict", "No Bible is connected on this computer.");
+        let root: Awaited<ReturnType<ProjectFilesModule["resolveFolderRoot"]>>;
+        try {
+            root = await this.#files.resolveFolderRoot(BIBLE_FILES_ID, bible.path);
+        } catch (error) {
+            if (error instanceof ProjectFileError && error.status === 404)
+                throw new ApiError(409, "conflict", "The Bible has not been cloned yet.");
+            throw error;
+        }
+        if (kind === "files") {
+            const query = queryAs(
+                {
+                    query: url.searchParams.get("query") ?? undefined,
+                    ...(url.searchParams.has("limit")
+                        ? { limit: integerParameter(url.searchParams.get("limit"), 50, 1, 50) }
+                        : {}),
+                },
+                fileSearchQuerySchema,
+                "file search",
+            );
+            const found = await this.#files.search(root, query);
+            sendJson(response, 200, {
+                ...found,
+                files: found.files.filter((file) => !isGitPath(file.path)),
+            });
+            return;
+        }
+        if (kind === "file-tree") {
+            const query = queryAs(
+                {
+                    ...(url.searchParams.has("path")
+                        ? { path: url.searchParams.get("path") ?? "" }
+                        : {}),
+                    ...(url.searchParams.has("cursor")
+                        ? { cursor: url.searchParams.get("cursor") ?? "" }
+                        : {}),
+                    ...(url.searchParams.has("limit")
+                        ? { limit: integerParameter(url.searchParams.get("limit"), 100, 1, 500) }
+                        : {}),
+                },
+                fileTreeQuerySchema,
+                "file tree",
+            );
+            if (isGitPath(query.path ?? "")) throw notFound("The folder was not found.");
+            const tree = await this.#files.tree(root, query);
+            sendJson(response, 200, {
+                entries: tree.entries.filter((entry) => !isGitPath(entry.path)),
+                nextCursor: tree.nextCursor,
+            });
+            return;
+        }
+        if (request.method === "GET") {
+            const query = queryAs(
+                { path: url.searchParams.get("path") ?? undefined },
+                fileReadQuerySchema,
+                "file read",
+            );
+            if (isGitPath(query.path)) throw notFound("The file was not found.");
+            sendJson(response, 200, await this.#files.read(root, query));
+            return;
+        }
+        const body = await bodyAs(
+            request,
+            fileWriteSchema,
+            "file write",
+            MAX_FILE_WRITE_BODY_BYTES,
+        );
+        // The repository's own records are git's; nothing outside git writes there.
+        if (isGitPath(body.path))
+            throw new ApiError(403, "forbidden", "The Bible's .git folder cannot be written.");
+        const written = await this.#files.write(root, body);
+        bible.changed();
+        sendJson(response, 200, written);
+    }
+    // --- bible: end ---
+
     #requireMeshTransfers(): MeshTransfersModule {
         if (this.#meshTransfers === undefined || this.#team.enabled)
             throw notFound("Mesh file transfers are unavailable.");
@@ -11394,6 +11538,7 @@ export class ApiModule implements AgentModule {
                 ...(this.#meshTransfers === undefined || this.#team.enabled
                     ? {}
                     : { meshTransfers: true }),
+                ...(this.#bible === undefined || this.#team.enabled ? {} : { bible: true }),
                 dailyUsage: true,
             },
             version: {
@@ -12975,3 +13120,11 @@ function deviceEnvironmentResource(stored: StoredUserEnvironment): UserDeviceEnv
         reportedAt: stored.reportedAt,
     };
 }
+
+// --- bible: begin ---
+/** Whether a Bible-relative path names the repository's `.git` folder or anything inside it. */
+function isGitPath(path: string): boolean {
+    const first = path.replaceAll("\\", "/").replace(/^\.\//u, "").split("/")[0];
+    return first === ".git";
+}
+// --- bible: end ---

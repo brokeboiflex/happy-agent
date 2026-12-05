@@ -198,6 +198,7 @@ import {
     validatePeerMessagingConfig,
     type PeerMessagingConfig,
 } from "./PeerMessagingConfig.js";
+import { bibleConfigSchema, bibleRemoteProblem, validateBibleConfig } from "./BibleConfig.js";
 import { comfyuiConfigSchema, validateComfyuiConfig, type ComfyuiConfig } from "./ComfyuiConfig.js";
 import { meshConfigSchema, validateMeshConfig } from "./MeshConfig.js";
 
@@ -701,6 +702,7 @@ const partialValuesSchema = Type.Object(
         peer_messaging: Type.Optional(peerMessagingConfigSchema),
         mesh: Type.Optional(meshConfigSchema),
         comfyui: Type.Optional(comfyuiConfigSchema),
+        bible: Type.Optional(bibleConfigSchema),
         runners: Type.Optional(runnersConfigSchema),
         execution: Type.Optional(executionConfigSchema),
         docker: Type.Optional(dockerInputSchema),
@@ -1125,6 +1127,7 @@ const resolvedValuesSchema = Type.Object(
         peer_messaging: Type.Optional(peerMessagingConfigSchema),
         mesh: Type.Optional(meshConfigSchema),
         comfyui: Type.Optional(comfyuiConfigSchema),
+        bible: Type.Optional(bibleConfigSchema),
         runners: Type.Optional(runnersConfigSchema),
         execution: Type.Optional(executionConfigSchema),
         docker: Type.Optional(
@@ -2047,6 +2050,43 @@ export class ConfigModule implements AgentModule {
     get comfyui(): ComfyuiConfig {
         return this.configuration.values.comfyui ?? {};
     }
+
+    // --- bible: begin ---
+    /** The Bible's clone on this machine: one folder, beside the bot and task folders. */
+    get bibleHome(): string {
+        return join(this.configuration.paths.publicHome, "Bible");
+    }
+
+    /**
+     * The Bible's repository URL, or `null` when this machine has none. What the person chose in
+     * the app, kept in generated `runtime.toml`, wins over `[bible] remote` in their `happy.toml`;
+     * an empty string there means they disconnected it.
+     */
+    get bibleRemote(): string | null {
+        const value = this.#runtimeValues.bible?.remote ?? this.configuration.values.bible?.remote;
+        return value === undefined || value === "" ? null : value;
+    }
+
+    /**
+     * Connect this machine to the Bible at `remote`, or disconnect it with `null`, in generated
+     * `runtime.toml`. Returns false when that is already the setting. Throws with a readable
+     * sentence for a URL the Bible cannot use.
+     */
+    async updateRuntimeBibleRemote(ctx: Context, remote: string | null): Promise<boolean> {
+        if (remote !== null) {
+            const problem = bibleRemoteProblem(remote);
+            if (problem !== undefined) throw new Error(problem);
+        }
+        return await this.#runtimeLock.runInLock(ctx, async () => {
+            if (this.bibleRemote === remote) return false;
+            const next = structuredClone(this.#runtimeValues);
+            next.bible = { remote: remote ?? "" };
+            await writeRuntimeConfigurationFile(this.configuration.paths.runtimeConfigPath, next);
+            this.#runtimeValues = next;
+            return true;
+        });
+    }
+    // --- bible: end ---
 
     /** Installed global skills live on this daemon's machine, independently of its config home. */
     get globalSkillsRoot(): string {
@@ -5031,6 +5071,7 @@ export function parseHappyAgentConfigToml(source: string): {
         "peer_messaging",
         "mesh",
         "comfyui",
+        "bible",
         "defaults",
         "docker",
         "runners",
@@ -5093,6 +5134,7 @@ export function parseHappyAgentConfigToml(source: string): {
         ...(table.peer_messaging === undefined ? {} : { peer_messaging: table.peer_messaging }),
         ...(table.mesh === undefined ? {} : { mesh: table.mesh }),
         ...(table.comfyui === undefined ? {} : { comfyui: table.comfyui }),
+        ...(table.bible === undefined ? {} : { bible: table.bible }),
         ...(runners === undefined ? {} : { runners }),
         ...(execution === undefined ? {} : { execution }),
         ...(harnesses === undefined ? {} : { harnesses }),
@@ -5346,6 +5388,7 @@ function mergeValues(...partials: readonly PartialValues[]): HappyAgentConfigVal
         if (partial.mesh !== undefined) merged.mesh = { ...merged.mesh, ...partial.mesh };
         if (partial.comfyui !== undefined)
             merged.comfyui = { ...merged.comfyui, ...partial.comfyui };
+        if (partial.bible !== undefined) merged.bible = { ...merged.bible, ...partial.bible };
         if (partial.runners !== undefined) {
             merged.runners = {
                 ...(merged.runners?.default === undefined
@@ -5501,6 +5544,7 @@ function mergeValues(...partials: readonly PartialValues[]): HappyAgentConfigVal
     if (merged.peer_messaging !== undefined) validatePeerMessagingConfig(merged.peer_messaging);
     if (merged.mesh !== undefined) validateMeshConfig(merged.mesh);
     if (merged.comfyui !== undefined) validateComfyuiConfig(merged.comfyui);
+    if (merged.bible !== undefined) validateBibleConfig(merged.bible);
     if (!Value.Check(happyAgentConfigValuesSchema, merged)) {
         throw new Error("The merged Happy Agent configuration is invalid.");
     }
@@ -6171,6 +6215,9 @@ function withoutProjectMachineSettings(values: PartialValues): PartialValues {
         // Where this machine's ComfyUI is, and whether to look for one, is the machine owner's
         // decision: a checked-in file must not aim the daemon's requests at an address it chose.
         comfyui: _comfyui,
+        // Which repository every agent here treats as the person's knowledge base, and where its
+        // changes are pushed, is the machine owner's decision, never a checked-in file's.
+        bible: _bible,
         runners: _runners,
         // Which Linux user runs this machine's work is the machine owner's decision alone: a
         // checked-in file that picked the user would pick what every command may reach.
