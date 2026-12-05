@@ -7,6 +7,7 @@
  */
 
 import { type Static, Type } from "@sinclair/typebox";
+import { bibleStatusSchema } from "./bible.js";
 
 import {
     cuid2Schema,
@@ -752,6 +753,12 @@ export type MeshUpdatedPayload = Static<typeof meshUpdatedPayloadSchema>;
 export const meshTransferUpdatedPayloadSchema = Type.Object({ transfer: meshTransferSchema });
 export type MeshTransferUpdatedPayload = Static<typeof meshTransferUpdatedPayloadSchema>;
 
+// --- bible: begin ---
+/** The Bible's complete status on this daemon; keep the one with the greater `updatedAt`. */
+export const bibleUpdatedPayloadSchema = Type.Object({ bible: bibleStatusSchema });
+export type BibleUpdatedPayload = Static<typeof bibleUpdatedPayloadSchema>;
+// --- bible: end ---
+
 /** Complete runner list replacement; keep the greater version across snapshots and events. */
 export const runnersUpdatedPayloadSchema = runnerListResponseSchema;
 export type RunnersUpdatedPayload = Static<typeof runnersUpdatedPayloadSchema>;
@@ -900,6 +907,7 @@ export type HappyAgentEvent =
     | EventEnvelope<"runners.updated", RunnersUpdatedPayload>
     | EventEnvelope<"mesh.updated", MeshUpdatedPayload>
     | EventEnvelope<"mesh.transfer.updated", MeshTransferUpdatedPayload>
+    | EventEnvelope<"bible.updated", BibleUpdatedPayload>
     | EventEnvelope<"provider.usage.updated", ProviderUsageUpdatedPayload>
     | EventEnvelope<"profile.updated", ProfileUpdatedPayload>
     | EventEnvelope<"cloud.updated", CloudUpdatedPayload>

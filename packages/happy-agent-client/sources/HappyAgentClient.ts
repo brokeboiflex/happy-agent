@@ -21,6 +21,7 @@ import {
     type MeshTransferListResponse,
     type MeshWakeResponse,
 } from "./protocol/mesh.js";
+import type { BibleConnectRequest, BibleResponse } from "./protocol/bible.js";
 import type {
     ArtifactSecretActionRequest,
     ArtifactSecretActionResponse,
@@ -706,6 +707,87 @@ export class HappyAgentClient {
     }
 
     // --- mesh file transfers: end ---
+
+    // --- bible: begin ---
+
+    /**
+     * `GET /v0/bible` — where the person's knowledge base stands on this daemon's machine. Follow
+     * `bible.updated` for changes. Daemons without `capabilities.bible` answer `404`.
+     */
+    async getBible(options: RequestOptions = {}): Promise<BibleResponse> {
+        return await this.#json({ method: "GET", path: "v0/bible", signal: options.signal });
+    }
+
+    /**
+     * `PUT /v0/bible` — connect this machine to the Bible repository at `remote`, or disconnect
+     * it with `null`. The first clone starts at once; a URL the Bible cannot use rejects with
+     * `400` and a sentence that says why.
+     */
+    async connectBible(
+        request: BibleConnectRequest,
+        options: RequestOptions = {},
+    ): Promise<BibleResponse> {
+        return await this.#json({
+            method: "PUT",
+            path: "v0/bible",
+            json: request,
+            signal: options.signal,
+        });
+    }
+
+    /** `GET /v0/bible/files` — ranked fuzzy search over the Bible's file paths. */
+    async searchBibleFiles(
+        query: FileSearchQuery,
+        options: RequestOptions = {},
+    ): Promise<FileSearchResponse> {
+        return await this.#json({
+            method: "GET",
+            path: "v0/bible/files",
+            query: { query: query.query, limit: query.limit },
+            signal: options.signal,
+        });
+    }
+
+    /** `GET /v0/bible/file-tree` — one directory level of the Bible, paginated, without `.git`. */
+    async getBibleFileTree(
+        query: FileTreeQuery = {},
+        options: RequestOptions = {},
+    ): Promise<FileTreeResponse> {
+        return await this.#json({
+            method: "GET",
+            path: "v0/bible/file-tree",
+            query: { path: query.path, cursor: query.cursor, limit: query.limit },
+            signal: options.signal,
+        });
+    }
+
+    /** `GET /v0/bible/file` — base64 content and its sha256. */
+    async readBibleFile(path: string, options: RequestOptions = {}): Promise<FileContentResponse> {
+        return await this.#json({
+            method: "GET",
+            path: "v0/bible/file",
+            query: { path },
+            signal: options.signal,
+        });
+    }
+
+    /**
+     * `PUT /v0/bible/file` — write one file; `expectedHash` is the compare-and-swap, `null` to
+     * create. The daemon commits and syncs it within seconds.
+     */
+    async writeBibleFile(
+        request: WriteFileRequest,
+        options: RequestOptions = {},
+    ): Promise<WriteFileResponse> {
+        return await this.#json({
+            method: "PUT",
+            path: "v0/bible/file",
+            json: request,
+            signal: options.signal,
+        });
+    }
+
+    // --- bible: end ---
 
     /** `POST /v0/connections/:id/reorder` — guarded by the complete roster's version. */
     async reorderConnection(

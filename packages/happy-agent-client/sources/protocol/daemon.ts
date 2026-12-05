@@ -240,6 +240,11 @@ export const healthResponseSchema = Type.Object({
              */
             meshTransfers: Type.Optional(Type.Boolean()),
             /**
+             * True when the daemon serves `/v0/bible` and its file routes and emits
+             * `bible.updated`, under Bible. Team deployments never report it.
+             */
+            bible: Type.Optional(Type.Boolean()),
+            /**
              * True when the daemon serves `POST /v0/artifacts/:artifactId/versions/:number/actions`
              * for `secret` actions and offers `request_secret`; enable `secret` actions only then.
              */
