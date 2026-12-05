@@ -228,7 +228,8 @@ pnpm --filter @slopus/happy-agent build:native:monty
 
 The [native worker README](../happy-agent/native/monty/README.md) explains the pinned Rust build
 prerequisites and ownership checks. A missing worker reports this prerequisite rather than using
-an upstream worker that can outlive a killed test harness.
+an upstream worker that can outlive a killed test harness. `pnpm install` does not build it: until
+it is built, `vitest` prints this command before the run and the tests that run Python fail.
 
 ```sh
 pnpm --filter @slopus/happy-agent-modules check   # typecheck
