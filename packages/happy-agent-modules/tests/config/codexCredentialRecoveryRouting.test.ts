@@ -131,7 +131,11 @@ it("routes to another real Codex account after a safe terminal credential-recove
             state: "error",
             message:
                 "Codex authentication could not be renewed for this account. Try again; if it keeps failing, sign in to Codex again with the same account.",
-            providerError: { type: "authentication", diagnostics: { status: 401 } },
+            // The renewal diagnostics name the refused exchange's OAuth code, never its text.
+            providerError: {
+                type: "authentication",
+                diagnostics: { status: 401, code: "invalid_grant" },
+            },
         });
         expect(firstEvents.filter((event) => event.type === "done")).toHaveLength(1);
         expect(
@@ -143,9 +147,9 @@ it("routes to another real Codex account after a safe terminal credential-recove
             expect(JSON.stringify(firstEvents)).not.toContain(secret);
             expect(JSON.stringify(result)).not.toContain(secret);
         }
-        expect(JSON.stringify([firstEvents, result])).not.toMatch(
-            /invalid_grant|HTTP 400|token refresh|ENOENT/,
-        );
+        expect(JSON.stringify([firstEvents, result])).not.toMatch(/HTTP 400|token refresh|ENOENT/);
+        // Only as that diagnostic code, and nowhere a person reads it.
+        expect(JSON.stringify([firstEvents, result]).match(/invalid_grant/gu)).toHaveLength(1);
         expect(result.at(-1)).toMatchObject({ type: "done", state: "normal" });
         expect(result.filter((event) => event.type === "done")).toHaveLength(1);
         expect(attempts).toEqual(["stale", "stale", "refresh", "healthy"]);

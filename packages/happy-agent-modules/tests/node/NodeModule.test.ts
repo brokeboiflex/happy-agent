@@ -17,6 +17,12 @@ import { withTeamUser, type TeamUser } from "../../sources/team/index.js";
 import { normalizeManagedImage } from "../../sources/impl/images/normalizeManagedImage.js";
 import { moduleDatabase } from "../support/moduleDatabase.js";
 
+// A first start on a Mac takes the account picture as the default avatar. These installations
+// start on a Mac without one, whatever picture the computer running the tests has.
+vi.mock("../../sources/node/impl/readMacAccountPicture.js", () => ({
+    readMacAccountPicture: async () => null,
+}));
+
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
     vi.restoreAllMocks();

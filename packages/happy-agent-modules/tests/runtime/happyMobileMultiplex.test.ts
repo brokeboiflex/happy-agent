@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +28,8 @@ async function linkedDaemon(
         readonly script?: ScriptedTurn[];
     } = {},
 ) {
-    const root = await mkdtemp(join(tmpdir(), "happy-mobile-multiplex-"));
+    // Task folders are recorded canonically; macOS reaches the temporary directory through a link.
+    const root = await realpath(await mkdtemp(join(tmpdir(), "happy-mobile-multiplex-")));
     cleanups.push(async () => await rm(root, { force: true, recursive: true }));
     const relay = await createMobileRelayFixture(options.relay);
     cleanups.push(async () => await relay.close());

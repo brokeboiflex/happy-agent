@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import {
+    mkdir,
+    mkdtemp,
+    readFile,
+    realpath,
+    rename,
+    rm,
+    symlink,
+    writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureAgentDatabaseConnection } from "@slopus/happy-agent-base";
@@ -76,8 +85,10 @@ describe("global skill management", () => {
         await f.skills.setEnabled(f.ctx, original!.id, false, original!.version);
         expect(await f.skills.unavailableLocations(f.ctx)).toEqual(new Set());
         await f.skills.setEnabled(f.ctx, alias!.id, false, alias!.version);
+        // Locations are canonical, as discovery reports them, even when the root is reached
+        // through a link such as macOS's /var -> /private/var.
         expect(await f.skills.unavailableLocations(f.ctx)).toEqual(
-            new Set([join(f.root, "original", "SKILL.md")]),
+            new Set([join(await realpath(f.root), "original", "SKILL.md")]),
         );
     });
 

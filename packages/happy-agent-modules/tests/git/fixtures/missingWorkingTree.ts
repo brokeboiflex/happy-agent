@@ -1,11 +1,29 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createRootContext, withLogger } from "@steve.kite/stdlib";
 
-// Native type stripping keeps loader hooks out of the runtime under test.
+// Native type stripping keeps an asynchronous loader thread out of the runtime under test. The
+// sources import each other by their emitted `.js` names, which Node does not map to the `.ts`
+// files (https://nodejs.org/api/typescript.html#type-stripping); a synchronous resolve hook,
+// which runs in this thread (https://nodejs.org/api/module.html#moduleregisterhooksoptions),
+// does.
+const sources = new URL("../../../sources/", import.meta.url).href;
+registerHooks({
+    resolve(specifier, context, nextResolve) {
+        if (specifier.startsWith(".") && specifier.endsWith(".js") && context.parentURL) {
+            const source = new URL(`${specifier.slice(0, -3)}.ts`, context.parentURL);
+            if (source.href.startsWith(sources) && existsSync(source)) {
+                return nextResolve(source.href, context);
+            }
+        }
+        return nextResolve(specifier, context);
+    },
+});
 const { WorkingTreeWatcher } = (await import(
     new URL("../../../sources/git/impl/WorkingTreeWatcher.ts", import.meta.url).href
 )) as typeof import("../../../sources/git/impl/WorkingTreeWatcher.js");

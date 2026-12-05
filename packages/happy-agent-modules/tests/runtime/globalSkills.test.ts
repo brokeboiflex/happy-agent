@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +12,8 @@ import {
 import { ScriptedProvider } from "../support/ScriptedProvider.js";
 
 it("serves parsed skills, streams native file changes, enforces disablement, and survives restart", async () => {
-    const home = await mkdtemp(join(tmpdir(), "runtime-global-skills-"));
+    // The runtime records canonical folders; macOS reaches the temporary directory through a link.
+    const home = await realpath(await mkdtemp(join(tmpdir(), "runtime-global-skills-")));
     vi.stubEnv("HOME", home);
     const directory = join(home, ".agents", "skills", "review");
     await mkdir(directory, { recursive: true });

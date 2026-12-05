@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -566,7 +566,8 @@ async function start(team: boolean): Promise<{
     endpoint: string;
     token: (subject: string) => Promise<string>;
 }> {
-    const root = await mkdtemp(join(tmpdir(), "task-api-"));
+    // Task folders are recorded canonically; macOS reaches the temporary directory through a link.
+    const root = await realpath(await mkdtemp(join(tmpdir(), "task-api-")));
     cleanups.push(async () => await rm(root, { recursive: true, force: true }));
     const happyHome = join(root, ".happy");
     const configPath = join(
