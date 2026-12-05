@@ -622,6 +622,16 @@ shares" in `API.md` describes: only below its transfer roots, never inside its p
 settings, or credential stores, judged on the path with every link resolved. The pair token proves
 which installation asks; it does not widen that policy.
 
+### Bible
+
+`bible.changed` tells a peer that this node just pushed to the Bible, so the peer fetches now
+instead of at its next minute's fetch. `params` is `{ "remote": "<the repository URL>" }`, at
+most 2,048 characters; the result is `{ "accepted": true }` when the peer's own Bible is the
+same repository, by exact URL, and it starts a sync, and `{ "accepted": false }` otherwise. It
+is a hint, never a delivery: it carries no files or commits, a node sends it with a five-second
+deadline to every peer whose session is ready and advertised `mesh`, and nothing is retried. A
+peer that misses it fetches on its own schedule. "Bible" in `API.md` describes the rest.
+
 ### ComfyUI
 
 A node whose machine runs ComfyUI lends it to the agents of its peers. An agent asks for an image

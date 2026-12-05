@@ -16701,6 +16701,142 @@ links inside a transferred folder are left out rather than followed, and a refus
 applied. Project files cannot change the roots. A refused transfer ends `failed` with that sentence
 in `error`.
 
+## Bible
+
+The Bible is the person's knowledge base: one git repository that every node of a mesh clones
+into the same place and keeps in sync, so notes and files saved on any device reach every agent
+on every computer. A daemon that serves it reports `capabilities.bible: true` from health;
+clients call these routes only then. The capability does not move the protocol number. Older
+daemons omit it and answer the routes with `404`. The folder and repository are the machine
+owner's alone, so a team deployment omits the capability, answers the routes with
+`404 not_found`, and publishes no `bible.updated`.
+
+The repository is named by its URL in `[bible] remote` of the machine `happy.toml`, or by what
+`PUT /v0/bible` saved in generated `runtime.toml`, which wins. Project files cannot set it. The
+clone lives in `<public Happy folder>/Bible`, such as `~/Happy/Bible` on macOS. The daemon uses
+the `git` program and the sign-in already configured on the machine for that host, such as a
+credential helper or an SSH key; a URL never carries a user name, password, or token.
+
+How the Bible is organized is not the daemon's business. Its rules are the repository's
+`RULES.md`, which the person may change at any time. Every agent on a connected machine is told
+where the Bible is, to read `RULES.md` before writing there, and that files over 50 MB are not
+synced. The daemon writes `RULES.md` once, into a repository that is empty when it first
+connects, and never again.
+
+### Syncing
+
+A daemon with a repository keeps its clone current by itself:
+
+- It clones into the folder when the folder is absent or empty. A folder that holds anything
+  else, or a clone of another repository, is never touched: the status is `failed` with a
+  sentence that says so, until the person moves it away.
+- About two seconds after files in the folder stop changing, and after every `PUT
+  /v0/bible/file`, it commits every change with the machine's git identity, or one naming the
+  computer when there is none. Files over 50 MB are left out of the commit, stay where they
+  are, and are listed in `skipped`; beside each one the daemon writes and commits a Markdown note,
+  `<file>.md`, that names the file, its size, the computer that has it, and a link to its path
+  there. A note already at that path is left alone. The files operating systems leave in
+  folders (`.DS_Store`, `Thumbs.db`, `desktop.ini`) are never committed: each clone excludes them
+  in its own `.git/info/exclude`.
+- It fetches every minute, and at once when a peer reports that it pushed (`bible.changed` in
+  `API_P2P.md`). A copy that is only behind fast-forwards; one with commits of its own rebases
+  onto the repository and pushes. After a push it tells every online mesh peer.
+- When the rebase conflicts, the daemon abandons it, leaving its own commits as they were, and
+  creates a task named "Merge Bible changes" on the default model with full access, whose
+  opening message asks its agent to rebase, merge each conflicted file keeping what both sides
+  meant as `RULES.md` says, and push. One pair of conflicting commits gets one task, also after a
+  restart. The status is `merging` with the task's ID until the repository's commit is part of
+  this copy. While a rebase or merge is in progress in the folder, the daemon leaves it alone.
+
+### The status object
+
+```json
+{
+    "remote": "https://github.com/steve/bible.git",
+    "path": "/Users/steve/Happy/Bible",
+    "state": "synced",
+    "head": "9c2f1e7d3b0a4c5e6f708192a3b4c5d6e7f80912",
+    "syncedAt": 1755400000000,
+    "error": null,
+    "mergeTaskId": null,
+    "skipped": [{ "path": "files/raw/take-3.mov", "size": 734003200 }],
+    "updatedAt": 1755400000000
+}
+```
+
+- `remote` — the repository URL, or `null` when this machine has no Bible.
+- `path` — the Bible folder on this machine, absolute, whether or not it exists yet.
+- `state` — `disconnected` without a repository; `cloning` while the first copy is made;
+  `syncing` while committing, fetching, rebasing, or pushing; `synced` after a pass that left
+  nothing owed; `merging` while an agent merges a conflict; `failed` when the last pass stopped.
+  A failed pass is tried again on its own at the next change or fetch. Later daemons may add
+  states; clients show an unknown one like `syncing`.
+- `head` — the commit this copy is at, or `null` before it has one.
+- `syncedAt` — epoch milliseconds when this copy last changed to match the repository, or `null`.
+- `error` — what a person can act on while `failed`, naming git's own reason where there is one,
+  and saying how to sign git in when the host refused or asked for a sign-in; `null` otherwise.
+- `mergeTaskId` — the ID of the task whose agent is merging, while `merging`; `null` otherwise.
+  It is an ordinary task, under Tasks.
+- `skipped` — at most 100 files over 50 MB that stay out of the repository, each with its `path`
+  relative to the Bible folder, `/`-separated, and its `size` in bytes.
+- `updatedAt` — epoch milliseconds of the last change to any other field.
+
+The status is not included in bootstrap. To close the snapshot/stream race, clients obtain an
+event cursor, read the status, then follow events after that cursor, keeping the one with the
+greater `updatedAt`. On a cursor gap or daemon replacement they read it again. Clients never poll
+it. A Bible with nothing to do publishes nothing.
+
+### `GET /v0/bible`
+
+Response — `200`: `{ "bible": <status> }`.
+
+### `PUT /v0/bible`
+
+Connects this machine to a repository, or disconnects it.
+
+Request: `{ "remote": "https://github.com/steve/bible.git" }`, or `{ "remote": null }`.
+
+`remote` is trimmed. It is an `https://`, `ssh://`, or `file://` URL that names a repository,
+or git's `user@host:path` form, at most 2,048 characters, with no user name, password, token, query, or
+fragment in an `https://` URL. Anything else returns `400 invalid_request` with a sentence that
+says what is wrong, and changes nothing. The choice is saved in generated `runtime.toml` and
+lasts across restarts. Connecting starts the first clone or sync at once; disconnecting stops
+syncing and leaves the folder and its files where they are. Either one changes what new agent
+turns are told. Response — `200`: `{ "bible": <status> }`, the status after the change has been
+saved. Setting the repository that is already set changes nothing.
+
+### Bible files
+
+The Bible's files are read and written like a workspace's, under Files, with the same query
+parameters, bodies, responses, size limit, and errors. Every path is relative to the Bible
+folder. The repository's `.git` folder is not part of them: listings and search leave it out,
+reading inside it returns `404`, and writing inside it returns `403 forbidden`. While no
+repository is connected the routes return `409 conflict`, and before the first clone has made
+the folder, `409 conflict` with a sentence that says so.
+
+- `GET /v0/bible/files` — ranked fuzzy search over file paths.
+- `GET /v0/bible/file-tree` — one directory level, sorted by name, paginated.
+- `GET /v0/bible/file` — one file as base64 with its sha256.
+- `PUT /v0/bible/file` — writes one file with the same compare-and-swap; the daemon commits and
+  syncs it within seconds.
+
+Reading a file or listing a folder watches its directory as Files describes, and changes there,
+from any agent, a sync, or a write, publish `files.updated` with `"workspaceId": "bible"`. A
+phone on the mobile connector may use every Bible route.
+
+Saving a note and saving a file are both `PUT /v0/bible/file`. A note is a Markdown file; a file
+is its own bytes. Where it goes inside the Bible is `RULES.md`'s business; the default rules
+keep quick saves in `inbox/`, and a client that does not read `RULES.md` saves there. A new item is
+written with `"expectedHash": null`, so it never replaces an existing one; `409 conflict` means a
+file of that name is there, and the client picks another name.
+
+```json
+{ "path": "inbox/2026-12-05-wifi-password-location.md", "content": "<base64>", "expectedHash": null }
+```
+
+A file over 50 MB is refused with `413 too_large`, as Files' size limit says. It stays where it
+is; a client may save a note in its place that says what the file is and where it is.
+
 ## Live voice sessions
 
 GPT-Live controls the initiating desktop window through a fixed set of UI-equivalent actions.
@@ -17894,6 +18030,10 @@ version rules. Snapshot-to-stream cursor and version-gap recovery rules remain u
   transfer. Clients keep, per `id`, the record with the greater `updatedAt`, and drop ended
   transfers beyond the 100 most recent as the daemon does. See Mesh file transfers. Daemons
   without `capabilities.meshTransfers` never publish it.
+- `bible.updated` — payload `{ "bible": { ... } }`, the Bible's complete status in the shape
+  `GET /v0/bible` returns. It is published whenever any field of the status changes, and never
+  for a pass that changed nothing. Clients keep the one with the greater `updatedAt`. See Bible.
+  Daemons without `capabilities.bible` never publish it.
 - `profile.updated` — a profile changed. Standalone mode includes `profile` (the full profile
   object). Team mode instead includes only `userId`; it is a server-wide invalidation delivered to
   every connected organization member so clients can invalidate state for exactly that identity.
