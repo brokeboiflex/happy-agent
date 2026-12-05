@@ -175,14 +175,18 @@ An agent on any harness may start sub-agents and subtasks on every enabled harne
 per-harness reach setting. `harnessUsage` reads Antigravity's quota from `agy -p /usage` (`impl/harnessUsage.ts`), at most
 every five minutes per account, for `agent_options({ usage: true })` to show.
 
-After startup, configuration renews enabled Codex and Grok session logins in the background,
-then repeats three hours after each completed pass. Hidden enabled accounts are included;
-disabled accounts, static API keys, smart routing aliases, Bedrock, and Claude are skipped.
-The loop uses the same configured provider construction as inference, starts no inference
-session, and stops with `closeProviders()`. Failures are logged without credential diagnostics
-and do not disable an account or affect a running turn. The provider library shares refreshes
-with inference recovery and bounds each exchange. An exchange already rotating a token may
-finish saving it after shutdown cancels the maintenance observer.
+After startup, configuration renews enabled Codex and Grok session logins in the background, then
+repeats three hours after each completed pass. Hidden enabled accounts are included; disabled
+accounts, static API keys, smart routing aliases, Bedrock, and Claude are skipped. A Codex sign-in
+the account does not own (`system` or `configured`, such as `~/.codex`) is the Codex app's and CLI's
+too, so a pass renews it only once its access token is within Codex's own five-minute window or has
+lapsed; until then the pass leaves it, and reports nothing, for the Codex programs to renew as they
+use it. A sign-in the account owns (`internal`) is renewed as the provider library decides, before
+it lapses. The loop uses the same configured provider construction as inference, starts no inference
+session, and stops with `closeProviders()`. Failures are logged without credential diagnostics and
+do not disable an account or affect a running turn. The provider library shares refreshes with
+inference recovery and bounds each exchange. An exchange already rotating a token may finish saving
+it after shutdown cancels the maintenance observer.
 
 Set `hidden = true` in a machine's `[providers.<id>]` table to keep a provider out of model
 pickers. The default is `false`. Hiding is display-only: `isProviderEnabled` and every catalog

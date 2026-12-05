@@ -96,6 +96,7 @@ import {
     describeCredentialRefreshFailure,
     readCredentialRefreshFailure,
 } from "./impl/describeCredentialRefreshFailure.js";
+import { isSharedCodexLoginDue } from "./impl/isSharedCodexLoginDue.js";
 import {
     readProviderLogin,
     type ProviderLoginLocation,
@@ -4205,6 +4206,14 @@ export class ConfigModule implements AgentModule {
                               ? provider.credential
                               : undefined;
                     if (credential === undefined) return;
+                    // A Codex sign-in this installation does not own is the Codex app's and CLI's
+                    // too. Leave its single-use refresh token to them until Codex would renew it.
+                    if (
+                        credential instanceof CodexSessionCredential &&
+                        this.providerCredentialSource(id) !== "internal" &&
+                        !(await isSharedCodexLoginDue(credential.authFile, Date.now()))
+                    )
+                        return;
                     const signal =
                         ctx.lifetime === undefined
                             ? this.#providerLifetime.signal

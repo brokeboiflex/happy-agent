@@ -312,6 +312,19 @@ the HTTP status and a vetted OAuth error code on a refused refresh, and stops sp
 refresh token until the auth file changes. The pass logs only that status and code, plus a
 sign-in hint for a permanent rejection; vendor free text and credential contents stay out.
 
+"Due" was still too early for a sign-in the daemon shares. The owner's `~/.codex/auth.json` was last
+written by the daemon on 2026-11-20, and its refresh token was then spent by an exchange whose
+answer never reached the file: from 2026-11-30 the daemon, and on 2026-12-01 the Codex app, were
+refused with `refresh_token_reused`. Any exchange can be lost, so the daemon must make as few as
+possible on a login others hold. A Codex sign-in the account does not own (`system` or `configured`)
+is now renewed in the background only once its access token is within Codex's own five-minute window
+or has lapsed, the rule the Codex CLI and app follow themselves. While the app or CLI is in use they
+renew it and the daemon reads what they wrote; the daemon steps in only for a login nobody renewed,
+and inference still renews on demand after a 401 by rereading first. A pass that leaves such a login
+alone reports nothing, so an earlier failure streak stands until the login is actually renewed.
+Sign-ins the account owns (`internal`) keep the provider library's earlier renewal, since only this
+installation and the programs it starts use them.
+
 ## Git authentication belongs to Git
 
 Configuration no longer discovers GitHub CLI logins or interprets GitHub token environment
