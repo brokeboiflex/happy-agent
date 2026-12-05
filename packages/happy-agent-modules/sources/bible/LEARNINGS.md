@@ -46,11 +46,13 @@ both sides as each wrote it and to add nothing that neither side wrote.
 ## A merge request is large on Chat Completions models
 
 The first real-model merge, on an `openai_compatible` model, sent about 120,000 input tokens per
-request. Almost all of it is the ordinary task tool array, about 95,000 tokens on that wire, and
-about 56,000 of those are `run_workflow` alone: its `args` schema is a union unrolled to a fixed
-depth, which other vendors' tool wire shapes keep near 8 KB but Chat Completions sends verbatim
-at about 220 KB. The merge task has no tool array of its own and must stay an ordinary task, so
-the fix belongs to that schema or to how Chat Completions serializes it, not to this module.
+request. Almost all of it was the ordinary task tool array, and over half of that was
+`run_workflow`: its `args` schema is a union unrolled to eight levels, whose dictionary values
+Chat Completions sent verbatim, about 223 KB, while every other wire drops open dictionaries'
+value schemas and sends about 8.5 KB. The merge task stays an ordinary task with the ordinary
+tools; the fix is in `happy-providers`, whose Chat Completions path now compacts dictionaries the
+same way. This fork builds `happy-providers` from the workspace, so the fix ships with its next
+build.
 
 ## A pass that changed nothing says nothing
 

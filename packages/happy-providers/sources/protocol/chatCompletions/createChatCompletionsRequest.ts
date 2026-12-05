@@ -24,7 +24,10 @@ export function createChatCompletionsRequest(options: {
     /** Where assistant reasoning is replayed, or null to leave it off the wire. */
     reasoningField?: "reasoning_content" | "reasoning" | null;
     vendor?: string;
-    /** Strips regex patterns from tool and structured-output schemas the endpoint rejects. */
+    /**
+     * Strips regex patterns from tool and structured-output schemas the endpoint rejects. Tool
+     * schemas lose open dictionaries' value schemas either way, as on every other wire.
+     */
     stripSchemaPatterns?: boolean;
 }): object {
     // Kimi and GLM replay reasoning_content on every assistant turn, even when it is empty.
@@ -103,12 +106,14 @@ export function createChatCompletionsRequest(options: {
             function: {
                 name: toolName(tool),
                 ...(tool.description === undefined ? {} : { description: tool.description }),
+                // Every endpoint gets the compact dictionaries every other wire gets; only Kimi
+                // and GLM also lose the regexes their endpoint rejects.
                 parameters:
                     tool.parameters === undefined
                         ? { type: "object", properties: {} }
-                        : options.stripSchemaPatterns === true
-                          ? toLlmParametersSchema(tool.parameters)
-                          : tool.parameters,
+                        : toLlmParametersSchema(tool.parameters, {
+                              keepPatterns: options.stripSchemaPatterns !== true,
+                          }),
             },
         };
     });

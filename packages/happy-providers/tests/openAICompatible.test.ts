@@ -1,4 +1,5 @@
-import { Type } from "@sinclair/typebox";
+import { Type, type TSchema } from "@sinclair/typebox";
+import { Value } from "@sinclair/typebox/value";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -252,6 +253,62 @@ describe("OpenAI-compatible Chat Completions provider", () => {
         }
     });
 
+    it("sends a nested dictionary tool schema as compactly as every other wire, and its calls still validate", async () => {
+        const call = {
+            input: {
+                script: "args",
+                args: {
+                    items: [{ name: "a", tags: ["x", { k: null }] }],
+                    at: { a: { b: { c: 1 } } },
+                },
+            },
+        };
+        const transport = mockTransport(() =>
+            sse([
+                chunk({
+                    role: "assistant",
+                    content: null,
+                    tool_calls: [
+                        {
+                            index: 0,
+                            id: "call_w",
+                            type: "function",
+                            function: { name: "run_workflow", arguments: JSON.stringify(call) },
+                        },
+                    ],
+                }),
+                chunk({}, "tool_calls"),
+                usage(),
+            ]),
+        );
+        const parameters = runWorkflowParameters();
+        const session = await provider(transport.fetch).session("workflow", {
+            instructions: "",
+            tools: [{ name: "run_workflow", parameters }],
+        });
+        try {
+            const events = await collect(session.run(testContext, { context }));
+            const wire = transport.requests[0]!.body.tools[0].function.parameters;
+            // Open dictionaries go without their value schemas, exactly as on every other wire;
+            // the caller's regexes stay on this one.
+            expect(JSON.stringify(wire)).not.toContain("patternProperties");
+            expect(JSON.stringify(wire).length).toBeLessThan(10_000);
+            expect(JSON.stringify(JSON.parse(JSON.stringify(parameters))).length).toBeGreaterThan(
+                100_000,
+            );
+            expect(wire.properties.input.anyOf[1].properties.scriptPath.pattern).toBe("^(?!/).+$");
+            const assistant = assistantMessageFromEvents(committedSessionEvents(events))!;
+            const [block] = assistant.content;
+            expect(block).toMatchObject({ type: "tool_call", name: "run_workflow" });
+            const sent = JSON.parse((block as { arguments: string }).arguments);
+            expect(sent).toEqual(call);
+            // The caller's own schema is untouched, and the call still passes it.
+            expect(Value.Check(parameters, sent)).toBe(true);
+        } finally {
+            session.destroy();
+        }
+    });
+
     it("keeps caller regex patterns on tool and structured-output schemas", async () => {
         const transport = mockTransport(() => answer('{"title":"Done"}'));
         const title = Type.Object({ title: Type.String({ pattern: "^(?=.*\\S).+$" }) });
@@ -464,5 +521,41 @@ function errorResponse(status: number): Response {
             status,
             headers: { "content-type": "application/json" },
         },
+    );
+}
+
+/**
+ * The shape of the `run_workflow` tool: JSON `args` unrolled to eight levels, where each level
+ * is a leaf, an array of the next level, or a dictionary of it, offered under two variants.
+ */
+function runWorkflowParameters() {
+    const leaf = Type.Union([
+        Type.Null(),
+        Type.Boolean(),
+        Type.Number({ minimum: -Number.MAX_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER }),
+        Type.String({ maxLength: 2_000 }),
+    ]);
+    const atDepth = (depth: number): TSchema =>
+        depth <= 0
+            ? leaf
+            : Type.Union([
+                  leaf,
+                  Type.Array(atDepth(depth - 1), { maxItems: 64 }),
+                  Type.Record(Type.String({ maxLength: 256 }), atDepth(depth - 1), {
+                      maxProperties: 64,
+                  }),
+              ]);
+    const args = Type.Optional(atDepth(8));
+    return Type.Object(
+        {
+            input: Type.Union([
+                Type.Object({ script: Type.String(), args }, { additionalProperties: false }),
+                Type.Object(
+                    { scriptPath: Type.String({ pattern: "^(?!/).+$" }), args },
+                    { additionalProperties: false },
+                ),
+            ]),
+        },
+        { additionalProperties: false },
     );
 }

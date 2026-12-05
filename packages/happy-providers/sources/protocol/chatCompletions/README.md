@@ -23,10 +23,15 @@ Assistant `reasoning_content` is replayed alongside text and tool calls. Namespa
 encoded as `namespace__name` and mapped back on the response. Deferred tools are sent eagerly;
 neither provider advertises native tool discovery or server tools.
 
-Bedrock rejects regex look-around in Kimi and GLM tool and structured-output schemas, so both
-providers set `stripSchemaPatterns`: every `pattern` and `patternProperties` is replaced with a
-readable description on the wire, while the caller's schema keeps its patterns for local
-validation. OpenAI-compatible endpoints receive the caller's schemas unchanged.
+Tool schemas reach every endpoint through `toLlmParametersSchema`, as on every other wire. An
+open dictionary, one whose `additionalProperties` is absent or `true`, is sent without its value
+schemas: it allows every value anyway, and a value schema reused at every level of a nested
+structure would be repeated once per path through it. `run_workflow`'s eight-level `args` was
+about 223 KB on this wire that way, against about 8.5 KB on the others. Bedrock rejects regex
+look-around in Kimi and GLM tool and structured-output schemas, so both providers set
+`stripSchemaPatterns`: every `pattern` and `patternProperties` is replaced with a readable
+description on the wire. OpenAI-compatible endpoints keep the caller's regex patterns and
+structured-output schemas. The caller's schema stays unchanged for local validation.
 
 Each inference attempt has a rollback boundary. Connection failures, throttling, retryable HTTP
 failures, empty output, and prematurely closed streams may retry within the provider budget.

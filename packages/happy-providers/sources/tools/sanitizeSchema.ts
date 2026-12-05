@@ -47,24 +47,37 @@ function patternToDescription(pattern: string): string {
     return "Must match the required format.";
 }
 
+/** How a schema is prepared for one wire. */
+interface SanitizeOptions {
+    /**
+     * Keep `pattern` and the key patterns of closed dictionaries, for an endpoint that accepts
+     * regexes. Open dictionaries lose their value schemas either way.
+     */
+    readonly keepPatterns: boolean;
+}
+
 /**
  * Recursively sanitizes a JSON Schema (or TypeBox serialized) node:
- * - Removes regex constraints, projecting patterned dictionary values onto `additionalProperties`.
- * - Automatically injects a human description of the removed pattern constraint.
+ * - Sends an open dictionary, one whose `additionalProperties` is absent or `true`, without its
+ *   value schemas: it already allows every key and value, and a value schema reused at every
+ *   level of a nested structure would otherwise be repeated once per path through it.
+ * - Unless patterns are kept, removes regex constraints, projecting a closed dictionary's
+ *   patterned values onto `additionalProperties`, and injects a human description of each
+ *   removed pattern constraint.
  * - Recurses into standard schema containers.
  */
-function sanitizeNode(node: unknown): unknown {
+function sanitizeNode(node: unknown, options: SanitizeOptions): unknown {
     if (node == null || typeof node !== "object") {
         return node;
     }
     if (Array.isArray(node)) {
-        return node.map(sanitizeNode);
+        return node.map((item) => sanitizeNode(item, options));
     }
 
     const out: Record<string, unknown> = { ...(node as Record<string, unknown>) };
 
     // Strip regex pattern and lift to description.
-    if (typeof out.pattern === "string") {
+    if (!options.keepPatterns && typeof out.pattern === "string") {
         const pat = out.pattern;
         delete out.pattern;
         const note = patternToDescription(pat);
@@ -78,23 +91,31 @@ function sanitizeNode(node: unknown): unknown {
         }
     }
 
-    // Patterned keys cannot reach the provider, but their value schemas must survive.
-    // Once the key patterns are removed, an unknown key may have matched any one of
-    // them or the original additionalProperties schema. A union is therefore the
-    // safe wire approximation; the unchanged original still validates calls locally.
     if ("patternProperties" in out) {
-        const values = Object.values(out.patternProperties as Record<string, unknown>);
-        // An omitted or true fallback already allows every value. Keep its wire
-        // representation unchanged rather than expanding unconstrained dictionaries.
-        if (
-            values.length > 0 &&
-            out.additionalProperties !== undefined &&
-            out.additionalProperties !== true
-        ) {
-            if (out.additionalProperties !== false) values.push(out.additionalProperties);
-            out.additionalProperties = values.length === 1 ? values[0] : { anyOf: values };
+        const patterned = out.patternProperties as Record<string, unknown>;
+        const open = out.additionalProperties === undefined || out.additionalProperties === true;
+        if (open) {
+            // An omitted or true fallback already allows every value. Keep its wire
+            // representation unchanged rather than expanding unconstrained dictionaries.
+            delete out.patternProperties;
+        } else if (options.keepPatterns) {
+            const next: Record<string, unknown> = {};
+            for (const [key, value] of Object.entries(patterned)) {
+                next[key] = sanitizeNode(value, options);
+            }
+            out.patternProperties = next;
+        } else {
+            // Patterned keys cannot reach the provider, but their value schemas must survive.
+            // Once the key patterns are removed, an unknown key may have matched any one of
+            // them or the original additionalProperties schema. A union is therefore the
+            // safe wire approximation; the unchanged original still validates calls locally.
+            const values = Object.values(patterned);
+            if (values.length > 0) {
+                if (out.additionalProperties !== false) values.push(out.additionalProperties);
+                out.additionalProperties = values.length === 1 ? values[0] : { anyOf: values };
+            }
+            delete out.patternProperties;
         }
-        delete out.patternProperties;
     }
 
     // Recurse into common subschema locations.
@@ -109,14 +130,14 @@ function sanitizeNode(node: unknown): unknown {
     ];
     for (const k of singleRecurse) {
         if (k in out) {
-            out[k] = sanitizeNode(out[k]);
+            out[k] = sanitizeNode(out[k], options);
         }
     }
 
     const arrayRecurse = ["prefixItems", "allOf", "anyOf", "oneOf"];
     for (const k of arrayRecurse) {
         if (Array.isArray(out[k])) {
-            out[k] = (out[k] as unknown[]).map(sanitizeNode);
+            out[k] = (out[k] as unknown[]).map((item) => sanitizeNode(item, options));
         }
     }
 
@@ -126,7 +147,7 @@ function sanitizeNode(node: unknown): unknown {
         if (defs && typeof defs === "object" && !Array.isArray(defs)) {
             const next: Record<string, unknown> = {};
             for (const [name, def] of Object.entries(defs as Record<string, unknown>)) {
-                next[name] = sanitizeNode(def);
+                next[name] = sanitizeNode(def, options);
             }
             out[k] = next;
         }
@@ -136,7 +157,7 @@ function sanitizeNode(node: unknown): unknown {
     if (out.properties && typeof out.properties === "object" && !Array.isArray(out.properties)) {
         const next: Record<string, unknown> = {};
         for (const [name, prop] of Object.entries(out.properties as Record<string, unknown>)) {
-            next[name] = sanitizeNode(prop);
+            next[name] = sanitizeNode(prop, options);
         }
         out.properties = next;
     }
@@ -149,7 +170,7 @@ function sanitizeNode(node: unknown): unknown {
  * structured-output schema, without the object-root rules applied to tool parameters.
  */
 export function toLlmSchema(schema: TSchema): unknown {
-    return sanitizeNode(JSON.parse(JSON.stringify(schema)));
+    return sanitizeNode(JSON.parse(JSON.stringify(schema)), { keepPatterns: false });
 }
 
 /**
@@ -157,15 +178,20 @@ export function toLlmSchema(schema: TSchema): unknown {
  *
  * - If no schema is provided, returns a safe empty object schema.
  * - Ensures the top level is always an object schema (throws if a non-object root is supplied).
- * - Strips every `pattern` / `patternProperties` (any regex) so that unsupported syntax
- *   such as Unicode property escapes never reaches the provider. Patterned dictionary
- *   value schemas become `additionalProperties`, unioned with any existing fallback.
- * - When a pattern is removed, a human-readable description of the constraint is
- *   automatically added (or appended) to the field's description.
+ * - Sends open dictionaries without their value schemas, as every wire receives them.
+ * - Unless `keepPatterns` is set, strips every `pattern` / `patternProperties` (any regex) so
+ *   that unsupported syntax such as Unicode property escapes never reaches the provider.
+ *   Patterned dictionary value schemas become `additionalProperties`, unioned with any
+ *   existing fallback, and a human-readable description of each removed constraint is added
+ *   (or appended) to the field's description. With `keepPatterns`, for an endpoint that
+ *   accepts regexes, patterns and closed dictionaries' key patterns stay as they are.
  *
  * The original TypeBox schema (with patterns) is retained for Rig-side validation.
  */
-export function toLlmParametersSchema(schema?: TSchema): Record<string, unknown> {
+export function toLlmParametersSchema(
+    schema?: TSchema,
+    options: { readonly keepPatterns?: boolean } = {},
+): Record<string, unknown> {
     let root: any;
 
     if (!schema) {
@@ -174,7 +200,7 @@ export function toLlmParametersSchema(schema?: TSchema): Record<string, unknown>
         root = JSON.parse(JSON.stringify(schema));
     }
 
-    root = sanitizeNode(root);
+    root = sanitizeNode(root, { keepPatterns: options.keepPatterns === true });
 
     if (!root || typeof root !== "object" || Array.isArray(root)) {
         root = { type: "object", properties: {}, additionalProperties: false };

@@ -81,4 +81,32 @@ describe("tool dictionary schemas", () => {
             });
         }
     });
+
+    it("keeps regexes and closed dictionaries for an endpoint that accepts them, but not open dictionaries' values", () => {
+        const schema = Type.Object({
+            path: Type.String({ pattern: "^(?!/).+$" }),
+            env: Type.Record(
+                Type.String({ pattern: "^[A-Z_]+$" }),
+                Type.String({ pattern: "^\\S+$" }),
+                {
+                    additionalProperties: false,
+                },
+            ),
+            meta: Type.Record(Type.String(), Type.Array(Type.String({ pattern: "^x" }))),
+        });
+
+        expect(toLlmParametersSchema(schema, { keepPatterns: true })).toEqual({
+            type: "object",
+            required: ["path", "env", "meta"],
+            properties: {
+                path: { type: "string", pattern: "^(?!/).+$" },
+                env: {
+                    type: "object",
+                    additionalProperties: false,
+                    patternProperties: { "^[A-Z_]+$": { type: "string", pattern: "^\\S+$" } },
+                },
+                meta: { type: "object" },
+            },
+        });
+    });
 });
