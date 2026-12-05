@@ -16743,10 +16743,19 @@ A daemon with a repository keeps its clone current by itself:
   onto the repository and pushes. After a push it tells every online mesh peer.
 - When the rebase conflicts, the daemon abandons it, leaving its own commits as they were, and
   creates a task named "Merge Bible changes" on the default model with full access, whose
-  opening message asks its agent to rebase, merge each conflicted file keeping what both sides
-  meant as `RULES.md` says, and push. One pair of conflicting commits gets one task, also after a
-  restart. The status is `merging` with the task's ID until the repository's commit is part of
-  this copy. While a rebase or merge is in progress in the folder, the daemon leaves it alone.
+  opening message asks its agent to rebase, merge each conflicted file keeping every fact from
+  both sides and adding none of its own, as `RULES.md` says, and push. One pair of conflicting
+  commits gets one task, also after a restart. While the task's agent is at work, also across a
+  restart, the status is `merging` with the task's ID and the daemon leaves the folder alone.
+  When a run of the agent ends and the repository's commit is part of this copy, the merge is
+  over. When it ends before that, because its model failed, ran out of credit, or stopped short,
+  the daemon undoes any rebase or merge the run left in progress, keeping this copy's commits as
+  they were, and the status is `failed` with an `error` that says so. At its next fetch the
+  daemon asks the same task once more. When that run ends short too, the status stays `failed`
+  and its `error` says to ask the task to merge again; a message a person sends the task starts
+  that run. The daemon never starts a third run for the same pair of commits by itself. A rebase
+  or merge in progress in the folder that no merge task's agent is working on, such as one the
+  person started, is left alone.
 
 ### The status object
 
