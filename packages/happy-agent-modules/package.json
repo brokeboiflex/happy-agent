@@ -30,6 +30,11 @@
             "import": "./dist/runtime/HappyAgentDataVersion.js",
             "default": "./dist/runtime/HappyAgentDataVersion.js"
         },
+        "./recorded-process": {
+            "types": "./dist/runtime/recordedProcess.d.ts",
+            "import": "./dist/runtime/recordedProcess.js",
+            "default": "./dist/runtime/recordedProcess.js"
+        },
         "./tailcat": {
             "types": "./dist/tailcat/remote.d.ts",
             "import": "./dist/tailcat/remote.js",

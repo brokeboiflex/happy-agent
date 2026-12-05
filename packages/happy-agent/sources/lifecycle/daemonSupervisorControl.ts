@@ -1,4 +1,5 @@
 import { describeHappyAgentNewerData } from "@slopus/happy-agent-modules/data-version";
+import { recordedProcessState } from "@slopus/happy-agent-modules/recorded-process";
 
 import { isDaemonProcessRunning, waitForDaemonProcessExit } from "./daemonPid.js";
 import { daemonProcessIdentity } from "./daemonProcessIdentity.js";
@@ -20,7 +21,14 @@ export async function isDaemonSupervisorRunning(state: DaemonSupervisorState): P
     )
         return false;
     if (!(await isDaemonProcessRunning(state.supervisorPid))) return false;
-    if (state.supervisorIdentity === undefined) return true;
+    if (state.supervisorIdentity === undefined) {
+        // Without its identity, the process must at least have started before it published this.
+        const publishedAt = Date.parse(state.updatedAt);
+        return (
+            Number.isFinite(publishedAt) &&
+            (await recordedProcessState(state.supervisorPid, publishedAt)) === "running"
+        );
+    }
     const identity = await daemonProcessIdentity(state.supervisorPid).catch(() => undefined);
     return identity === state.supervisorIdentity;
 }

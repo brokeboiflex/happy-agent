@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, unlinkSync } from "node:fs";
-import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+
+import { recordedProcessState } from "@slopus/happy-agent-modules/recorded-process";
+
+import { AgentDaemonError } from "./AgentDaemonError.js";
 
 const PROCESS_EXIT_POLL_INTERVAL_MS = 50;
 const DAEMON_KILL_TIMEOUT_MS = 5_000;
@@ -13,11 +17,65 @@ export interface KillDaemonFromPidFileResult {
     readonly pid?: number;
 }
 
+/** A daemon process named by the PID file and still running. */
+export interface RecordedDaemon {
+    readonly pid: number;
+    /**
+     * False when a process has the ID but its start time could not be read, so nothing shows
+     * whether it is the daemon that wrote the file. Such a process is never signalled.
+     */
+    readonly verified: boolean;
+}
+
 /** Read the exact positive process ID recorded by the daemon, when the file exists. */
 export async function readDaemonPid(pidPath: string): Promise<number | undefined> {
+    return (await readDaemonPidRecord(pidPath))?.pid;
+}
+
+/**
+ * The daemon the PID file names, while that daemon is still running. The system reuses process
+ * IDs, so a file left by a daemon that stopped uncleanly can name any program: a record whose
+ * process exited, or whose ID now belongs to a process started after the file was written, is
+ * stale. Given `onReused`, a file whose ID another program now has is removed, since it would
+ * mislead every later check, and the removal is reported through it.
+ */
+export async function readRunningDaemon(
+    pidPath: string,
+    onReused?: (line: string) => void,
+): Promise<RecordedDaemon | undefined> {
+    const recorded = await readDaemonPidRecord(pidPath);
+    if (recorded === undefined) return undefined;
+    const state = await recordedProcessState(recorded.pid, recorded.writtenAtMs);
+    if (state === "running" || state === "unknown") {
+        return { pid: recorded.pid, verified: state === "running" };
+    }
+    if (
+        state === "reused" &&
+        onReused !== undefined &&
+        (await removeDaemonPid(pidPath, recorded.pid))
+    ) {
+        onReused(
+            `Removed a stale daemon PID file: process ${String(recorded.pid)} started after it was written, so it is not Happy Agent.`,
+        );
+    }
+    return undefined;
+}
+
+async function readDaemonPidRecord(
+    pidPath: string,
+): Promise<{ readonly pid: number; readonly writtenAtMs: number } | undefined> {
     let text: string;
+    let writtenAtMs: number;
     try {
-        text = await readFile(pidPath, "utf8");
+        const file = await open(pidPath, "r");
+        try {
+            [text, { mtimeMs: writtenAtMs }] = await Promise.all([
+                file.readFile("utf8"),
+                file.stat(),
+            ]);
+        } finally {
+            await file.close();
+        }
     } catch (error) {
         if (isMissing(error)) return undefined;
         throw error;
@@ -30,7 +88,7 @@ export async function readDaemonPid(pidPath: string): Promise<number | undefined
     if (!Number.isSafeInteger(pid)) {
         throw new Error(`The daemon PID file is invalid: ${pidPath}`);
     }
-    return pid;
+    return { pid, writtenAtMs };
 }
 
 /** Atomically publish one daemon process ID with private permissions. */
@@ -76,7 +134,10 @@ export function removeDaemonPidSync(pidPath: string, expectedPid: number): void 
     }
 }
 
-/** Whether the operating system still has a live, non-zombie process under this ID. */
+/**
+ * Whether the operating system still has a live, non-zombie process under this ID. That process
+ * may be any program; use {@link readRunningDaemon} to ask whether the daemon is running.
+ */
 export async function isDaemonProcessRunning(pid: number): Promise<boolean> {
     if (!Number.isSafeInteger(pid) || pid <= 0) return false;
     try {
@@ -108,19 +169,31 @@ export async function waitForDaemonProcessExit(pid: number, timeoutMs: number): 
     return true;
 }
 
-/** Immediately kill the process named by the PID file and remove its stale ownership record. */
+/**
+ * Immediately kill the daemon named by the PID file and remove its ownership record. A stale file
+ * is removed, and reported through `onReused` when another program now has its process ID; that
+ * program is never signalled.
+ */
 export async function killDaemonFromPidFile(
     pidPath: string,
+    onReused: (line: string) => void = () => undefined,
     timeoutMs: number = DAEMON_KILL_TIMEOUT_MS,
 ): Promise<KillDaemonFromPidFileResult> {
-    const pid = await readDaemonPid(pidPath);
-    if (pid === undefined) return { found: false, killed: false };
-    if (pid === process.pid) {
+    const recordedPid = await readDaemonPid(pidPath);
+    if (recordedPid === undefined) return { found: false, killed: false };
+    if (recordedPid === process.pid) {
         throw new Error("Refusing to kill the process running this daemon command.");
     }
-    if (!(await isDaemonProcessRunning(pid))) {
-        await removeDaemonPid(pidPath, pid);
-        return { found: true, killed: false, pid };
+    const daemon = await readRunningDaemon(pidPath, onReused);
+    if (daemon === undefined) {
+        await removeDaemonPid(pidPath, recordedPid);
+        return { found: true, killed: false, pid: recordedPid };
+    }
+    const { pid } = daemon;
+    if (!daemon.verified) {
+        throw new AgentDaemonError(
+            `Process ${String(pid)}, named in ${pidPath}, was left running: its start time could not be read, so it could not be confirmed as Happy Agent.`,
+        );
     }
     try {
         process.kill(pid, "SIGKILL");

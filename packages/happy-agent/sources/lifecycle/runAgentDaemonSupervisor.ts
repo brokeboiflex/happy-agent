@@ -11,7 +11,7 @@ import {
 } from "@slopus/happy-agent-modules/data-version";
 
 import { AGENT_SOCKET_IN_USE_EXIT_CODE } from "../socket/AgentSocketInUseError.js";
-import { isDaemonProcessRunning, readDaemonPid } from "./daemonPid.js";
+import { readDaemonPid, readRunningDaemon } from "./daemonPid.js";
 import { daemonProcessIdentity } from "./daemonProcessIdentity.js";
 import { consumeDaemonStopIntent } from "./daemonStopIntent.js";
 import {
@@ -89,12 +89,11 @@ export async function runAgentDaemonSupervisor(
                     await consumeDaemonStopIntent(paths.directory, pid),
                 otherDaemonRunning: async (exitedPid) => {
                     const pid = await readDaemonPid(paths.pidPath).catch(() => undefined);
-                    return (
-                        pid !== undefined &&
-                        pid !== exitedPid &&
-                        pid !== process.pid &&
-                        (await isDaemonProcessRunning(pid))
-                    );
+                    if (pid === undefined || pid === exitedPid || pid === process.pid) return false;
+                    // A daemon that crashed before writing its own PID leaves an older file,
+                    // whose ID the system may since have given to another program.
+                    const daemon = await readRunningDaemon(paths.pidPath).catch(() => undefined);
+                    return daemon?.pid === pid;
                 },
                 publish: async (snapshot) => {
                     const stamp =

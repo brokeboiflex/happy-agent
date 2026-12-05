@@ -113,3 +113,12 @@ through `getOrCreateDurably`, or the rerun would create a second one under a new
 
 Artifact app data lives in separate SQLite files with no durable flush, and its writes are
 people's edits acknowledged as soon as they commit. Those stores stay at `synchronous = FULL`.
+
+## A store lock's process ID can belong to another program
+
+`agent.lock` and `auto-agent.lock` record the owner's process ID. After an unclean stop the system
+can give that ID to any program, and the next daemon refused to start because the store still
+looked owned. A lock is now stale when its process exited or started after the lock file was
+last written; it is removed with a warning in the runtime log. A process whose start time cannot
+be read still owns the lock. The kernel-backed SQLite process lock, taken when each database
+opens, remains what keeps two daemons off one database.

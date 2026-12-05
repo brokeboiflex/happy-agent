@@ -3,7 +3,12 @@ import { HappyAgentClient, type HealthResponse } from "@slopus/happy-agent-clien
 import { AgentDaemonError } from "./AgentDaemonError.js";
 import { assertReloadCallerOutsideDaemon } from "./assertReloadCallerOutsideDaemon.js";
 import { createUnixSocketFetch } from "./createUnixSocketFetch.js";
-import { isDaemonProcessRunning, killDaemonFromPidFile, readDaemonPid } from "./daemonPid.js";
+import {
+    isDaemonProcessRunning,
+    killDaemonFromPidFile,
+    readDaemonPid,
+    readRunningDaemon,
+} from "./daemonPid.js";
 import { consumeDaemonStopIntent, recordDaemonStopIntent } from "./daemonStopIntent.js";
 import { describeDaemonSupervisor, standDownDaemonSupervisor } from "./daemonSupervisorControl.js";
 import { readDaemonTokenIfPresent } from "./daemonToken.js";
@@ -91,7 +96,7 @@ export async function runAgentDaemonCommand(
                 // The supervisor was already stood down above; the record is a second guard.
             }
         }
-        const result = await killDaemonFromPidFile(paths.pidPath);
+        const result = await killDaemonFromPidFile(paths.pidPath, log);
         if (recordedPid !== undefined) {
             // The supervisor was already stood down; the record has nothing left to explain.
             await consumeDaemonStopIntent(paths.directory, recordedPid);
@@ -109,7 +114,7 @@ export async function runAgentDaemonCommand(
         if (connection !== undefined) {
             await assertReloadCallerOutsideDaemon(await readDaemonPid(paths.pidPath));
         } else {
-            await assertNoUnresponsiveDaemon(paths.pidPath);
+            await assertNoUnresponsiveDaemon(paths.pidPath, log);
             // A supervisor waiting to restart a crashed daemon would compete with the reload.
             await standDownDaemonSupervisor(paths.directory);
         }
@@ -163,8 +168,9 @@ export async function runAgentDaemonCommand(
     if (command === "status") {
         const pid = await readDaemonPid(paths.pidPath);
         if (connection === undefined) {
-            if (pid !== undefined && (await isDaemonProcessRunning(pid))) {
-                log(`Daemon process ${String(pid)} is running but not responding.`);
+            const daemon = await readRunningDaemon(paths.pidPath);
+            if (daemon !== undefined) {
+                log(`Daemon process ${String(daemon.pid)} is running but not responding.`);
             } else {
                 log("Daemon is not running.");
             }
@@ -194,7 +200,7 @@ export async function runAgentDaemonCommand(
     }
 
     if (connection === undefined) {
-        await assertNoUnresponsiveDaemon(paths.pidPath);
+        await assertNoUnresponsiveDaemon(paths.pidPath, log);
         // A daemon down between crash restarts stays down once stopped.
         await standDownDaemonSupervisor(paths.directory);
         log("Daemon is not running.");
@@ -229,12 +235,21 @@ async function recordStopIntentForRecordedDaemon(
     }
 }
 
-async function assertNoUnresponsiveDaemon(pidPath: string): Promise<void> {
-    const pid = await readDaemonPid(pidPath);
-    if (pid === undefined || !(await isDaemonProcessRunning(pid))) return;
-    throw new AgentDaemonError(`Daemon process ${String(pid)} is running but not responding.`, {
-        hint: "Run 'happy-agent kill' to force it to stop.",
-    });
+/** A PID file whose ID another program now has is cleared and reported through `log`. */
+async function assertNoUnresponsiveDaemon(
+    pidPath: string,
+    log: (line: string) => void,
+): Promise<void> {
+    const daemon = await readRunningDaemon(pidPath, log);
+    if (daemon === undefined) return;
+    throw new AgentDaemonError(
+        `Daemon process ${String(daemon.pid)} is running but not responding.`,
+        daemon.verified
+            ? { hint: "Run 'happy-agent kill' to force it to stop." }
+            : {
+                  hint: `Its start time could not be read, so it could not be confirmed as Happy Agent and 'happy-agent kill' will not stop it. Check what process ${String(daemon.pid)} is before stopping it.`,
+              },
+    );
 }
 
 async function connectToExistingDaemon(): Promise<

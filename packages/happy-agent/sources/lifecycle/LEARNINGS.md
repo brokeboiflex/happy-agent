@@ -182,3 +182,27 @@ token, and a running daemon does not shut itself down when its token file change
 what removed the token, and a healthy daemon ending its own sessions on any token rewrite is a
 worse failure than the one it would prevent. That watcher waits on the
 `worktree/daemon-ownership-watch` branch.
+
+## A process ID names the daemon only while that daemon runs
+
+A daemon that stopped uncleanly left `daemon.pid`, `agent.lock` and `auto-agent.lock` naming its
+process ID, and macOS later gave that ID to Metal's shader compiler service. Every check asked
+only whether some process had the ID. `stop` called the compiler service an unresponsive daemon
+and told the person to run `kill`, which would have sent it SIGKILL, and `start` failed because
+the store still looked owned.
+
+A record now names the daemon only when the process holding its ID started no later than the
+record was written: the file's modification time against the process's start time, from
+`@slopus/happy-agent-modules/recorded-process`. A process that started later cannot have written
+it. `stop`, `reload` and `kill` remove such a PID file and print a line saying so; a starting
+daemon replaces such a store lock with a warning in its runtime log; `status` and the crash
+supervisor only judge. A process whose start time cannot be read still counts as running, and
+`kill` refuses to signal it. A `supervisor.json` without the supervisor's identity is held to the
+same rule against its `updatedAt` before the supervisor is sent SIGTERM.
+
+The start time was chosen over the executable because it also rejects another Happy Agent, such
+as a second home's daemon, that received the ID, and because source-mode daemons run as `node` or
+`bun`. The comparison allows two seconds for start times reported in whole seconds. On Linux the
+start time is derived from the boot time, which moves when the wall clock is stepped, so a large
+forward step while a daemon runs can make its records look stale; the SQLite process lock still
+keeps a second daemon off the database.

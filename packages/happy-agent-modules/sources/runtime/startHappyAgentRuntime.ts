@@ -521,9 +521,9 @@ export async function startHappyAgentRuntime(
             systemPrompt,
             history,
             new AgentStorage({
-                acquireLock: async () => {
+                acquireLock: async (lockCtx) => {
                     try {
-                        return await acquireHappyAgentStorageLock(paths.autoAgentLockPath);
+                        return await acquireHappyAgentStorageLock(lockCtx, paths.autoAgentLockPath);
                     } catch (error: unknown) {
                         throw new Error(
                             "Auto mode cannot start because the automatic permission reviewer " +
@@ -1084,7 +1084,8 @@ export async function startHappyAgentRuntime(
         });
 
         const storage = new AgentStorage({
-            acquireLock: async () => await acquireHappyAgentStorageLock(paths.agentLockPath),
+            acquireLock: async (lockCtx) =>
+                await acquireHappyAgentStorageLock(lockCtx, paths.agentLockPath),
             beforeMigrate: raiseDataVersion,
             database: main.database,
         });
