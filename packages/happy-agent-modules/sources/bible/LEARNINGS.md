@@ -24,6 +24,34 @@ after a restart must not start a second model run. The task's ID is derived from
 conflicting commits, so creating it again returns the existing one. It runs on the default model
 with full access because it runs git and edits a folder outside its own task folder.
 
+## The merge is durable, and a run that stops short is undone
+
+The merge used to live only in memory. A restart in the middle of one reported `merging` with no
+task, and a run that stopped half way, such as a real model refused by its provider for want of
+credit, left the rebase in the folder and the Bible `merging` forever, because nothing ever looked
+at it again. The merge is now a row of the module's own table. The task agent's activation and
+settlement hooks mark it `working` and `stopped` inside the transactions that start and settle its
+runs, so a restart finds both. A pass that finds it stopped short undoes the rebase, keeping this
+copy's commits, and reports `failed` with the run's reason. The owner wants one model run per
+conflict and no runaway spend, so the Bible asks the same task once more, at the next fetch rather
+than on the change its own undoing set off, and never a third time; after that the error tells the
+person to ask the task, which starts a run of theirs.
+
+## The merge prompt forbids invented facts
+
+A real model asked to keep both sides wrote "Loft (was Attic; also Attic-5G for 5G band)": both
+names survived, but "5G band" was on neither side. The prompt now says to keep every fact from
+both sides as each wrote it and to add nothing that neither side wrote.
+
+## A merge request is large on Chat Completions models
+
+The first real-model merge, on an `openai_compatible` model, sent about 120,000 input tokens per
+request. Almost all of it is the ordinary task tool array, about 95,000 tokens on that wire, and
+about 56,000 of those are `run_workflow` alone: its `args` schema is a union unrolled to a fixed
+depth, which other vendors' tool wire shapes keep near 8 KB but Chat Completions sends verbatim
+at about 220 KB. The merge task has no tool array of its own and must stay an ordinary task, so
+the fix belongs to that schema or to how Chat Completions serializes it, not to this module.
+
 ## A pass that changed nothing says nothing
 
 The repository is fetched every minute on every computer. Publishing `bible.updated` for each of

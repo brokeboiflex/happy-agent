@@ -15,6 +15,7 @@ on any device reaches every agent on every computer. The client contract is "Bib
        commit everything except files over 50 MB (listed in `skipped`, a note beside each)
        fetch -> fast-forward, or rebase own commits onto the repository
             rebase conflicts -> abort, task "Merge Bible changes" (one per pair of commits)
+            its run ends short -> undo the rebase, ask once more at the next fetch, then `failed`
             any other rebase failure -> abort, `failed`
        push -> tell every online peer `bible.changed`
 ```
@@ -62,14 +63,34 @@ differ on every computer and would otherwise conflict on their own.
 
 A rebase that stops on a conflict is aborted, leaving this copy's commits as they were, and a task
 named "Merge Bible changes" starts on the default model with full access. Rebasing writes commits,
-so it carries the same identity committing does. Its ID is derived from
-the two commits, so the same conflict found again, also after a restart, is the same task. While
-the conflict stands and this copy's commit has not moved, passes leave the folder alone; while
-git's own rebase or merge markers are in `.git`, they do too. Once the repository's commit is part
-of this copy, the merge is over and every peer is told.
+so it carries the same identity committing does. Its ID is derived from the two commits, so the
+same conflict found again, also after a restart, is the same task. Its prompt asks the agent to
+keep every fact from both sides and to add none of its own.
+
+The merge is kept in the module's table (`persistence/bibleMerges.ts`), so a restart finds it:
+
+```text
+working  --run ends-->  stopped  --merge landed-->  (row deleted)
+                           |
+                           +--rebase left half done, or nothing done--> undo it, keep the commits
+                                 first run:  retry  --next fetch-->  working (asked once more)
+                                 second run: failed --a person asks the task--> working
+```
+
+`working` and `stopped` are written by the task agent's own activation and settlement hooks,
+inside the transactions that start and settle its runs. While a merge is `working`, passes leave
+the folder alone and report `merging` with the task's ID. A pass that finds it `stopped` undoes a
+rebase, merge, or cherry-pick left in progress and reports `failed` with the run's reason. The
+retry waits for a full pass (the minute's fetch, a peer's hint, or connecting), not for the local
+pass that undoing the rebase itself sets off. The Bible asks one pair of commits for two runs at
+most; after that only a person's message to the task starts another. A run that left this copy on
+another commit ends that conflict, and one found from there is a new task. Once the repository's
+commit is part of this copy, the merge is over and every peer is told.
 
 ## Files
 
 - `BibleModule.ts` — passes, clone, commit, sync, merge, watcher, hints, and the status.
 - `Bible.ts` — the status schema and the `bible.changed` procedure.
 - `impl/bibleRules.ts` — the `RULES.md` a new Bible starts with.
+- `persistence/bibleMerges.ts` — the merge table, `happy_agent_bible_merges`: one row per conflict
+  handed to a task, keyed by the task, with both commits, its state, and how many runs it asked.

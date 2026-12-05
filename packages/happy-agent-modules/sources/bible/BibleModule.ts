@@ -9,7 +9,7 @@ import type { AgentModule, AgentModuleHooks, AgentSystemRef } from "@slopus/happ
 import { withAgentDatabase } from "@slopus/happy-agent-base";
 import type { MessageMode } from "@slopus/happy-agent-client";
 import { Type } from "@sinclair/typebox";
-import { delay, detach, withLifetime, type Context } from "@steve.kite/stdlib";
+import { afterCommit, delay, detach, withLifetime, type Context } from "@steve.kite/stdlib";
 import { ConfigModule } from "../config/index.js";
 import { DurableFunctionsModule } from "../durableFunctions/index.js";
 import { GitModule } from "../git/index.js";
@@ -24,6 +24,14 @@ import {
     type BibleStatus,
 } from "./Bible.js";
 import { DEFAULT_BIBLE_RULES } from "./impl/bibleRules.js";
+import {
+    bibleMigrations,
+    deleteBibleMerges,
+    readBibleMergeForAgent,
+    readCurrentBibleMerge,
+    saveBibleMerge,
+    type BibleMerge,
+} from "./persistence/bibleMerges.js";
 
 const WATCH = "bible-sync-watch";
 /** How often the repository is asked for what other computers pushed, besides their hints. */
@@ -42,6 +50,8 @@ const OPERATION_MARKERS = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY
 const SYSTEM_FILES = [".DS_Store", "Thumbs.db", "desktop.ini"];
 const MERGE_TASK_NAME = "Merge Bible changes";
 const MERGE_AUTHOR = { id: "hermit/bible", description: "Hermit Agent, keeping the Bible in sync" };
+/** Model runs the Bible asks one conflict's task for by itself: the first, and one more. */
+const MAX_MERGE_RUNS = 2;
 
 /** Static per machine setting on purpose: live state in the prompt would defeat prompt caching. */
 function instructions(path: string): string {
@@ -54,12 +64,30 @@ function mergePrompt(path: string, remote: string, branch: string): string {
         `The Bible is the folder ${path}. Read ${join(path, "RULES.md")} first.`,
         [
             `1. In ${path}, run \`git pull --rebase --autostash origin ${branch}\`.`,
-            "2. For every conflicted file, write one version that keeps what both sides meant. Never drop one side's information; when they truly contradict, do what RULES.md says.",
+            "2. For every conflicted file, write one version that keeps every fact from both sides, each as its side wrote it. Never drop one side's information, and add nothing that neither side wrote: no guesses, explanations, or details of your own. When the two truly contradict, do what RULES.md says.",
             "3. `git add` each merged file and run `GIT_EDITOR=true git rebase --continue` until the rebase is done; no one is there to answer an editor.",
             `4. Run \`git push origin HEAD:${branch}\`. If the push is refused because the repository moved on, start again at step 1.`,
         ].join("\n"),
         "When you are done, say which files you merged and what you kept from each side.",
     ].join("\n\n");
+}
+
+/** The task's second and last run the Bible asks for by itself, after one stopped short. */
+function mergeRetryPrompt(reason: string | null): string {
+    return [
+        `The merge stopped before it was pushed${reason === null ? "." : `: ${reason}`}`,
+        "Hermit Agent undid what was left half done, so this computer's commits are back as they were. Merge the same changes again, following the steps above from step 1.",
+    ].join("\n\n");
+}
+
+/** What the status says while a stopped merge waits for its retry, or after its last run. */
+function mergeStoppedError(merge: BibleMerge): string {
+    const reason = merge.error === null ? "." : `: ${merge.error}`;
+    return (
+        merge.state === "retry"
+            ? `The agent merging the Bible's changes in the task "${MERGE_TASK_NAME}" stopped before it finished${reason} This computer's commits are kept, and the Bible asks that task once more at its next sync.`
+            : `The agent in the task "${MERGE_TASK_NAME}" stopped twice before it finished merging the Bible's changes${reason} This computer's commits are kept. To try again, ask that task to merge the changes; the Bible syncs on its own once the merge is pushed.`
+    ).slice(0, 1000);
 }
 
 type Pass = "local" | "full";
@@ -79,6 +107,7 @@ interface GitResult {
  */
 export class BibleModule implements AgentModule {
     readonly name = "bible";
+    readonly migrations = bibleMigrations;
     readonly #config: ConfigModule;
     readonly #git: GitModule;
     readonly #mesh: MeshModule;
@@ -94,10 +123,6 @@ export class BibleModule implements AgentModule {
     #watchedPath: string | undefined;
     #settle: NodeJS.Timeout | undefined;
     #retry: NodeJS.Timeout | undefined;
-    /** The conflict an agent was handed: this copy's commit and the repository's, and its task. */
-    #merge:
-        | { readonly local: string; readonly upstream: string; readonly taskId: string }
-        | undefined;
     #started = false;
     #closed = false;
 
@@ -165,8 +190,36 @@ export class BibleModule implements AgentModule {
                 const remote = this.#config.bibleRemote;
                 return remote === null ? "" : instructions(this.#config.bibleHome);
             },
+            afterAgentActivatedTransact: async (hookCtx, scope) =>
+                await this.#mergeRunStarted(hookCtx, scope.agent.id),
+            afterAgentSettledTransact: async (hookCtx, scope, settlement) =>
+                await this.#mergeRunEnded(hookCtx, scope.agent.id, settlement.error),
         };
     };
+
+    /** A merging task's agent owes work again: its own run, a retry, or a person asking it. */
+    async #mergeRunStarted(ctx: Context, agentId: string): Promise<void> {
+        const merge = await readBibleMergeForAgent(ctx, agentId);
+        if (merge === undefined || merge.state === "working") return;
+        await saveBibleMerge(ctx, { ...merge, state: "working", updatedAt: Date.now() });
+    }
+
+    /**
+     * A merging task's run ended. Recorded in the transaction that settles it, so a restart
+     * still knows; the pass that follows looks at what the run left behind.
+     */
+    async #mergeRunEnded(ctx: Context, agentId: string, error: string | undefined): Promise<void> {
+        const merge = await readBibleMergeForAgent(ctx, agentId);
+        if (merge === undefined || merge.state !== "working") return;
+        const reason = error?.trim().slice(0, 500);
+        await saveBibleMerge(ctx, {
+            ...merge,
+            state: "stopped",
+            error: reason === undefined || reason === "" ? null : reason,
+            updatedAt: Date.now(),
+        });
+        afterCommit(ctx, async () => this.#request("full"));
+    }
 
     async close(): Promise<void> {
         this.#closed = true;
@@ -203,7 +256,6 @@ export class BibleModule implements AgentModule {
     async connect(ctx: Context, remote: string | null): Promise<BibleStatus> {
         const changed = await this.#config.updateRuntimeBibleRemote(ctx, remote);
         if (changed) {
-            this.#merge = undefined;
             this.#closeWatcher();
             this.#set({
                 remote,
@@ -283,26 +335,37 @@ export class BibleModule implements AgentModule {
         if (!(await this.#ensureClone(path, remote))) return;
         await this.#excludeSystemFiles(path);
         this.#ensureWatcher(path);
-        if (await this.#operationInProgress(path)) {
-            // Someone, usually the merging agent, is in the middle of a rebase: leave it alone.
-            this.#set({ state: "merging", error: null });
-            return;
-        }
         // The merging agent pushes with git itself, so no peer has been told yet.
         let announce = false;
-        if (this.#merge !== undefined) {
-            const merge = this.#merge;
-            const head = await this.#revParse(path, "HEAD");
-            if (await this.#contains(path, merge.upstream)) {
-                this.#merge = undefined;
+        const merge = await this.#currentMerge(ctx, remote);
+        if (merge !== undefined) {
+            if (
+                !(await this.#operationInProgress(path)) &&
+                (await this.#contains(path, merge.upstream))
+            ) {
+                // The merge landed: this copy holds the repository's commit.
+                await ctx.inTx((tx) => deleteBibleMerges(tx));
                 announce = true;
-            } else if (head === merge.local) {
-                this.#set({ state: "merging", mergeTaskId: merge.taskId, error: null });
+            } else if (merge.state === "working") {
+                // Its agent is at work, whether or not a rebase is under way: leave the folder be.
+                this.#set({
+                    state: "merging",
+                    head: merge.local,
+                    mergeTaskId: merge.taskId,
+                    error: null,
+                });
                 return;
-            } else {
-                // The agent did something else; try again, and a new conflict gets a new task.
-                this.#merge = undefined;
+            } else if (
+                merge.state === "stopped" &&
+                !(await this.#settleStoppedMerge(ctx, path, merge))
+            ) {
+                return;
             }
+        }
+        if (await this.#operationInProgress(path)) {
+            // Someone else, such as the person, is in the middle of a rebase: leave it alone.
+            this.#set({ state: "merging", error: null });
+            return;
         }
 
         const before = await this.#revParse(path, "HEAD");
@@ -395,7 +458,7 @@ export class BibleModule implements AgentModule {
                         throw new Error(
                             `Could not bring the Bible up to date: ${gitError(rebased)}`,
                         );
-                    await this.#startMerge(ctx, path, remote, branch, head, upstream);
+                    await this.#startMerge(ctx, pass, path, remote, branch, head, upstream);
                     return;
                 }
             }
@@ -597,9 +660,81 @@ export class BibleModule implements AgentModule {
         await writeFile(exclude, `${current}${separator}${missing.join("\n")}\n`);
     }
 
-    /** Hand a conflict to an agent in a task of its own, once per pair of commits. */
+    /** The merge of the conflict found last, forgetting one that belongs to another repository. */
+    async #currentMerge(ctx: Context, remote: string): Promise<BibleMerge | undefined> {
+        return await ctx.inTx(async (tx) => {
+            const merge = await readCurrentBibleMerge(tx);
+            if (merge === undefined || merge.remote === remote) return merge;
+            await deleteBibleMerges(tx);
+            return undefined;
+        });
+    }
+
+    /**
+     * A merging task's run ended without the repository's commit in this copy: its model failed,
+     * ran out of credit, or stopped short. What it left half done is undone, so this copy's own
+     * commits stand as they were, and the Bible asks once more at its next sync or, after the
+     * last run it asks for by itself, reports `failed`. Returns whether the pass should go on.
+     */
+    async #settleStoppedMerge(ctx: Context, path: string, merge: BibleMerge): Promise<boolean> {
+        await this.#abortOperation(path);
+        const head = await this.#revParse(path, "HEAD");
+        if (head !== merge.local) {
+            // The run changed this copy's commits some other way, so that conflict is over; one
+            // found from here is a new conflict with a task of its own.
+            await ctx.inTx((tx) => deleteBibleMerges(tx));
+            return true;
+        }
+        const next: BibleMerge = {
+            ...merge,
+            state: merge.runs < MAX_MERGE_RUNS ? "retry" : "failed",
+            updatedAt: Date.now(),
+        };
+        const recorded = await ctx.inTx(async (tx) => {
+            // A person may have asked the task again meanwhile; that run is theirs to finish.
+            const current = await readCurrentBibleMerge(tx);
+            if (current?.taskId !== merge.taskId || current.state !== "stopped") return false;
+            await saveBibleMerge(tx, next);
+            return true;
+        });
+        if (recorded)
+            this.#set({
+                state: "failed",
+                head,
+                mergeTaskId: null,
+                error: mergeStoppedError(next),
+            });
+        return false;
+    }
+
+    /** Undo a rebase, merge, or cherry-pick left unfinished, back to the commit it started from. */
+    async #abortOperation(path: string): Promise<void> {
+        const git = join(path, ".git");
+        const command =
+            (await exists(join(git, "rebase-merge"))) || (await exists(join(git, "rebase-apply")))
+                ? "rebase"
+                : (await exists(join(git, "MERGE_HEAD")))
+                  ? "merge"
+                  : (await exists(join(git, "CHERRY_PICK_HEAD")))
+                    ? "cherry-pick"
+                    : undefined;
+        if (command === undefined) return;
+        const aborted = await this.#run(path, [command, "--abort"], LOCAL_TIMEOUT_MS);
+        if (aborted.code !== 0)
+            throw new Error(
+                `Could not undo the unfinished merge in the Bible: ${gitError(aborted)}`,
+            );
+    }
+
+    /**
+     * Hand a conflict to an agent in a task of its own, once per pair of commits. The same
+     * conflict found again is the same task: after a run that stopped short it is asked once
+     * more, at the next fetch rather than on the change undoing that run made, and never again
+     * by the Bible after that.
+     */
     async #startMerge(
         ctx: Context,
+        pass: Pass,
         path: string,
         remote: string,
         branch: string,
@@ -625,16 +760,46 @@ export class BibleModule implements AgentModule {
             // It runs git and edits the Bible, which is outside its own task folder.
             permissionMode: "full_access",
         };
-        await ctx.inTx(async (tx) => {
+        const options = {
+            metadata: { mode, ...senderAgentExplanationMetadata(MERGE_TASK_NAME) },
+            provider: model.providerId,
+            model: model.id,
+            effort: model.defaultEffort,
+            serviceTier: null,
+            permissionMode: "full_access" as const,
+        };
+        const unasked = await ctx.inTx(async (tx): Promise<BibleMerge | undefined> => {
+            const existing = await readCurrentBibleMerge(tx);
+            const same =
+                existing?.taskId === taskId && existing.remote === remote ? existing : undefined;
+            if (same?.state === "failed" || (same?.state === "retry" && pass !== "full"))
+                return same;
+            await deleteBibleMerges(tx, same?.taskId);
             const { task, created } = await this.#tasks.createWithResult(tx, {
                 id: taskId,
                 name: MERGE_TASK_NAME,
             });
-            if (!created) return;
+            if (same !== undefined && same.state !== "retry") return undefined;
+            const now = Date.now();
+            // A task with no record of its runs was made before they were kept: its retry is next.
+            const runs = created ? 1 : (same?.runs ?? 1) + 1;
+            // Recorded before the message, so the run it schedules finds its merge.
+            await saveBibleMerge(tx, {
+                taskId,
+                agentId: task.agentId,
+                remote,
+                local,
+                upstream,
+                state: "working",
+                runs,
+                error: same?.error ?? null,
+                createdAt: same?.createdAt ?? now,
+                updatedAt: now,
+            });
             const version = (await agents.config(tx, task.agentId))?.metadata?.["version"];
             await agents.updateMetadata(tx, task.agentId, {
                 lastMode: mode,
-                updatedAt: Date.now(),
+                updatedAt: now,
                 version: typeof version === "number" ? version + 1 : 1,
             });
             await agents.send(
@@ -643,23 +808,29 @@ export class BibleModule implements AgentModule {
                 {
                     role: "agent",
                     author: MERGE_AUTHOR,
-                    content: [{ type: "text", text: mergePrompt(path, remote, branch) }],
+                    content: [
+                        {
+                            type: "text",
+                            text: created
+                                ? mergePrompt(path, remote, branch)
+                                : mergeRetryPrompt(same?.error ?? null),
+                        },
+                    ],
                 },
-                {
-                    id: task.agentId,
-                    metadata: {
-                        mode,
-                        ...senderAgentExplanationMetadata(MERGE_TASK_NAME),
-                    },
-                    provider: model.providerId,
-                    model: model.id,
-                    effort: model.defaultEffort,
-                    serviceTier: null,
-                    permissionMode: "full_access",
-                },
+                // Each message has its own identity, so asking again after a crash sends nothing new.
+                { id: created ? task.agentId : `${task.agentId}retry${runs}`, ...options },
             );
+            return undefined;
         });
-        this.#merge = { local, upstream, taskId };
+        if (unasked !== undefined) {
+            this.#set({
+                state: "failed",
+                head: local,
+                mergeTaskId: null,
+                error: mergeStoppedError(unasked),
+            });
+            return;
+        }
         this.#set({ state: "merging", head: local, mergeTaskId: taskId, error: null });
     }
 

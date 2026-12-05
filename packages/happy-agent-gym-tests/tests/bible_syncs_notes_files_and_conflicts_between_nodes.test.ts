@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -17,6 +18,7 @@ import { healthResponseSchema } from "../../happy-agent-client/sources/protocol/
 const running: AgentGym[] = [];
 const folders: string[] = [];
 afterEach(async () => {
+    agentMerge = undefined;
     await Promise.all(running.splice(0).map((gym) => gym.dispose()));
     await Promise.all(folders.splice(0).map((path) => rm(path, { force: true, recursive: true })));
 });
@@ -49,14 +51,38 @@ async function freePort(): Promise<number> {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     return address.port;
 }
+/** What the merging agent writes for the conflicted note, set by the scenario that conflicts. */
+let agentMerge: { readonly path: string; readonly text: string } | undefined;
+const WHO = ["-c", "user.name=Merging agent", "-c", "user.email=merge@localhost"];
+/**
+ * The gym's agent works on an emulated machine, so the merging agent's run carries out the git
+ * its prompt asks for here, in the node's real Bible folder, before it answers.
+ */
+function mergeAsAgent(path: string): void {
+    if (agentMerge === undefined) return;
+    try {
+        git(path, ...WHO, "pull", "--quiet", "--rebase", "--autostash", "origin", "main");
+    } catch {
+        // The conflict stops the rebase, as it stopped the daemon's.
+    }
+    writeFileSync(join(path, agentMerge.path), agentMerge.text);
+    git(path, "add", agentMerge.path);
+    execFileSync("git", ["-C", path, ...WHO, "rebase", "--continue"], {
+        env: { ...process.env, GIT_EDITOR: "true" },
+    });
+    git(path, "push", "--quiet", "origin", "HEAD:main");
+}
 async function node(config: string): Promise<AgentGym> {
-    const gym = await createAgentGym({
+    let gym!: AgentGym;
+    gym = await createAgentGym({
         config,
         permissionMode: "full_access",
-        inference: (request) =>
-            request.sessionId.startsWith("naming:")
-                ? { content: [{ type: "text", text: "Merge Bible changes" }] }
-                : { content: [{ type: "text", text: "Looked at the conflict." }] },
+        inference: (request) => {
+            if (request.sessionId.startsWith("naming:"))
+                return { content: [{ type: "text", text: "Merge Bible changes" }] };
+            if (JSON.stringify(request.messages).includes(MERGE_PROMPT)) mergeAsAgent(folder(gym));
+            return { content: [{ type: "text", text: "Merged the conflict." }] };
+        },
     });
     running.push(gym);
     return gym;
@@ -246,6 +272,8 @@ describe("the Bible", () => {
         // Both nodes change the same line at once: one of them hands the conflict to an agent.
         await settled(mac, head);
         await settled(pc, head);
+        const merged = note.replace("Attic", "Attic-5G (was Loft on the other computer)");
+        agentMerge = { path: "notes/home-network.md", text: merged };
         await Promise.all([
             mac.raw.ok("PUT", "/v0/bible/file", {
                 path: "notes/home-network.md",
@@ -288,23 +316,8 @@ describe("the Bible", () => {
             expect.objectContaining({ id: merging.status.mergeTaskId }),
         ]);
 
-        // The gym's agent works on an emulated machine, so the scenario runs the git its prompt
-        // asks for; the daemon must see the merge land, settle, and pass it on.
-        const path = folder(merger);
-        const who = ["-c", "user.name=Merging agent", "-c", "user.email=merge@localhost"];
-        try {
-            git(path, ...who, "pull", "--quiet", "--rebase", "--autostash", "origin", "main");
-        } catch {
-            // The conflict stops the rebase, as it stopped the daemon's.
-        }
-        const merged = note.replace("Attic", "Attic-5G (was Loft on the other computer)");
-        await writeFile(join(path, "notes", "home-network.md"), merged);
-        git(path, "add", "notes/home-network.md");
-        execFileSync("git", ["-C", path, ...who, "rebase", "--continue"], {
-            env: { ...process.env, GIT_EDITOR: "true" },
-        });
-        git(path, "push", "--quiet", "origin", "HEAD:main");
-        // The minute's fetch notices the merge at the latest.
+        // The merging agent's run did the git its prompt asks for; the daemon must see the merge
+        // land, settle, and pass it on. The minute's fetch notices the merge at the latest.
         await settled(merger, head, 90_000);
         await other.waitUntil(
             async () =>
