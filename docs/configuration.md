@@ -929,6 +929,14 @@ Only configure servers you trust. Stdio servers run as local processes, receive
 the daemon environment, and are not restricted by the session filesystem
 sandbox.
 
+## Hooks
+
+Agent hooks run the person's commands at points of an agent's loop, in the format Claude Code and
+Codex use. They live in `hooks.json` beside this file or in `[hooks]` here; a project's `[hooks]`
+run only for folders the user's `hooks.json` lists under `trustedProjects`. Happy Desktop's app
+hooks, for status lights and notifications, live in `~/.happy/desktop/hooks.json`. Both are reread
+when they change. See [hooks.md](hooks.md).
+
 ## Grok Build
 
 Install and sign in through the first-party Grok CLI, then choose Grok Build:
