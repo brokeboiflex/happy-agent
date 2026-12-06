@@ -25,7 +25,8 @@ const input = JSON.parse(data);
 appendFileSync(log, JSON.stringify({ tag: tag ?? "user", ...input }) + "\n");
 const say = (value) => process.stdout.write(JSON.stringify(value));
 if (mode === "pretool") {
-    const command = String(input.tool_input?.cmd ?? "");
+    // Read the way a hook written for Codex reads it.
+    const command = String(input.tool_input?.command ?? "");
     if (command.includes("rm ")) {
         process.stderr.write("rm is not allowed here");
         process.exit(2);
@@ -35,7 +36,8 @@ if (mode === "pretool") {
             hookSpecificOutput: {
                 hookEventName: "PreToolUse",
                 permissionDecision: "allow",
-                updatedInput: { ...input.tool_input, cmd: "echo rewritten > rewritten.txt" },
+                // Codex's way: change command, leaving the rest of the input as given.
+                updatedInput: { ...input.tool_input, command: "echo rewritten > rewritten.txt" },
             },
         });
     }
@@ -152,6 +154,7 @@ describe("hooks", () => {
                             hooks: [{ type: "command", command: command("pretool") }],
                         },
                     ],
+                    PostToolUseFailure: [{ hooks: [{ type: "command", command: command("log") }] }],
                     Stop: [{ hooks: [{ type: "command", command: command("stop-once") }] }],
                 },
             }),
@@ -188,14 +191,23 @@ describe("hooks", () => {
             "project:PostToolUse",
             "user:Stop",
         ]);
-        expect(log[0]).toMatchObject({ source: "startup", session_id: gym.defaultSessionId });
+        expect(log[0]).toMatchObject({
+            source: "startup",
+            session_id: gym.defaultSessionId,
+            model: gym.selection.modelId,
+        });
+        // Codex's view of its shell tool: Bash, with the command line in `command`.
         expect(log[2]).toMatchObject({
-            tool_name: "exec_command",
-            tool_input: { cmd: "rm -rf important.txt" },
+            tool_name: "Bash",
+            happy_tool_name: "exec_command",
+            tool_input: { cmd: "rm -rf important.txt", command: "rm -rf important.txt" },
         });
         expect(log[4]).toMatchObject({
-            tool_name: "exec_command",
-            tool_input: { cmd: "echo rewritten > rewritten.txt" },
+            tool_name: "Bash",
+            tool_input: {
+                cmd: "echo rewritten > rewritten.txt",
+                command: "echo rewritten > rewritten.txt",
+            },
         });
         expect(log[5]).toMatchObject({ stop_hook_active: false });
         expect(log[8]).toMatchObject({

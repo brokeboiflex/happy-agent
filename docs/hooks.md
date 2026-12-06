@@ -98,6 +98,12 @@ expression. Tool names are the provider's own: `Bash`, `Edit`, `Write`, `Read` f
 `exec_command` and `shell` also match `Bash`, `apply_patch` matches `Edit` and `Write`, and
 `spawn_agent` matches `Agent`.
 
+Hook input shows GPT models' tools the way Codex does, so a hook written for Codex reads them
+unchanged: `exec_command` arrives as `tool_name: "Bash"` with the command line in
+`tool_input.command` (beside its own `cmd`) and `happy_tool_name: "exec_command"`, and
+`apply_patch` carries the patch text in `tool_input.command` (beside its own `patch`). A
+`PreToolUse` rewrite may change either `command` or the native field; whichever changed runs.
+
 Hooks run on Happy Agent's computer with the person's own permissions, outside the agent sandbox,
 like Claude Code's and Codex's. The process starts in the agent's folder, or in the home folder
 when that folder is on a runner. `HAPPY_PROJECT_DIR` and `CLAUDE_PROJECT_DIR` name the agent's
@@ -107,7 +113,7 @@ folder and `HAPPY_HOOK_EVENT` the event. On timeout the whole process tree is ki
 
 | Event                       | Fires                                                                               | Matcher                                                        | What it can do                                        |
 | --------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------- |
-| `SessionStart`              | A new conversation's first run; after a compaction                                  | `startup`, `compact`                                           | Add context                                           |
+| `SessionStart`              | A new conversation's first message, before `UserPromptSubmit`; after a compaction   | `startup`, `compact`                                           | Add context                                           |
 | `SubagentStart`             | A delegated agent's first run                                                       | `subagent`                                                     | Add context                                           |
 | `UserPromptSubmit`          | A message reaches the agent, before the model sees it                               | —                                                              | Add context; block (stops the run; the message stays) |
 | `PreToolUse`                | Before a tool runs                                                                  | Tool name                                                      | Block the call; rewrite its arguments; add context    |
@@ -122,7 +128,8 @@ folder and `HAPPY_HOOK_EVENT` the event. On timeout the whole process tree is ki
 | `SessionEnd`                | A conversation is archived                                                          | `other`                                                        | Observe only                                          |
 
 Observe-only events run in the background and never hold the agent up. `Notification` fires the
-moment the question exists, not after a delay. `Stop` does not fire for a run the person
+moment the question exists, not after a delay. A call a `PreToolUse` hook refused fires no
+`PostToolUse` or `PostToolUseFailure`. `Stop` does not fire for a run the person
 interrupted or one that failed; those fire `Interrupt` and `StopFailure`.
 
 ### Input

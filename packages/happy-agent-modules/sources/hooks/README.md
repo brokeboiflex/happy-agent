@@ -24,19 +24,19 @@ hook type other than `command`, or Claude's `if` filter, skips that handler with
 
 ## Events and the hooks they ride on
 
-| Event                                     | Agent Base hook                                                               |
-| ----------------------------------------- | ----------------------------------------------------------------------------- |
-| `SessionStart` / `SubagentStart`          | `beforeAgentLoop` of an agent `agentCreatedTransact` marked fresh             |
-| `SessionStart` (`compact`), `PostCompact` | `afterCompaction` with a completed result                                     |
-| `PreCompact`                              | `beforeCompaction`                                                            |
-| `UserPromptSubmit`                        | `messageAccepted`, for user and agent messages                                |
-| `PreToolUse`                              | `beforeToolCall`                                                              |
-| `PostToolUse` / `PostToolUseFailure`      | `afterToolCall`                                                               |
-| `Interrupt`                               | `afterTurn` of an aborted turn a hook did not stop                            |
-| `Stop` / `SubagentStop`                   | `afterAgentLoop`, unless the run was interrupted or its last inference failed |
-| `StopFailure`                             | `afterAgentSettled` with an error                                             |
-| `SessionEnd`                              | `agentArchived`                                                               |
-| `Notification`                            | `UserInputModule.onEvent` for `user_input_requested`                          |
+| Event                                     | Agent Base hook                                                                        |
+| ----------------------------------------- | -------------------------------------------------------------------------------------- |
+| `SessionStart` / `SubagentStart`          | `messageAccepted` of the first message of an agent `agentCreatedTransact` marked fresh |
+| `SessionStart` (`compact`), `PostCompact` | `afterCompaction` with a completed result                                              |
+| `PreCompact`                              | `beforeCompaction`                                                                     |
+| `UserPromptSubmit`                        | `messageAccepted`, for user and agent messages                                         |
+| `PreToolUse`                              | `beforeToolCall`                                                                       |
+| `PostToolUse` / `PostToolUseFailure`      | `afterToolCall`, except for a call a `PreToolUse` hook refused                         |
+| `Interrupt`                               | `afterTurn` of an aborted turn a hook did not stop                                     |
+| `Stop` / `SubagentStop`                   | `afterAgentLoop`, unless the run was interrupted or its last inference failed          |
+| `StopFailure`                             | `afterAgentSettled` with an error                                                      |
+| `SessionEnd`                              | `agentArchived`                                                                        |
+| `Notification`                            | `UserInputModule.onEvent` for `user_input_requested`                                   |
 
 Context a hook returns waits in the run's KV and reaches the model as system notices from
 `systemNotificationsTransact` at the next inference boundary. A `Stop` block returns an `inject`

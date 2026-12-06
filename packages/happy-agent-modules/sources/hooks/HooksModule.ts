@@ -47,6 +47,7 @@ import {
 import { hookMatcherIsValid, hookMatcherMatches, hookToolMatchNames } from "./impl/hookMatcher.js";
 import { interpretHookRun, type HookRunVerdict } from "./impl/interpretHookRun.js";
 import { killHookTree, runHookCommand } from "./impl/runHookCommand.js";
+import { hookToolArguments, hookToolView, type HookToolView } from "./impl/hookToolView.js";
 
 /** Context hooks returned, waiting for the next inference of the run that produced it. */
 const PENDING_CONTEXT_KEY = "pendingContext";
@@ -132,6 +133,8 @@ export class HooksModule implements AgentModule {
     readonly #failedRuns = new Set<string>();
     /** Agents whose current run was interrupted, so Stop does not claim it finished. */
     readonly #interrupted = new Set<string>();
+    /** Calls a PreToolUse hook refused, which therefore fire no PostToolUse. */
+    readonly #refusedCalls = new Set<string>();
     /** Agents a hook itself stopped, whose abort is not the person's interrupt. */
     readonly #hookStopped = new Set<string>();
 
@@ -204,35 +207,8 @@ export class HooksModule implements AgentModule {
                 this.#lastText.set(scope.agent.id, event.block.text);
         },
 
-        beforeAgentLoop: async (
-            ctx: Context,
-            scope: AgentModuleScope,
-            loop: AgentBaseLoop,
-        ): Promise<void> => {
+        beforeAgentLoop: (_ctx: Context, scope: AgentModuleScope): void => {
             this.#forget(scope.agent.id);
-            const freshKey = `${FRESH_AGENT_PREFIX}${scope.agent.id}`;
-            if ((await scope.sharedKV.read(ctx, freshKey)) !== true) return;
-            await scope.sharedKV.delete(ctx, freshKey);
-            const parent = await this.#parentOf(ctx, scope.agent.id);
-            const event: HookEventName = parent === null ? "SessionStart" : "SubagentStart";
-            const result = await this.#dispatch(
-                ctx,
-                event,
-                parent === null ? ["startup"] : ["subagent"],
-                this.#compute.folder(ctx),
-                {
-                    ...this.#common(scope),
-                    turn_id: loop.loopId,
-                    ...(parent === null
-                        ? { source: "startup" }
-                        : {
-                              agent_id: scope.agent.id,
-                              agent_type: "subagent",
-                              parent_session_id: parent,
-                          }),
-                },
-            );
-            await this.#remember(ctx, scope, event, result);
         },
 
         messageAccepted: async (
@@ -241,6 +217,9 @@ export class HooksModule implements AgentModule {
             accepted: AgentBaseAcceptedMessage,
         ): Promise<void> => {
             if (accepted.message.role === "system") return;
+            // A new conversation starts with its first message, which is also what selects the
+            // model `SessionStart` reports.
+            await this.#sessionStart(ctx, scope);
             const prompt = accepted.message.content
                 .flatMap((block) => (block.type === "text" ? [block.text] : []))
                 .join("\n");
@@ -265,6 +244,7 @@ export class HooksModule implements AgentModule {
             scope: AgentModuleScope,
             call: AgentBaseToolCall,
         ): Promise<AgentBaseToolCallDecision | undefined> => {
+            const view = hookToolView(call.tool.name, call.arguments);
             const result = await this.#dispatch(
                 ctx,
                 "PreToolUse",
@@ -272,8 +252,7 @@ export class HooksModule implements AgentModule {
                 this.#compute.folder(ctx),
                 {
                     ...this.#common(scope),
-                    tool_name: call.tool.name,
-                    tool_input: call.arguments,
+                    ...toolFields(view),
                     tool_use_id: call.callId,
                 },
             );
@@ -281,6 +260,8 @@ export class HooksModule implements AgentModule {
             if (result.stop !== undefined) await this.#stopRun(scope.agent.id);
             const refusal = result.blocked ?? result.stop?.reason;
             if (refusal !== undefined || result.stop !== undefined) {
+                // The vendors fire no PostToolUse for a call a PreToolUse hook refused.
+                this.#refusedCalls.add(call.callId);
                 return {
                     type: "answer",
                     content: [
@@ -293,7 +274,14 @@ export class HooksModule implements AgentModule {
                 };
             }
             if (result.updatedInput !== undefined)
-                return { type: "run", arguments: result.updatedInput };
+                return {
+                    type: "run",
+                    arguments: hookToolArguments(
+                        call.tool.name,
+                        call.arguments,
+                        result.updatedInput,
+                    ),
+                };
             return undefined;
         },
 
@@ -304,6 +292,7 @@ export class HooksModule implements AgentModule {
         ): Promise<void> => {
             // A tool call ends a streak of Stop-hook continuations, as in Claude Code.
             await scope.runKV.delete(ctx, STOP_CONTINUATIONS_KEY);
+            if (this.#refusedCalls.delete(outcome.callId)) return;
             const text = outcome.content
                 .flatMap((block) => (block.type === "text" ? [block.text] : []))
                 .join("\n");
@@ -315,8 +304,7 @@ export class HooksModule implements AgentModule {
                 this.#compute.folder(ctx),
                 {
                     ...this.#common(scope),
-                    tool_name: outcome.tool.name,
-                    tool_input: outcome.arguments,
+                    ...toolFields(hookToolView(outcome.tool.name, outcome.arguments)),
                     tool_use_id: outcome.callId,
                     ...(outcome.isError
                         ? { error: text }
@@ -475,6 +463,32 @@ export class HooksModule implements AgentModule {
             );
         },
     };
+
+    /** `SessionStart`, or `SubagentStart` for a delegated agent, once per new conversation. */
+    async #sessionStart(ctx: Context, scope: AgentModuleScope): Promise<void> {
+        const freshKey = `${FRESH_AGENT_PREFIX}${scope.agent.id}`;
+        if ((await scope.sharedKV.read(ctx, freshKey)) !== true) return;
+        await scope.sharedKV.delete(ctx, freshKey);
+        const parent = await this.#parentOf(ctx, scope.agent.id);
+        const event: HookEventName = parent === null ? "SessionStart" : "SubagentStart";
+        const result = await this.#dispatch(
+            ctx,
+            event,
+            parent === null ? ["startup"] : ["subagent"],
+            this.#compute.folder(ctx),
+            {
+                ...this.#common(scope),
+                ...(parent === null
+                    ? { source: "startup" }
+                    : {
+                          agent_id: scope.agent.id,
+                          agent_type: "subagent",
+                          parent_session_id: parent,
+                      }),
+            },
+        );
+        await this.#remember(ctx, scope, event, result);
+    }
 
     /** A question or permission request now waits for the person: `Notification`. */
     async #userInputEvent(ctx: Context, event: UserInputEvent): Promise<void> {
@@ -801,6 +815,15 @@ function claudePermissionMode(mode: AgentPermissionMode): string {
         default:
             return "default";
     }
+}
+
+/** A tool call's fields in hook input, under the names Claude Code and Codex use. */
+function toolFields(view: HookToolView): Record<string, unknown> {
+    return {
+        tool_name: view.toolName,
+        tool_input: view.toolInput,
+        ...(view.nativeName === undefined ? {} : { happy_tool_name: view.nativeName }),
+    };
 }
 
 function systemNotice(text: string): SessionSystemMessage {

@@ -22,3 +22,14 @@ need not be where the agent runs. Those signals are Happy Desktop's app hooks; t
 run there. Agent Base checks the abort only when it opens the provider request, so the request is
 cancelled at once rather than never made. Refusing the message before admission would need the
 send route to consult hooks, which is an API change.
+
+## Codex's shell tool reaches hooks as Bash with `command`
+
+A live run with real Claude and GPT models found that a guard written for Codex, reading
+`.tool_input.command`, saw nothing on Happy Agent's `exec_command`, whose argument is `cmd`, so it
+would have let every command through. Codex reports its shell tool to hooks as `Bash` with the
+command line in `command`, and `apply_patch` with the patch in `command`. Hook input now does the
+same beside the native fields (`happy_tool_name` keeps `exec_command`), and a `PreToolUse` rewrite
+of `command` goes back into `cmd` or `patch`. The same run showed `SessionStart` reporting no
+model, because the first loop starts before its message selects one; it now fires from that first
+message. A call a hook refused no longer fires `PostToolUseFailure`, matching Claude Code.
