@@ -1,0 +1,27 @@
+name: Verify hooks on Windows
+
+# Runs the hook command runner for real on Windows: cmd.exe, commandWindows, stdin JSON, exit
+# codes, a quoted Program Files executable, and killing a timed-out process tree.
+on:
+    workflow_dispatch:
+    push:
+        branches: [main]
+        paths:
+            - "packages/happy-agent-modules/sources/hooks/**"
+            - "scripts/verify-hooks-windows.mts"
+            - ".github/workflows/verify-hooks-windows.yml"
+
+permissions:
+    contents: read
+
+jobs:
+    windows:
+        runs-on: windows-2025
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+              with:
+                  node-version: 24
+            - name: Hooks run through cmd.exe
+              run: node scripts/verify-hooks-windows.mts
