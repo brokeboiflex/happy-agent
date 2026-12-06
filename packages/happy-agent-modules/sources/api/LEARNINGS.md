@@ -564,3 +564,13 @@ agent's running run as `aborted/abort` when Events is not answering it, announce
 `run.finished`, and bumps the agent's version. A manual compaction's run is skipped, since the
 abort already cancelled the compaction and Compactions ends that run. A failure here is logged;
 the stop was already accepted.
+
+## A pending question publishes its agent.updated from the background scope
+
+`question.created` was never followed by the `agent.updated` setting `pendingQuestionId`: the
+question is asked from inside the agent's own tool call, and Agent Base refuses a metadata update
+from there because it would wait on that same call. Every question logged "A user input listener
+failed" instead, and clients learned an agent was waiting only on a refetch, so the sidebar and
+Happy Desktop's status-light hooks never showed it. The update now runs from the module's
+background scope, as usage refreshes already do, while the question is still pending; one queue
+per agent keeps "pending" ahead of "settled". The question gym test asserts the event.

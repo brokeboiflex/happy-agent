@@ -785,6 +785,8 @@ export class ApiModule implements AgentModule {
     readonly #backgroundScope = new AsyncResource("happy-agent-api");
     /** Agents whose usage-driven metadata refresh is already scheduled. */
     readonly #pendingUsageMetadataAgents = new Set<string>();
+    /** Each agent's queued pending-question metadata writes, so they land in question order. */
+    readonly #questionMetadataQueues = new Map<string, Promise<void>>();
     /** Per agent, the streamed assistant message being accumulated block by block. */
     readonly #streamingAssistantBlocks = new Map<
         string,
@@ -4122,9 +4124,7 @@ export class ApiModule implements AgentModule {
                 { question },
                 event.at,
             );
-            await this.#updateAgentMetadata(ctx, event.request.askingAgentId, {
-                pendingQuestionId: event.request.id,
-            });
+            this.#queueQuestionMetadata(ctx, event.request.askingAgentId, event.request.id);
             return;
         }
         this.#appendForAgent(
@@ -4144,8 +4144,37 @@ export class ApiModule implements AgentModule {
             },
             event.at,
         );
-        await this.#updateAgentMetadata(ctx, event.request.askingAgentId, {
-            pendingQuestionId: null,
+        this.#queueQuestionMetadata(ctx, event.request.askingAgentId, null);
+    }
+
+    /**
+     * Records the agent's pending question in its metadata, which publishes the `agent.updated`
+     * that accompanies `question.created` and `question.updated`. A question is asked from inside
+     * the asking agent's own tool call, where Agent Base refuses a metadata update because it
+     * would wait on that same call. So the write runs from the module's background scope, as an
+     * ordinary external caller, while the question is still pending; one queue per agent keeps a
+     * question's "pending" ahead of its "settled".
+     */
+    #queueQuestionMetadata(ctx: Context, agentId: string, pendingQuestionId: string | null): void {
+        const previous = this.#questionMetadataQueues.get(agentId) ?? Promise.resolve();
+        const next = previous.then(() =>
+            this.#backgroundScope.runInAsyncScope(async () => {
+                if (this.#closed) return;
+                try {
+                    await this.#updateAgentMetadata(ctx, agentId, { pendingQuestionId });
+                } catch (error: unknown) {
+                    ctx.log.warn(
+                        "The API could not record the agent's pending question.",
+                        { agentId },
+                        error,
+                    );
+                }
+            }),
+        );
+        this.#questionMetadataQueues.set(agentId, next);
+        void next.finally(() => {
+            if (this.#questionMetadataQueues.get(agentId) === next)
+                this.#questionMetadataQueues.delete(agentId);
         });
     }
 

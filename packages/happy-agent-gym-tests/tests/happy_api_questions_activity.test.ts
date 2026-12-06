@@ -103,6 +103,16 @@ describe("public questions and activity API", () => {
             expect(created.payload.question).toEqual(pending);
         }
         expect((await gym.client.getAgent(agentId)).agent.pendingQuestionId).toBe(pending.id);
+        // A watching client learns the agent is waiting from its own agent.updated, which
+        // accompanies question.created while the question is still pending.
+        await gym.waitForEvent(
+            (event) =>
+                event.type === "agent.updated" &&
+                event.payload.agentId === agentId &&
+                (event.payload.changes as { readonly pendingQuestionId?: unknown })
+                    .pendingQuestionId === pending.id,
+            "agent.updated setting pendingQuestionId",
+        );
 
         const answers = await Promise.allSettled([
             gym.client.answerQuestion(agentId, pending.id, {
