@@ -1,0 +1,48 @@
+# Hooks
+
+`HooksModule` runs the person's hook commands at points of the agent loop, in the configuration
+shape and stdin/stdout contract Claude Code and Codex share. The user-facing reference, including
+Happy Desktop's app hooks, is [`docs/hooks.md`](../../../../docs/hooks.md).
+
+```ts
+const hooks = new HooksModule(config, compute, userInput, abort);
+```
+
+It takes the config module for the user's `hooks.json` and `happy.toml` paths, the compute module
+for the folder an agent works in, the user-input module to hear about questions as they are asked,
+and the abort module to stop a run the way the stop button does. It must come before the
+permissions module, so permissions review a call after a hook rewrote it and never review one a
+hook already refused.
+
+## Sources
+
+The user's `hooks.json`, `[hooks]` in the user's `happy.toml`, and `[hooks]` in a project's root
+`happy.toml` when the user's `hooks.json` lists that folder or one above it under
+`trustedProjects`. Each file is parsed again only when its size or modification time changes; a
+broken file is reported once per version and contributes nothing. Parsing is lenient per handler: a
+hook type other than `command`, or Claude's `if` filter, skips that handler with a warning.
+
+## Events and the hooks they ride on
+
+| Event                                     | Agent Base hook                                                               |
+| ----------------------------------------- | ----------------------------------------------------------------------------- |
+| `SessionStart` / `SubagentStart`          | `beforeAgentLoop` of an agent `agentCreatedTransact` marked fresh             |
+| `SessionStart` (`compact`), `PostCompact` | `afterCompaction` with a completed result                                     |
+| `PreCompact`                              | `beforeCompaction`                                                            |
+| `UserPromptSubmit`                        | `messageAccepted`, for user and agent messages                                |
+| `PreToolUse`                              | `beforeToolCall`                                                              |
+| `PostToolUse` / `PostToolUseFailure`      | `afterToolCall`                                                               |
+| `Interrupt`                               | `afterTurn` of an aborted turn a hook did not stop                            |
+| `Stop` / `SubagentStop`                   | `afterAgentLoop`, unless the run was interrupted or its last inference failed |
+| `StopFailure`                             | `afterAgentSettled` with an error                                             |
+| `SessionEnd`                              | `agentArchived`                                                               |
+| `Notification`                            | `UserInputModule.onEvent` for `user_input_requested`                          |
+
+Context a hook returns waits in the run's KV and reaches the model as system notices from
+`systemNotificationsTransact` at the next inference boundary. A `Stop` block returns an `inject`
+action, which makes Agent Base run another turn; the run KV counts continuations so the eighth in
+a row without a tool call ends the run. Observe-only events run in the background.
+
+Commands run on this machine through `node:child_process` with the shell (`/bin/sh`, or
+`%ComSpec%` on Windows), each leading its own process group on macOS and Linux so a timeout kills
+its whole tree; `close()` kills whatever still runs at shutdown.

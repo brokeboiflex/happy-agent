@@ -1521,6 +1521,7 @@ const pathSchemaSet = Type.Object(
         globalConfigPath: pathSchema,
         happyHome: pathSchema,
         historyDumpHome: pathSchema,
+        hooksConfigPath: pathSchema,
         instructionsPath: pathSchema,
         localConfigPath: pathSchema,
         logPath: pathSchema,
@@ -5096,6 +5097,8 @@ export function parseHappyAgentConfigToml(source: string): {
         "presence",
         "profile",
         "harnesses",
+        // Hook commands; the hooks module reads and validates this table itself.
+        "hooks",
         "providers",
         "settings",
         "skills",
@@ -5332,6 +5335,8 @@ function derivePaths(input: HappyAgentConfigurationInput): HappyAgentConfigurati
         globalConfigPath: join(configHome, "happy.toml"),
         happyHome,
         historyDumpHome: join(observationHome, "history"),
+        // The person's own hook commands, in the shape Claude Code and Codex use.
+        hooksConfigPath: join(configHome, "hooks.json"),
         instructionsPath: join(configHome, "AGENTS.md"),
         localConfigPath: join(process.cwd(), "happy.toml"),
         logPath: join(observationHome, "agent.log"),

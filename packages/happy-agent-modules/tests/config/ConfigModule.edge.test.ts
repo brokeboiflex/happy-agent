@@ -176,6 +176,11 @@ describe("ConfigModule edge coverage", () => {
                 ),
                 happyHome: join(root, ".happy"),
                 historyDumpHome: join(root, ".happy", "agent", "observation", "history"),
+                hooksConfigPath: join(
+                    root,
+                    process.platform === "darwin" ? "Happy/Config" : "happy/config",
+                    "hooks.json",
+                ),
                 instructionsPath: join(
                     root,
                     process.platform === "darwin" ? "Happy/Config" : "happy/config",

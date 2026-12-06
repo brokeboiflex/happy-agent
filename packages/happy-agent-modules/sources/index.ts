@@ -437,6 +437,9 @@ export { setPresenceTool } from "./presence/tools/set_presence.js";
 // Abort: one transactional cancellation across an agent and its complete descendant tree.
 export * from "./abort/index.js";
 
+// Hooks: the person's commands at points of the agent loop, in Claude Code's and Codex's shape.
+export * from "./hooks/index.js";
+
 // Collaboration: create agents, exchange asynchronous messages, and interrupt delegated work.
 export * from "./collaboration/index.js";
 export * from "./subtasks/index.js";

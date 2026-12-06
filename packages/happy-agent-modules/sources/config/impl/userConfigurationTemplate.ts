@@ -144,6 +144,15 @@ export const HAPPY_TOML_TEMPLATE = `# Happy configuration for Happy Agent.
 # [permissions]
 # protected_paths = ["master-plans", ".env.production"]
 
+# Hook commands at points of the agent loop, in the shape Claude Code and Codex use. They may
+# also live in hooks.json beside this file; a project's happy.toml hooks run only for folders
+# listed under "trustedProjects" in that hooks.json. See docs/hooks.md.
+# [[hooks.PreToolUse]]
+# matcher = "Bash"
+# [[hooks.PreToolUse.hooks]]
+# type = "command"
+# command = "~/bin/check-command.sh"
+
 # [p2p]
 # name = "My Mac"
 # enable_direct = false

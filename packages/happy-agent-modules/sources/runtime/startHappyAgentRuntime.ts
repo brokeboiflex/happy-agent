@@ -70,6 +70,7 @@ import { CleanupModule } from "../cleanup/index.js";
 import { GeminiModule } from "../gemini/index.js";
 import { GitModule } from "../git/index.js";
 import { GoalModule } from "../goal/index.js";
+import { HooksModule } from "../hooks/index.js";
 import { HappyModule } from "../happy/index.js";
 import { HappyTeamsModule } from "../happyTeams/index.js";
 import { HistoryModule } from "../history/index.js";
@@ -204,6 +205,7 @@ export interface HappyAgentRuntimeModules {
     readonly files: ProjectFilesModule;
     readonly gemini: GeminiModule;
     readonly goal: GoalModule;
+    readonly hooks: HooksModule;
     readonly happy: HappyModule;
     readonly happyTeams: HappyTeamsModule;
     readonly history: HistoryModule;
@@ -692,6 +694,8 @@ export async function startHappyAgentRuntime(
         const userInput = new UserInputModule(presence, config);
         const mcp = new McpModule(config, userInput, workspaces, runners, compute.computeModule);
         registerShutdown("mcp", async () => await mcp.close());
+        const hooks = new HooksModule(config, computeModule, userInput, abort);
+        registerShutdown("hooks", async () => await hooks.close());
         userInput.onEventTransactional(async (listenerCtx, event) => {
             if (event.type !== "user_input_answered") return;
             if (event.actingAgentId !== event.request.askingAgentId) return;
@@ -929,6 +933,7 @@ export async function startHappyAgentRuntime(
             goal,
             happy,
             happyTeams,
+            hooks,
             history,
             imageGeneration,
             installation,
@@ -988,6 +993,9 @@ export async function startHappyAgentRuntime(
             toolDiscovery,
             history,
             modelSwitch,
+            // Hooks decide about a tool call before permissions review it, so a hook's rewrite
+            // is reviewed and a hook's refusal needs no review at all.
+            hooks,
             permissions,
             autoModule,
             presence,

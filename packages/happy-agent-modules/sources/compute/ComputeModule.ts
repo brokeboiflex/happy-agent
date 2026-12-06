@@ -376,6 +376,29 @@ export class ComputeModule implements AgentModule {
     }
 
     /**
+     * The folder the agent owning this context works in, and whether that path is on this
+     * machine: a runner's folder exists only on the runner. A container mounts the folder at the
+     * same path, so its folder is on this machine too. Absent for an agent with no machine.
+     */
+    folder(ctx: Context): { readonly cwd: string; readonly onThisMachine: boolean } | undefined {
+        return this.#folderFrom(agentModuleConfig(ctx, this.name));
+    }
+
+    /** {@link folder} for an agent known by its configuration rather than its context. */
+    folderOf(
+        config: AgentConfig,
+    ): { readonly cwd: string; readonly onThisMachine: boolean } | undefined {
+        return this.#folderFrom(config.modules?.[this.name]);
+    }
+
+    #folderFrom(
+        raw: unknown,
+    ): { readonly cwd: string; readonly onThisMachine: boolean } | undefined {
+        if (!Value.Check(agentComputeConfigSchema, raw)) return undefined;
+        return { cwd: raw.cwd, onThisMachine: raw.runnerId === undefined };
+    }
+
+    /**
      * Resolve the exact compute cached for this agent, or no compute when none was configured or
      * the agent is archived.
      */
