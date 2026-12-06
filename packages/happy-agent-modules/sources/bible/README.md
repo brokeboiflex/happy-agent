@@ -26,9 +26,12 @@ the machine's own sign-in), Mesh (the hint, both ways), Tasks (the merge), and D
 
 ## What agents are told
 
-When a repository is connected, every agent's instructions say where the Bible is, to read its
-`RULES.md` before writing there, to look there for what the person saved before, to write files
-directly instead of running git, and that files over 50 MB are not synced. The text depends only
+When a repository is connected, every agent's instructions say where the Bible is, that it is a
+plain folder read with the agent's own file and shell tools and not a Surface or vault, to look
+there whenever the person mentions the Bible or something they saved before, to read its
+`RULES.md` before writing there, to write files directly instead of running git, and that files
+over 50 MB are not synced. A Surface or vault is a different feature with tools of its own; an
+agent once took a question about the Bible to them, found nothing, and said none was connected. The text depends only
 on the folder, so it does not change between turns. How the Bible is organized is `RULES.md`'s
 business: the module writes the default from `impl/bibleRules.ts` once, into a repository that
 is empty when it first connects, and never again.
