@@ -192,6 +192,7 @@ describe("a mesh of two daemons joined by one peer session", () => {
             // It is in the person's happy.toml, so the daemon does not offer to remove it.
             source: "config",
             removable: false,
+            peerControlsThis: true,
         });
 
         const desktop = await fixture(desktopConfig(port));

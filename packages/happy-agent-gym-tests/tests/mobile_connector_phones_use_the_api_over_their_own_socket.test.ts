@@ -337,7 +337,8 @@ describe.each(["tailcat", "https"] as const)("phones use the API over %s", (mode
             ["POST", "/v0/mobile-connector/pairing", undefined],
             ["POST", "/v0/mobile-connector/pairing/confirm", { pairingId: "x" }],
             ["POST", "/v0/mobile-connector/pairing/cancel", { pairingId: "x" }],
-            ["DELETE", `/v0/mobile-connector/devices/${paired.deviceId}`, undefined],
+            // Phones may revoke only their own device, never another device.
+            ["DELETE", "/v0/mobile-connector/devices/other-device-id", undefined],
             ["POST", HANDSHAKE, { commitment: "x" }],
             ["GET", HANDSHAKE, undefined],
         ] as const) {

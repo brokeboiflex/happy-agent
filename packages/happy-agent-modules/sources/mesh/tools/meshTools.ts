@@ -35,6 +35,10 @@ const nodeSummarySchema = Type.Object(
         services: Type.Array(Type.String()),
         /** Whether wake_node can be tried: another node whose network interfaces are known. */
         canWake: Type.Boolean(),
+        /** Whether this computer may control/use that peer; null for self or when unknown. */
+        thisControlsPeer: Type.Union([Type.Boolean(), Type.Null()]),
+        /** Whether that peer may control/use this computer; null for self. */
+        peerControlsThis: Type.Union([Type.Boolean(), Type.Null()]),
     },
     { additionalProperties: false },
 );
@@ -46,7 +50,7 @@ const nodeListSchema = Type.Object(
 const gigabytes = (bytes: number): number => Math.round((bytes / 1024 ** 3) * 10) / 10;
 
 /** What a model needs to choose a node: no addresses, MACs, or other network detail. */
-function summarize(node: MeshNode): Static<typeof nodeSummarySchema> {
+function summarize(node: MeshNode, module: MeshModule): Static<typeof nodeSummarySchema> {
     const record = node.record;
     return {
         nodeId: node.nodeId,
@@ -71,6 +75,9 @@ function summarize(node: MeshNode): Static<typeof nodeSummarySchema> {
         })),
         services: Object.keys(record?.services ?? {}),
         canWake: !node.self && node.wakeable,
+        thisControlsPeer:
+            node.self || node.nodeId === null ? null : module.thisControlsPeer(node.nodeId),
+        peerControlsThis: node.self ? null : (node.peerControlsThis ?? null),
     };
 }
 
@@ -93,13 +100,15 @@ export function meshTools(module: MeshModule) {
                 "which computer is online",
             ],
             description:
-                "List every node in this installation's mesh: this node and each configured peer. Each entry gives the node ID, whether it is online, its platform, processor, memory, GPUs with their memory, the services it offers, and whether it can be woken. An offline node keeps the description it last announced; described=false means it has never connected, so nothing is known about it yet. Reads local state only and contacts no node. Use the node ID with wake_node and send_peer_agent_message.",
+                "List every node in this installation's mesh: this node and each configured peer. Each entry gives the node ID, whether it is online, its platform, processor, memory, GPUs with their memory, the services it offers, whether it can be woken, and control in each direction (thisControlsPeer and peerControlsThis). An offline node keeps the description it last announced; described=false means it has never connected, so nothing is known about it yet. Reads local state only and contacts no node. Use the node ID with wake_node and send_peer_agent_message.",
             parameters: Type.Object({}, { additionalProperties: false }),
             returnType: nodeListSchema,
             durable: true,
             shouldReviewInAutoMode: () => false,
             autoReview: "never",
-            execute: async (ctx) => ({ nodes: (await module.nodes(ctx)).nodes.map(summarize) }),
+            execute: async (ctx) => ({
+                nodes: (await module.nodes(ctx)).nodes.map((node) => summarize(node, module)),
+            }),
             toLLM,
         }),
         defineAgentTool({

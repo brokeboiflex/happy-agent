@@ -5,6 +5,9 @@ export {
     mobileOwnerSchema,
     mobilePairingSnapshotSchema,
     mobilePairingStatusSchema,
+    mobilePhoneComputerSchema,
+    mobilePhoneLinkSchema,
+    mobilePhoneReportSchema,
     STANDALONE_MOBILE_OWNER,
     type MobileConnectorEvent,
     type MobileConnectorListener,
@@ -18,6 +21,9 @@ export {
     type MobileOwner,
     type MobilePairingSnapshot,
     type MobilePairingStatus,
+    type MobilePhoneComputer,
+    type MobilePhoneLink,
+    type MobilePhoneReport,
 } from "./MobileConnector.js";
 export { MobileConnectorError, type MobileConnectorErrorCode } from "./MobileConnectorError.js";
 export { MobileConnectorModule } from "./MobileConnectorModule.js";

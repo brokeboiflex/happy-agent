@@ -88,6 +88,12 @@ const LONG_POLL_TIMEOUT_MS = 40000;
 const CONTROL_TIMEOUT_MS = 15000;
 /** A listing is kept this long for the pages after its first. */
 const LISTING_TTL_MS = 5 * 60000;
+/**
+ * Hard time limit for the transfer-scoped access exception on the offering node, independent of
+ * what the receiving peer reports. After one hour from `createdAt`, `transfer.manifest`,
+ * `transfer.read`, and `transfer.hash` are no longer admitted without general control.
+ */
+export const MESH_TRANSFER_OFFER_ACCESS_TTL_MS = 60 * 60 * 1000;
 const MAX_LISTINGS = 8;
 const MAX_MANIFEST_PAGE_BYTES = 96 * 1024;
 const MAX_HASHES = 64;
@@ -115,6 +121,8 @@ class FileFailure extends Error {}
 interface Entry {
     transfer: MeshTransfer;
     readonly requestedDestination: string | null;
+    /** True when this node initiated the outgoing transfer via `send`/`transfer.offer`. */
+    readonly offeredByThisNode: boolean;
     published: MeshTransfer;
     readonly waiters: Set<() => void>;
     timer: NodeJS.Timeout | undefined;
@@ -140,6 +148,7 @@ interface Manifest {
 }
 interface CachedListing {
     readonly nodeId: string;
+    readonly transferId: string;
     readonly source: TransferSource;
     readonly listing: TransferListing;
     readonly expiresAt: number;
@@ -184,16 +193,31 @@ export class MeshTransfersModule implements AgentModule {
         this.#config = config;
         this.#mesh = mesh;
         this.#durable = durable;
-        // Every handler is told the calling node. A rule about what one particular node may ask
-        // belongs at the top of the handler it concerns, beside the path policy applied there.
-        mesh.registerRpcHandler(meshTransferManifestMethod, async (ctx, params, caller) =>
-            this.#answer(async () => await this.#serveManifest(ctx, params, caller.nodeId)),
+        // Every handler is told the calling node. Under one-way control (`peerControlsThis: false`),
+        // `manifest`, `read`, and `hash` are allowed only for a live outgoing transfer this node
+        // itself offered to that exact session-proven caller via `transfer.offer`, and only for
+        // that transfer's own source path.
+        const allowOffered = (
+            caller: { readonly nodeId: string },
+            params: { readonly transferId: string; readonly path: string },
+        ): boolean => this.#isLiveOffer(caller.nodeId, params.transferId, params.path);
+        mesh.registerRpcHandler(
+            meshTransferManifestMethod,
+            async (ctx, params, caller) =>
+                this.#answer(async () => await this.#serveManifest(ctx, params, caller.nodeId)),
+            { allowWithoutControl: allowOffered },
         );
-        mesh.registerRpcHandler(meshTransferReadMethod, async (_ctx, params, caller) =>
-            this.#answer(async () => await this.#serveRead(params, caller.nodeId)),
+        mesh.registerRpcHandler(
+            meshTransferReadMethod,
+            async (_ctx, params, caller) =>
+                this.#answer(async () => await this.#serveRead(params, caller.nodeId)),
+            { allowWithoutControl: allowOffered },
         );
-        mesh.registerRpcHandler(meshTransferHashMethod, async (ctx, params, caller) =>
-            this.#answer(async () => await this.#serveHash(ctx, params, caller.nodeId)),
+        mesh.registerRpcHandler(
+            meshTransferHashMethod,
+            async (ctx, params, caller) =>
+                this.#answer(async () => await this.#serveHash(ctx, params, caller.nodeId)),
+            { allowWithoutControl: allowOffered },
         );
         mesh.registerRpcHandler(meshTransferOfferMethod, async (ctx, params, caller) =>
             this.#answer(async () => await this.#serveOffer(ctx, params, caller.nodeId)),
@@ -242,7 +266,7 @@ export class MeshTransfersModule implements AgentModule {
         for (const stored of await ctx.inTx(queryMeshTransfers))
             this.#entries.set(
                 stored.transfer.id,
-                entryOf(stored.transfer, stored.requestedDestination),
+                entryOf(stored.transfer, stored.requestedDestination, stored.offeredByThisNode),
             );
         return {
             // A transfer that was moving when the daemon stopped takes up again. Asking for a
@@ -269,6 +293,8 @@ export class MeshTransfersModule implements AgentModule {
     ): Promise<MeshTransfer> {
         const existing = request.id === undefined ? undefined : this.#entries.get(request.id);
         if (existing !== undefined) return existing.transfer;
+        if (this.#mesh.thisControlsPeer(request.nodeId) === false)
+            throw new TransferRefusal("denied", this.#mesh.controlRefusalMessage(request.nodeId));
         await resolveTransferSource(request.path, this.#home, await this.#policy());
         return await this.#create(ctx, "outgoing", request);
     }
@@ -283,6 +309,8 @@ export class MeshTransfersModule implements AgentModule {
     ): Promise<MeshTransfer> {
         const existing = request.id === undefined ? undefined : this.#entries.get(request.id);
         if (existing !== undefined) return existing.transfer;
+        if (this.#mesh.thisControlsPeer(request.nodeId) === false)
+            throw new TransferRefusal("denied", this.#mesh.controlRefusalMessage(request.nodeId));
         return await this.#create(ctx, "incoming", request);
     }
 
@@ -466,7 +494,12 @@ export class MeshTransfersModule implements AgentModule {
             updatedAt: now,
             finishedAt: null,
         };
-        return await this.#admit(ctx, transfer, request.destination ?? null);
+        return await this.#admit(
+            ctx,
+            transfer,
+            request.destination ?? null,
+            direction === "outgoing",
+        );
     }
 
     /** Record a new transfer and its durable run in one transaction, then announce it. */
@@ -474,14 +507,19 @@ export class MeshTransfersModule implements AgentModule {
         ctx: Context,
         transfer: MeshTransfer,
         requestedDestination: string | null,
+        offeredByThisNode: boolean,
     ): Promise<MeshTransfer> {
         if (!Value.Check(meshTransferSchema, transfer))
             throw new Error("The transfer request is invalid.");
-        const entry = entryOf(transfer, requestedDestination);
+        const entry = entryOf(transfer, requestedDestination, offeredByThisNode);
         this.#entries.set(transfer.id, entry);
         try {
             await ctx.inTx(async (txCtx) => {
-                await saveMeshTransfer(txCtx, { transfer, requestedDestination });
+                await saveMeshTransfer(txCtx, {
+                    transfer,
+                    requestedDestination,
+                    offeredByThisNode,
+                });
                 await this.#schedule(txCtx, transfer.id);
             });
         } catch (error) {
@@ -536,6 +574,7 @@ export class MeshTransfersModule implements AgentModule {
                         await saveMeshTransfer(txCtx, {
                             transfer,
                             requestedDestination: entry.requestedDestination,
+                            offeredByThisNode: entry.offeredByThisNode,
                         });
                     });
                 })
@@ -1235,7 +1274,17 @@ export class MeshTransfersModule implements AgentModule {
             await this.#mirror(entry, offered.transfer);
             if (entry.transfer.state === "queued") this.#update(entry, { state: "running" }, true);
         }
+        // If this node no longer controls the peer, finish the outgoing transfer instead of
+        // leaving it stuck in `running` or `waiting` (which would also leave an offer live).
+        if (this.#mesh.thisControlsPeer(nodeId) === false) {
+            await this.#finish(entry, "failed", this.#mesh.controlRefusalMessage(nodeId));
+            return;
+        }
         for (;;) {
+            if (this.#mesh.thisControlsPeer(nodeId) === false) {
+                await this.#finish(entry, "failed", this.#mesh.controlRefusalMessage(nodeId));
+                return;
+            }
             const answer = await this.#call(
                 ctx,
                 nodeId,
@@ -1322,6 +1371,24 @@ export class MeshTransfersModule implements AgentModule {
         }
     }
 
+    /**
+     * Whether `callerNodeId` may run `transfer.manifest`/`read`/`hash` against `path` without
+     * general control: only for a live outgoing transfer this node itself offered to that exact
+     * session-proven caller via `transfer.offer`, within `MESH_TRANSFER_OFFER_ACCESS_TTL_MS` of
+     * `createdAt`, and only for that transfer's source path.
+     */
+    #isLiveOffer(callerNodeId: string, transferId: string, path: string): boolean {
+        const entry = this.#entries.get(transferId);
+        if (entry === undefined) return false;
+        if (!entry.offeredByThisNode) return false;
+        if (entry.transfer.direction !== "outgoing") return false;
+        if (entry.transfer.nodeId !== callerNodeId) return false;
+        if (FINISHED.includes(entry.transfer.state)) return false;
+        if (Date.now() - entry.transfer.createdAt >= MESH_TRANSFER_OFFER_ACCESS_TTL_MS)
+            return false;
+        return entry.transfer.source === path;
+    }
+
     /** The transfer `nodeId` is the other end of, or a refusal. */
     #known(transferId: string, nodeId: string): Entry {
         const entry = this.#entries.get(transferId);
@@ -1354,7 +1421,10 @@ export class MeshTransfersModule implements AgentModule {
             if (cached.expiresAt <= now) this.#listings.delete(listingId);
         let listingId = params.listingId;
         let cached = listingId === undefined ? undefined : this.#listings.get(listingId);
-        if (listingId !== undefined && cached?.nodeId !== nodeId)
+        if (
+            listingId !== undefined &&
+            (cached?.nodeId !== nodeId || cached?.transferId !== params.transferId)
+        )
             throw new TransferRefusal(
                 "listing_expired",
                 "That listing is no longer kept; list again.",
@@ -1363,7 +1433,13 @@ export class MeshTransfersModule implements AgentModule {
             const policy = await this.#policy();
             const source = await resolveTransferSource(params.path, this.#home, policy);
             const listing = await listTransferSource(source, policy, ctx.lifetime);
-            cached = { nodeId, source, listing, expiresAt: now + LISTING_TTL_MS };
+            cached = {
+                nodeId,
+                transferId: params.transferId,
+                source,
+                listing,
+                expiresAt: now + LISTING_TTL_MS,
+            };
             listingId = createId();
             while (this.#listings.size >= MAX_LISTINGS)
                 this.#listings.delete(this.#listings.keys().next().value!);
@@ -1401,6 +1477,9 @@ export class MeshTransfersModule implements AgentModule {
         nodeId: string,
     ): Promise<void> {
         if (this.#entries.has(params.transferId)) return;
+        // When this node cannot poll the peer's `transfer.status`, do not create an un-pollable
+        // noted entry or start a follow run that would remain `running` indefinitely.
+        if (this.#mesh.thisControlsPeer(nodeId) === false) return;
         const now = Date.now();
         await this.#admit(
             ctx,
@@ -1424,6 +1503,7 @@ export class MeshTransfersModule implements AgentModule {
                 finishedAt: null,
             },
             params.destination ?? null,
+            false,
         ).catch(() => undefined);
     }
 
@@ -1534,10 +1614,15 @@ export class MeshTransfersModule implements AgentModule {
     }
 }
 
-function entryOf(transfer: MeshTransfer, requestedDestination: string | null): Entry {
+function entryOf(
+    transfer: MeshTransfer,
+    requestedDestination: string | null,
+    offeredByThisNode: boolean,
+): Entry {
     return {
         transfer,
         requestedDestination,
+        offeredByThisNode,
         published: transfer,
         waiters: new Set(),
         timer: undefined,

@@ -746,4 +746,44 @@ describe("removing a device", () => {
         // A hand-written listener with no pairing keeps its loopback default.
         expect(desktop.lastReach()).toBe("loopback");
     });
+
+    it("persists initial peerControlsThis atomically when pairing via invitation options", async () => {
+        const port = await freePort();
+        const inviter = await start(undefined, loopback(port), "Inviter");
+        const joinerNode = await start(undefined, loopback(await freePort()), "Joiner");
+        const controlOnly = defineMeshRpcMethod({
+            name: "test.control_ping",
+            access: "control",
+            params: Type.Object({}),
+            result: Type.Object({ ok: Type.Literal(true) }),
+        });
+        inviter.mesh.registerRpcHandler(controlOnly, async () => ({ ok: true as const }));
+        joinerNode.mesh.registerRpcHandler(controlOnly, async () => ({ ok: true as const }));
+
+        const created = await inviter.mesh.createInvitation(inviter.ctx, {
+            peerControlsThis: false,
+        });
+        const accepted = await joinerNode.mesh.acceptInvitation(joinerNode.ctx, created.code, {
+            peerControlsThis: true,
+        });
+        const inviterId = created.invitation.nodeId;
+        const joinerId = (await joinerNode.mesh.nodes(joinerNode.ctx)).nodes.find(
+            (n) => n.self,
+        )!.nodeId!;
+        expect(accepted.nodeId).toBe(inviterId);
+
+        // Immediately on admission — with no separate setPeerControl call — inviter denies joiner
+        // control while joiner allows inviter control.
+        expect(inviter.mesh.peerControlsThis(joinerId)).toBe(false);
+        expect(joinerNode.mesh.peerControlsThis(inviterId)).toBe(true);
+        await online(inviter, joinerId);
+        await online(joinerNode, inviterId);
+        expect(
+            await joinerNode.mesh.request(joinerNode.ctx, inviterId, controlOnly, {}),
+        ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        expect(await inviter.mesh.request(inviter.ctx, joinerId, controlOnly, {})).toEqual({
+            ok: true,
+            result: { ok: true },
+        });
+    });
 });

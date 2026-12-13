@@ -12,6 +12,7 @@ import type { BotsModule } from "../../sources/bots/index.js";
 import { DurableFunctionsModule } from "../../sources/durableFunctions/index.js";
 import { defineMeshRpcMethod, MeshModule, type MeshSnapshot } from "../../sources/mesh/index.js";
 import type { MeshOsInterfaces } from "../../sources/mesh/impl/meshInterfaces.js";
+import { queryMeshNodes } from "../../sources/mesh/persistence/meshNodes.js";
 import type { NodeModule } from "../../sources/node/index.js";
 import { PeerMessagingModule } from "../../sources/peerMessaging/index.js";
 import type { SurfacesModule } from "../../sources/surfaces/index.js";
@@ -153,7 +154,16 @@ async function start(
         cleanup.push(() => database.close());
     }
     cleanup.push(stop);
-    return { installation: { root, database }, mesh, meshHooks, ctx, snapshots, stop, rename };
+    return {
+        installation: { root, database },
+        peers,
+        mesh,
+        meshHooks,
+        ctx,
+        snapshots,
+        stop,
+        rename,
+    };
 }
 type Started = Awaited<ReturnType<typeof start>>;
 
@@ -414,6 +424,7 @@ describe("two installations joined by one peer session", () => {
             // It is in the person's happy.toml, so the daemon does not offer to remove it.
             source: "config",
             removable: false,
+            peerControlsThis: true,
         });
     });
 
@@ -585,5 +596,191 @@ describe("waking a node that sleeps", () => {
         } as never);
         expect(woken).toMatchObject({ sent: false, outcome: "no_record" });
         expect(wake!.isError!(woken)).toBe(true);
+    });
+
+    it("refuses undeclared and control procedures with forbidden while allowing link procedures", async () => {
+        const port = await freePort();
+        const server = await start(undefined, serverToml(port), "Server node");
+        const desktop = await start(undefined, desktopToml(port), "Desktop node");
+        const undeclared = defineMeshRpcMethod({
+            name: "test.undeclared",
+            params: Type.Object({}),
+            result: Type.Object({ ok: Type.Literal(true) }),
+        });
+        const linkOnly = defineMeshRpcMethod({
+            name: "test.link_ping",
+            access: "link",
+            params: Type.Object({}),
+            result: Type.Object({ ok: Type.Literal(true) }),
+        });
+        server.mesh.registerRpcHandler(undeclared, async () => ({ ok: true as const }));
+        server.mesh.registerRpcHandler(linkOnly, async () => ({ ok: true as const }));
+        await online(desktop, "server", true);
+        await online(server, "desktop", true);
+
+        // Default is peerControlsThis: true.
+        expect(await desktop.mesh.request(desktop.ctx, "server", undeclared, {})).toEqual({
+            ok: true,
+            result: { ok: true },
+        });
+        // Turn off desktop's control over server.
+        await server.mesh.setPeerControl(server.ctx, "desktop", false);
+        expect(await desktop.mesh.request(desktop.ctx, "server", undeclared, {})).toMatchObject({
+            ok: false,
+            error: { code: "forbidden" },
+        });
+        expect(await desktop.mesh.request(desktop.ctx, "server", linkOnly, {})).toEqual({
+            ok: true,
+            result: { ok: true },
+        });
+    });
+
+    it("keeps a concurrent setPeerControl revocation when #sync awaits its save pass", async () => {
+        const port = await freePort();
+        const server = await start(undefined, serverToml(port), "Server node");
+        const desktop = await start(undefined, desktopToml(port), "Desktop node");
+        await online(server, "desktop", true);
+
+        // Hold `setPeerControl(false)` inside its SQLite transaction right after writing `0`,
+        // trigger `#sync` so it snapshots stale `peerControlsThis: true` into `next` and `saves`
+        // and queues behind the transaction lock, then let `setPeerControl` commit followed
+        // immediately by `#sync`'s stale `saveMeshNode` and `#states` install.
+        let enteredRevokeTx!: () => void;
+        const revokeTxEntered = new Promise<void>((resolve) => {
+            enteredRevokeTx = resolve;
+        });
+        let releaseRevokeTx!: () => void;
+        const revokeTxReleased = new Promise<void>((resolve) => {
+            releaseRevokeTx = resolve;
+        });
+        let intercepted = false;
+        const db = server.installation.database.database;
+        const originalTransaction = db.transaction.bind(db);
+        vi.spyOn(db, "transaction").mockImplementation(async (callback, config) => {
+            return await originalTransaction(async (tx) => {
+                const result = await callback(tx);
+                if (!intercepted) {
+                    intercepted = true;
+                    enteredRevokeTx();
+                    await revokeTxReleased;
+                }
+                return result;
+            }, config);
+        });
+
+        const revoke = server.mesh.setPeerControl(server.ctx, "desktop", false);
+        await revokeTxEntered;
+
+        // While `setPeerControl` holds the transaction lock (so `afterCommit` has not yet updated
+        // `#states` to `false`), trigger a `#sync` pass on `server` that snapshots `peerControlsThis: true`.
+        let syncSnapshotted!: () => void;
+        const syncSnapped = new Promise<void>((resolve) => {
+            syncSnapshotted = resolve;
+        });
+        const originalLinks = server.peers.links.bind(server.peers);
+        let sawSyncLinks = false;
+        const linksSpy = vi.spyOn(server.peers, "links").mockImplementation(() => {
+            if (!sawSyncLinks) {
+                sawSyncLinks = true;
+                syncSnapshotted();
+            }
+            return originalLinks();
+        });
+        desktop.rename("Desktop Renamed");
+        await syncSnapped;
+        linksSpy.mockRestore();
+        // Let `#sync` run synchronously past `links()` into `await ctx.inTx(...)`.
+        await Promise.resolve();
+
+        // Now let `setPeerControl` commit (`peer_controls_this = 0`, `#states` = `false`),
+        // immediately followed by `#sync`'s stale `saveMeshNode` and `#states` installation.
+        releaseRevokeTx();
+        await revoke;
+        await waitForCondition(
+            async () => (await peer(server, "desktop"))?.record?.name === "Desktop Renamed",
+        );
+
+        // Neither `#states` nor SQLite may have reverted `peerControlsThis` back to `true`.
+        expect(server.mesh.peerControlsThis("desktop")).toBe(false);
+        expect((await peer(server, "desktop"))?.peerControlsThis).toBe(false);
+        const stored = await server.ctx.inTx(queryMeshNodes);
+        expect(stored.find((row) => row.nodeId === "desktop")?.peerControlsThis).toBe(false);
+
+        // And the revocation survives a daemon restart.
+        await server.stop();
+        const restarted = await start(server.installation, serverToml(port), "Server node");
+        await online(restarted, "desktop", true);
+        expect(restarted.mesh.peerControlsThis("desktop")).toBe(false);
+        expect((await peer(restarted, "desktop"))?.peerControlsThis).toBe(false);
+    });
+
+    it("preserves peerControlsThis across disabling and re-enabling a peer, deleting it only when removed", async () => {
+        const port = await freePort();
+        const server = await start(undefined, serverToml(port), "Server node");
+        const desktop = await start(undefined, desktopToml(port), "Desktop node");
+        await online(server, "desktop", true);
+
+        await server.mesh.setPeerControl(server.ctx, "desktop", false);
+        expect(server.mesh.peerControlsThis("desktop")).toBe(false);
+
+        // Disable `desktop` in config (`enabled = false`) and restart.
+        await server.stop();
+        const disabledToml =
+            `[peer_messaging]\nenabled=true\nnode_id="server"\nlisten=true\nport=${String(port)}\n` +
+            `[peer_messaging.peers.desktop]\nenabled=false\n` +
+            `[peer_messaging.peers.sleeper]\nrole="accept"\ntoken="${TOKENS.sleeper}"\n`;
+        const disabled = await start(server.installation, disabledToml, "Server node");
+        expect(await peer(disabled, "desktop")).toBeUndefined();
+        expect(
+            (await disabled.ctx.inTx(queryMeshNodes)).find((row) => row.nodeId === "desktop")
+                ?.peerControlsThis,
+        ).toBe(false);
+
+        // Re-enable `desktop` and verify `peerControlsThis` is still `false`.
+        await disabled.stop();
+        const reenabled = await start(server.installation, serverToml(port), "Server node");
+        await online(reenabled, "desktop", true);
+        expect(reenabled.mesh.peerControlsThis("desktop")).toBe(false);
+        expect((await peer(reenabled, "desktop"))?.peerControlsThis).toBe(false);
+
+        // Completely remove `desktop` from config and verify its row is deleted.
+        await reenabled.stop();
+        const removedToml =
+            `[peer_messaging]\nenabled=true\nnode_id="server"\nlisten=true\nport=${String(port)}\n` +
+            `[peer_messaging.peers.sleeper]\nrole="accept"\ntoken="${TOKENS.sleeper}"\n`;
+        const removed = await start(server.installation, removedToml, "Server node");
+        await waitForCondition(
+            async () =>
+                (await removed.ctx.inTx(queryMeshNodes)).find((row) => row.nodeId === "desktop") ===
+                undefined,
+        );
+    });
+
+    it("treats unknown reach (thisControlsPeer === null) as outOfReach rather than in reach", async () => {
+        const port = await freePort();
+        const server = await start(undefined, serverToml(port), "Server node");
+        // Neither `desktop` nor `sleeper` has connected or announced `record.links`.
+        expect(server.mesh.thisControlsPeer("desktop")).toBeNull();
+        expect(server.mesh.thisControlsPeer("sleeper")).toBeNull();
+
+        expect(
+            await server.mesh.updateLinks(server.ctx, {
+                a: "server",
+                b: "desktop",
+                want: "bControlsA",
+                idempotencyKey: "k-unknown-direct",
+            }),
+        ).toEqual({ a: "done", b: "outOfReach", failed: null });
+        expect(
+            await server.mesh.updateLinks(server.ctx, {
+                a: "desktop",
+                b: "sleeper",
+                want: "both",
+                idempotencyKey: "k-unknown-remote",
+            }),
+        ).toEqual({ a: "outOfReach", b: "outOfReach", failed: null });
+        // No pending change was queued for peers whose reach was never proven.
+        const self = (await server.mesh.nodes(server.ctx)).nodes.find((node) => node.self)!;
+        expect(self.record?.links?.pending).toEqual([]);
     });
 });

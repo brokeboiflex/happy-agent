@@ -120,4 +120,9 @@ with a UUIDv7 `version` per owner.
 ## Storage
 
 Migration `001-mobile-devices` creates `happy_agent_mobile_devices`: ID, owner, name, platform,
-the unique hex SHA-256 of the device token, `created_at`, and `last_seen_at`.
+the unique hex SHA-256 of the device token, `created_at`, and `last_seen_at`. Migration
+`002-mobile-phone-reports` creates `happy_agent_mobile_phone_reports` keyed by `device_id`,
+storing each phone's `PUT /v0/mesh/phone` report (`phone_id`, `name`, `platform`, `computers_json`,
+`updated_at`); revoking a device deletes its report in the same transaction. A paired phone may
+revoke its own device entry with `DELETE /v0/mobile-connector/devices/:ownDeviceId` while every
+other mobile-connector route stays refused.

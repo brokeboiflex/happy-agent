@@ -32,6 +32,8 @@ export interface StoredMeshNode {
     readonly recordedAt: number | null;
     /** The last moment this daemon knew the peer was online. */
     readonly lastOnlineAt: number | null;
+    /** Whether this computer lets that peer control it. Defaults to true for existing peers. */
+    readonly peerControlsThis: boolean;
 }
 
 export async function queryMeshNodes(ctx: Context): Promise<StoredMeshNode[]> {
@@ -40,9 +42,10 @@ export async function queryMeshNodes(ctx: Context): Promise<StoredMeshNode[]> {
         record_json: string | null;
         recorded_at: number | null;
         last_online_at: number | null;
+        peer_controls_this: number | null;
     }>(
         ctx.db,
-        sql`SELECT node_id, record_json, recorded_at, last_online_at
+        sql`SELECT node_id, record_json, recorded_at, last_online_at, peer_controls_this
         FROM happy_agent_mesh_nodes ORDER BY node_id`,
     );
     return rows.map((row) => {
@@ -60,6 +63,7 @@ export async function queryMeshNodes(ctx: Context): Promise<StoredMeshNode[]> {
             record,
             recordedAt: record === null ? null : row.recorded_at,
             lastOnlineAt: row.last_online_at,
+            peerControlsThis: row.peer_controls_this !== 0,
         };
     });
 }
@@ -67,17 +71,32 @@ export async function queryMeshNodes(ctx: Context): Promise<StoredMeshNode[]> {
 export async function saveMeshNode(ctx: Context, node: StoredMeshNode): Promise<void> {
     await agentDatabaseRun(
         ctx.db,
-        sql`INSERT INTO happy_agent_mesh_nodes (node_id, record_json, recorded_at, last_online_at)
+        sql`INSERT INTO happy_agent_mesh_nodes (node_id, record_json, recorded_at, last_online_at, peer_controls_this)
         VALUES (
             ${node.nodeId},
             ${node.record === null ? null : JSON.stringify(node.record)},
             ${node.recordedAt},
-            ${node.lastOnlineAt}
+            ${node.lastOnlineAt},
+            ${node.peerControlsThis ? 1 : 0}
         )
         ON CONFLICT(node_id) DO UPDATE SET
             record_json = excluded.record_json,
             recorded_at = excluded.recorded_at,
             last_online_at = excluded.last_online_at`,
+    );
+}
+
+export async function saveMeshNodeControl(
+    ctx: Context,
+    nodeId: string,
+    peerControlsThis: boolean,
+): Promise<void> {
+    await agentDatabaseRun(
+        ctx.db,
+        sql`INSERT INTO happy_agent_mesh_nodes (node_id, record_json, recorded_at, last_online_at, peer_controls_this)
+        VALUES (${nodeId}, NULL, NULL, NULL, ${peerControlsThis ? 1 : 0})
+        ON CONFLICT(node_id) DO UPDATE SET
+            peer_controls_this = excluded.peer_controls_this`,
     );
 }
 

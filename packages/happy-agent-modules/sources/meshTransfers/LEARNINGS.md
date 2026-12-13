@@ -54,3 +54,13 @@ fails, since silently merging or replacing loses data.
 
 Everything here was verified on one Mac, between two daemons on loopback. The Windows name rules
 and policy are covered by tests that name the platform, not by a run on Windows.
+
+## Outgoing follow runs must terminate, and offered read access is hard-capped
+
+Returning early from `#follow` when `thisControlsPeer(nodeId) === false` left `#run` thinking the
+transfer succeeded while the entry stayed `running` or `waiting` forever — leaving one-way fetched
+entries stuck in `running` and leaving offered transfers admitting `transfer.manifest`/`read`/`hash`
+indefinitely if the peer revoked control after a long-poll timeout. `#noteFetch` now skips noting
+fetches from peers this node cannot poll, `#follow` finishes the entry as `failed` whenever control
+is lost, and `#isLiveOffer` enforces a hard one-hour cap from the offering node's own `createdAt`
+(persisted with `offered_by_this_node`) regardless of what the receiving peer reports.

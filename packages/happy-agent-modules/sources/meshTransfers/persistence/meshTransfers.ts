@@ -55,6 +55,21 @@ export const meshTransfersMigrations: readonly AgentModuleMigration[] = [
             );
         },
     ],
+    [
+        "002-mesh-transfers-offered",
+        async (_ctx, database) => {
+            const columns = await agentDatabaseRows<{ name: string }>(
+                database,
+                sql`PRAGMA table_info(happy_agent_mesh_transfers)`,
+            );
+            if (!columns.some((column) => column.name === "offered_by_this_node")) {
+                await agentDatabaseRun(
+                    database,
+                    sql`ALTER TABLE happy_agent_mesh_transfers ADD COLUMN offered_by_this_node INTEGER NOT NULL DEFAULT 0`,
+                );
+            }
+        },
+    ],
 ];
 
 /** A transfer as it is stored: the public record and the destination folder that was asked for. */
@@ -62,6 +77,8 @@ export interface StoredMeshTransfer {
     readonly transfer: MeshTransfer;
     /** The folder asked for on the node that writes, or `null` for its inbox. */
     readonly requestedDestination: string | null;
+    /** Whether this node itself started and offered the outgoing transfer via `transfer.offer`. */
+    readonly offeredByThisNode: boolean;
 }
 
 interface TransferRow {
@@ -83,6 +100,7 @@ interface TransferRow {
     created_at: number;
     updated_at: number;
     finished_at: number | null;
+    offered_by_this_node: number;
 }
 
 /** Every stored transfer, newest first. A row this build cannot read is left out. */
@@ -112,26 +130,33 @@ export async function queryMeshTransfers(ctx: Context): Promise<StoredMeshTransf
             finishedAt: row.finished_at,
         };
         return Value.Check(meshTransferSchema, transfer)
-            ? [{ transfer, requestedDestination: row.requested_destination }]
+            ? [
+                  {
+                      transfer,
+                      requestedDestination: row.requested_destination,
+                      offeredByThisNode: row.offered_by_this_node === 1,
+                  },
+              ]
             : [];
     });
 }
 
 export async function saveMeshTransfer(ctx: Context, stored: StoredMeshTransfer): Promise<void> {
     const { transfer } = stored;
+    const offered = stored.offeredByThisNode ? 1 : 0;
     await agentDatabaseRun(
         ctx.db,
         sql`INSERT INTO happy_agent_mesh_transfers (
             id, direction, node_id, source, requested_destination, destination, kind, if_exists,
             state, error, files_done, files_failed, files_total, bytes_done, bytes_total,
-            created_at, updated_at, finished_at
+            created_at, updated_at, finished_at, offered_by_this_node
         ) VALUES (
             ${transfer.id}, ${transfer.direction}, ${transfer.nodeId}, ${transfer.source},
             ${stored.requestedDestination}, ${transfer.destination}, ${transfer.kind},
             ${transfer.ifExists}, ${transfer.state}, ${transfer.error}, ${transfer.filesDone},
             ${transfer.filesFailed}, ${transfer.filesTotal}, ${transfer.bytesDone},
             ${transfer.bytesTotal}, ${transfer.createdAt}, ${transfer.updatedAt},
-            ${transfer.finishedAt}
+            ${transfer.finishedAt}, ${offered}
         )
         ON CONFLICT(id) DO UPDATE SET
             destination = excluded.destination,

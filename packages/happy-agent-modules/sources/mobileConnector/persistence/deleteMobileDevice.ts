@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 
 import type { MobileOwner } from "../MobileConnector.js";
 import { MOBILE_DEVICES_TABLE } from "../MobileConnectorMigrations.js";
+import { deleteMobilePhoneReport } from "./mobilePhoneReports.js";
 
 /** Forget one owner's phone; its token stops working. Reports whether a row was removed. */
 export async function deleteMobileDevice(
@@ -17,5 +18,6 @@ export async function deleteMobileDevice(
             WHERE owner_id = ${owner} AND id = ${deviceId}
             RETURNING id`,
     );
+    if (rows.length > 0) await deleteMobilePhoneReport(ctx, deviceId);
     return rows.length > 0;
 }

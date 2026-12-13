@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
 import nodePath from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createId } from "@paralleldrive/cuid2";
@@ -520,6 +520,12 @@ export class ComfyuiModule implements AgentModule {
                         canWake: peer.wakeable,
                         record: peer.service,
                     };
+                    if (this.#mesh.thisControlsPeer(nodeId) === false)
+                        return {
+                            ...base,
+                            live: null,
+                            note: this.#mesh.controlRefusalMessage(nodeId),
+                        };
                     const asked = await this.#mesh.request(
                         ctx,
                         nodeId,
@@ -799,6 +805,8 @@ export class ComfyuiModule implements AgentModule {
                       ...offering.map((nodeId) => `node ${nodeId}`),
                   ].join(" and ")}.`;
         if (asked !== undefined && asked !== this.#mesh.nodeId) {
+            if (this.#mesh.thisControlsPeer(asked) === false)
+                throw new Error(this.#mesh.controlRefusalMessage(asked));
             if (!this.#peers.has(asked))
                 throw new Error(
                     `Node ${asked} has not announced a ComfyUI. ${listing} ${STATUS_TOOL} shows each of them.`,
@@ -821,8 +829,10 @@ export class ComfyuiModule implements AgentModule {
         return await this.#reachable(ctx, online[0] ?? offering[0]!);
     }
 
-    /** `nodeId` when its session is ready; otherwise the mesh's own sentence about why not. */
+    /** `nodeId` when its session is ready and allows control; otherwise why not. */
     async #reachable(ctx: Context, nodeId: string): Promise<string> {
+        if (this.#mesh.thisControlsPeer(nodeId) === false)
+            throw new Error(this.#mesh.controlRefusalMessage(nodeId));
         const node = await this.#mesh.node(ctx, nodeId);
         if (node?.online === true) return nodeId;
         throw new Error(
@@ -1014,10 +1024,59 @@ export class ComfyuiModule implements AgentModule {
         let seen: number | undefined;
         let pause = 500;
         let run: Extract<ComfyuiRemoteRun, { known: true }>;
+        let preparedInputFiles: ComfyuiJob["inputFiles"] | undefined;
         for (;;) {
             if (this.#stopping(ctx) || jobEnded(entry.value)) return;
             if (!begun) {
-                const { workflow, inputFiles } = entry.value;
+                const { workflow } = entry.value;
+                let inputFiles = preparedInputFiles ?? entry.value.inputFiles;
+                // Under one-way control (`A -> B`), B does not control A and cannot fetch input
+                // files from A on its own. Push each input file to B's inbox with `transfer.offer`
+                // first so B reads only the file A offered while that transfer is live.
+                if (
+                    preparedInputFiles === undefined &&
+                    nodeId !== null &&
+                    inputFiles.length > 0 &&
+                    !this.#mesh.peerControlsThis(nodeId)
+                ) {
+                    const pushed: Array<ComfyuiJob["inputFiles"][number]> = [];
+                    for (const input of inputFiles) {
+                        const transfer = await this.#transfers
+                            .send(ctx, {
+                                nodeId,
+                                path: input.path,
+                                ifExists: "overwrite",
+                            })
+                            .then(async (started) => await this.#transfers.wait(ctx, started.id))
+                            .catch((error: unknown) =>
+                                error instanceof Error
+                                    ? error
+                                    : new Error("The input transfer failed."),
+                            );
+                        if (this.#stopping(ctx)) return;
+                        if (
+                            transfer === undefined ||
+                            transfer instanceof Error ||
+                            transfer.state !== "completed" ||
+                            transfer.destination === null
+                        ) {
+                            await this.#finishJob(
+                                entry,
+                                "failed",
+                                "input",
+                                `The input file ${input.path} could not be sent to node ${nodeId}: ${
+                                    (transfer instanceof Error
+                                        ? transfer.message
+                                        : transfer?.error) ?? "the transfer did not complete"
+                                }`,
+                            );
+                            return;
+                        }
+                        pushed.push({ ...input, path: transfer.destination });
+                    }
+                    preparedInputFiles = pushed;
+                    inputFiles = pushed;
+                }
                 const started = await this.#ask(
                     ctx,
                     nodeId,
@@ -1583,28 +1642,35 @@ export class ComfyuiModule implements AgentModule {
             for (const [index, input] of run.inputFiles.entries()) {
                 let path = input.path;
                 if (inbox !== undefined) {
-                    // The file is on the node that asked, which serves it under its own rules.
-                    const transfer = await this.#transfers
-                        .fetch(ctx, {
-                            nodeId: run.nodeId,
-                            path: input.path,
-                            destination: nodePath.join(inbox, String(index + 1)),
-                            ifExists: "overwrite",
-                        })
-                        .then(async (started) => await this.#transfers.wait(ctx, started.id))
-                        .catch((error: unknown) => (error instanceof Error ? error : undefined));
-                    if (this.#stopping(ctx)) throw new Error("The daemon is stopping.");
-                    if (
-                        transfer === undefined ||
-                        transfer instanceof Error ||
-                        transfer.state !== "completed" ||
-                        transfer.destination === null
-                    )
-                        throw new RunFailure({
-                            code: "input",
-                            message: `The input file ${input.path} could not be brought from node ${run.nodeId}: ${(transfer instanceof Error ? transfer.message : transfer?.error) ?? "the transfer is no longer known"}`,
-                        });
-                    path = transfer.destination;
+                    const alreadyPushed = await this.#pushedInputPath(run.nodeId, input.path);
+                    if (alreadyPushed !== undefined) {
+                        path = alreadyPushed;
+                    } else {
+                        // The file is on the node that asked, which serves it under its own rules.
+                        const transfer = await this.#transfers
+                            .fetch(ctx, {
+                                nodeId: run.nodeId,
+                                path: input.path,
+                                destination: nodePath.join(inbox, String(index + 1)),
+                                ifExists: "overwrite",
+                            })
+                            .then(async (started) => await this.#transfers.wait(ctx, started.id))
+                            .catch((error: unknown) =>
+                                error instanceof Error ? error : undefined,
+                            );
+                        if (this.#stopping(ctx)) throw new Error("The daemon is stopping.");
+                        if (
+                            transfer === undefined ||
+                            transfer instanceof Error ||
+                            transfer.state !== "completed" ||
+                            transfer.destination === null
+                        )
+                            throw new RunFailure({
+                                code: "input",
+                                message: `The input file ${input.path} could not be brought from node ${run.nodeId}: ${(transfer instanceof Error ? transfer.message : transfer?.error) ?? "the transfer is no longer known"}`,
+                            });
+                        path = transfer.destination;
+                    }
                 }
                 let bytes: Buffer;
                 try {
@@ -1644,6 +1710,24 @@ export class ComfyuiModule implements AgentModule {
         }
         this.#updateRun(entry, { workflow, inputFiles: [], promptId: randomUUID() });
         await entry.saving;
+    }
+
+    /**
+     * When the asking node pushed an input file into this node's mesh inbox for that peer (used
+     * under one-way control where this node cannot pull from the caller), return its resolved
+     * path strictly inside that inbox; otherwise `undefined`.
+     */
+    async #pushedInputPath(peerNodeId: string, candidatePath: string): Promise<string | undefined> {
+        const peerInbox = await realpath(this.#config.meshInboxPath(peerNodeId)).catch(
+            () => undefined,
+        );
+        if (peerInbox === undefined) return undefined;
+        const resolved = await realpath(candidatePath).catch(() => undefined);
+        if (resolved === undefined) return undefined;
+        const prefix = peerInbox.endsWith(nodePath.sep) ? peerInbox : `${peerInbox}${nodePath.sep}`;
+        if (!resolved.startsWith(prefix)) return undefined;
+        const stats = await lstat(resolved).catch(() => undefined);
+        return stats?.isFile() === true ? resolved : undefined;
     }
 
     /**

@@ -13,9 +13,13 @@ import {
     type MeshInvitationCancelResponse,
     type MeshInvitationCreateResponse,
     type MeshInvitationListResponse,
+    type MeshLinksUpdateRequest,
+    type MeshLinksUpdateResponse,
     type MeshNodeListResponse,
     type MeshNodeRemoveResponse,
     type MeshPairingAcceptResponse,
+    type MeshPhoneReportRequest,
+    type MeshPhoneReportResponse,
     type MeshTransferCancelResponse,
     type MeshTransferFilesResponse,
     type MeshTransferListResponse,
@@ -644,6 +648,38 @@ export class HappyAgentClient {
         return await this.#json({
             method: "DELETE",
             path: `v0/mesh/nodes/${nodeId}`,
+            signal: options.signal,
+        });
+    }
+
+    /**
+     * `PUT /v0/mesh/links` — request a desired control state for a pair of computers `(a, b)`.
+     * Returns per-end `"done" | "pending" | "outOfReach"` and an optional `failed` reason.
+     */
+    async setMeshLinks(
+        input: MeshLinksUpdateRequest,
+        options: RequestOptions = {},
+    ): Promise<MeshLinksUpdateResponse> {
+        return await this.#json({
+            method: "PUT",
+            path: "v0/mesh/links",
+            json: input,
+            signal: options.signal,
+        });
+    }
+
+    /**
+     * `PUT /v0/mesh/phone` — report this phone's identity and paired computers. Phone device
+     * credentials only; desktop credentials receive `403`.
+     */
+    async reportMeshPhone(
+        input: MeshPhoneReportRequest,
+        options: RequestOptions = {},
+    ): Promise<MeshPhoneReportResponse> {
+        return await this.#json({
+            method: "PUT",
+            path: "v0/mesh/phone",
+            json: input,
             signal: options.signal,
         });
     }

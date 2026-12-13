@@ -1,4 +1,4 @@
-export { MeshTransfersModule } from "./MeshTransfersModule.js";
+export { MESH_TRANSFER_OFFER_ACCESS_TTL_MS, MeshTransfersModule } from "./MeshTransfersModule.js";
 export {
     MAX_RECENT_TRANSFERS,
     MAX_TRANSFER_ENTRIES,

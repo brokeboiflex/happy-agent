@@ -21,10 +21,20 @@ import { ConfigModule } from "../../sources/config/index.js";
 import { DurableFunctionsModule } from "../../sources/durableFunctions/index.js";
 import { MeshModule } from "../../sources/mesh/index.js";
 import {
+    MESH_TRANSFER_OFFER_ACCESS_TTL_MS,
     MeshTransfersModule,
     TransferRefusal,
     type MeshTransfer,
 } from "../../sources/meshTransfers/index.js";
+import {
+    meshTransferCancelMethod,
+    meshTransferFilesMethod,
+    meshTransferHashMethod,
+    meshTransferManifestMethod,
+    meshTransferOfferMethod,
+    meshTransferReadMethod,
+    meshTransferStatusMethod,
+} from "../../sources/meshTransfers/MeshTransfer.js";
 import { MESH_TRANSFER_CHUNK_BYTES } from "../../sources/meshTransfers/impl/transferWindow.js";
 import type { NodeModule } from "../../sources/node/index.js";
 import { PeerMessagingModule } from "../../sources/peerMessaging/index.js";
@@ -671,5 +681,322 @@ describe("files between two installations joined by one peer session", () => {
             state: "cancelled",
         });
         expect(await mac.transfers.cancel(mac.ctx, "nosuchtransfer")).toBeUndefined();
+    });
+
+    it("scopes transfer.manifest/read/hash to a live offer under one-way control and refuses other paths, finished IDs, and other transfer.* calls", async () => {
+        const { mac, pc } = await pair();
+        await mac.mesh.setPeerControl(mac.ctx, "pc", false);
+        await waitForCondition(
+            async () =>
+                (await pc.mesh.node(pc.ctx, "mac"))?.record?.links?.peers.find(
+                    (peer) => peer.nodeId === "pc",
+                )?.peerControlsThis === false,
+        );
+
+        const offered = join(mac.shared, "pushed.bin");
+        const other = join(mac.shared, "secret.txt");
+        const offeredBytes = pattern(MESH_TRANSFER_CHUNK_BYTES * 4 + 13, 3);
+        const otherBytes = Buffer.from("never-readable-by-pc\n");
+        await writeFile(offered, offeredBytes);
+        await writeFile(other, otherBytes);
+        const otherStat = await stat(other);
+        const offeredStat = await stat(offered);
+        const otherMtimeMs = Math.trunc(otherStat.mtimeMs);
+        const offeredMtimeMs = Math.trunc(offeredStat.mtimeMs);
+
+        let midTransferChecks:
+            | {
+                  manifestOther: unknown;
+                  readOther: unknown;
+                  hashOther: unknown;
+              }
+            | undefined;
+        let probed = false;
+        const pcRequest = pc.mesh.request.bind(pc.mesh);
+        vi.spyOn(pc.mesh, "request").mockImplementation(
+            async (ctx, nodeId, method, params, options) => {
+                if (!probed && nodeId === "mac" && method.name === "transfer.read") {
+                    probed = true;
+                    const liveTransferId = (params as { transferId: string }).transferId;
+                    const [manifestOther, readOther, hashOther] = await Promise.all([
+                        pcRequest(ctx, "mac", meshTransferManifestMethod, {
+                            transferId: liveTransferId,
+                            path: other,
+                        }),
+                        pcRequest(ctx, "mac", meshTransferReadMethod, {
+                            transferId: liveTransferId,
+                            path: other,
+                            file: "secret.txt",
+                            offset: 0,
+                            length: otherBytes.byteLength,
+                            size: otherStat.size,
+                            mtimeMs: otherMtimeMs,
+                        }),
+                        pcRequest(ctx, "mac", meshTransferHashMethod, {
+                            transferId: liveTransferId,
+                            path: other,
+                            file: "secret.txt",
+                            size: otherStat.size,
+                            mtimeMs: otherMtimeMs,
+                            waitMs: 1000,
+                        }),
+                    ]);
+                    midTransferChecks = { manifestOther, readOther, hashOther };
+                }
+                return await pcRequest(ctx, nodeId, method, params, options);
+            },
+        );
+
+        // One-way mac -> pc push succeeds.
+        const started = await mac.transfers.send(mac.ctx, { nodeId: "pc", path: offered });
+        const done = await finished(mac, started.id);
+        expect(done).toMatchObject({ state: "completed", bytesDone: offeredBytes.byteLength });
+        expect(sha256(await readFile(join(pc.inbox("mac"), "pushed.bin")))).toBe(
+            sha256(offeredBytes),
+        );
+
+        // Even while the offer was live, pc could not probe any other path on mac.
+        expect(midTransferChecks).toBeDefined();
+        expect(midTransferChecks?.manifestOther).toMatchObject({
+            ok: false,
+            error: { code: "forbidden" },
+        });
+        expect(midTransferChecks?.readOther).toMatchObject({
+            ok: false,
+            error: { code: "forbidden" },
+        });
+        expect(midTransferChecks?.hashOther).toMatchObject({
+            ok: false,
+            error: { code: "forbidden" },
+        });
+
+        // Once the offer has finished, pc cannot reuse its transferId for manifest/read/hash.
+        expect(
+            await pcRequest(pc.ctx, "mac", meshTransferManifestMethod, {
+                transferId: started.id,
+                path: offered,
+            }),
+        ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        expect(
+            await pcRequest(pc.ctx, "mac", meshTransferReadMethod, {
+                transferId: started.id,
+                path: offered,
+                file: "pushed.bin",
+                offset: 0,
+                length: 16,
+                size: offeredStat.size,
+                mtimeMs: offeredMtimeMs,
+            }),
+        ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        expect(
+            await pcRequest(pc.ctx, "mac", meshTransferHashMethod, {
+                transferId: started.id,
+                path: offered,
+                file: "pushed.bin",
+                size: offeredStat.size,
+                mtimeMs: offeredMtimeMs,
+                waitMs: 1000,
+            }),
+        ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+
+        // Every other transfer.* procedure from pc to mac stays forbidden.
+        expect(
+            await pcRequest(pc.ctx, "mac", meshTransferOfferMethod, {
+                transferId: "c12345678901234567890123",
+                path: join(pc.shared, "anything.txt"),
+            }),
+        ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        expect(
+            await pcRequest(pc.ctx, "mac", meshTransferStatusMethod, { transferId: started.id }),
+        ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        expect(
+            await pcRequest(pc.ctx, "mac", meshTransferFilesMethod, {
+                transferId: started.id,
+                offset: 0,
+            }),
+        ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        expect(
+            await pcRequest(pc.ctx, "mac", meshTransferCancelMethod, { transferId: started.id }),
+        ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+    });
+
+    it("does not leave noted fetches stuck running on the serving node under one-way B -> A", async () => {
+        const { mac, pc } = await pair();
+        // One-way pc -> mac: pc controls mac, mac does NOT control pc.
+        await pc.mesh.setPeerControl(pc.ctx, "mac", false);
+        await waitForCondition(() => mac.mesh.thisControlsPeer("pc") === false);
+
+        const source = join(mac.shared, "oneway-fetch.txt");
+        await writeFile(source, "fetched-by-pc\n");
+        const started = await pc.transfers.fetch(pc.ctx, { nodeId: "mac", path: source });
+        const done = await finished(pc, started.id);
+        expect(done).toMatchObject({ state: "completed" });
+        // Because mac cannot poll pc's transfer.status, mac did not leave an un-pollable
+        // `running` entry behind.
+        expect(
+            mac.transfers
+                .list()
+                .transfers.filter((t) => t.state === "running" || t.state === "waiting"),
+        ).toEqual([]);
+    });
+
+    it("finishes an offered transfer as failed and revokes its access if the peer revokes control after a status timeout", async () => {
+        const { mac, pc } = await pair();
+        // Start with one-way mac -> pc.
+        await mac.mesh.setPeerControl(mac.ctx, "pc", false);
+        await waitForCondition(() => pc.mesh.thisControlsPeer("mac") === false);
+
+        const offered = join(mac.shared, "stalled.bin");
+        const offeredBytes = pattern(MESH_TRANSFER_CHUNK_BYTES * 6 + 7, 5);
+        await writeFile(offered, offeredBytes);
+        const offeredStat = await stat(offered);
+        const offeredMtimeMs = Math.trunc(offeredStat.mtimeMs);
+
+        // Hold pc's first read so the offer stays live until mac's status poll times out and
+        // pc revokes mac's control.
+        let releaseRead!: () => void;
+        const readGate = new Promise<void>((resolve) => {
+            releaseRead = resolve;
+        });
+        let heldRead = false;
+        const pcRequest = pc.mesh.request.bind(pc.mesh);
+        vi.spyOn(pc.mesh, "request").mockImplementation(
+            async (ctx, nodeId, method, params, options) => {
+                if (!heldRead && nodeId === "mac" && method.name === "transfer.read") {
+                    heldRead = true;
+                    await readGate;
+                }
+                return await pcRequest(ctx, nodeId, method, params, options);
+            },
+        );
+
+        // Simulate a status long-poll timeout on mac, then pc revokes mac's control while
+        // mac's entry is in `waiting`.
+        let timedOutOnce = false;
+        const macRequest = mac.mesh.request.bind(mac.mesh);
+        vi.spyOn(mac.mesh, "request").mockImplementation(
+            async (ctx, nodeId, method, params, options) => {
+                if (!timedOutOnce && nodeId === "pc" && method.name === "transfer.status") {
+                    timedOutOnce = true;
+                    void pc.mesh.setPeerControl(pc.ctx, "mac", false);
+                    return {
+                        ok: false,
+                        error: { code: "timeout", message: "Simulated status long-poll timeout." },
+                    };
+                }
+                return await macRequest(ctx, nodeId, method, params, options);
+            },
+        );
+
+        const started = await mac.transfers.send(mac.ctx, { nodeId: "pc", path: offered });
+        // Once mac sees pc revoked control and retries `#follow`, the entry must finish `failed`
+        // rather than staying `waiting` forever.
+        const ended = await finished(mac, started.id);
+        expect(ended.state).toBe("failed");
+
+        // Now pc cannot use that transfer ID for manifest, read, or hash.
+        expect(
+            await pcRequest(pc.ctx, "mac", meshTransferManifestMethod, {
+                transferId: started.id,
+                path: offered,
+            }),
+        ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        expect(
+            await pcRequest(pc.ctx, "mac", meshTransferReadMethod, {
+                transferId: started.id,
+                path: offered,
+                file: "stalled.bin",
+                offset: 0,
+                length: 16,
+                size: offeredStat.size,
+                mtimeMs: offeredMtimeMs,
+            }),
+        ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        expect(
+            await pcRequest(pc.ctx, "mac", meshTransferHashMethod, {
+                transferId: started.id,
+                path: offered,
+                file: "stalled.bin",
+                size: offeredStat.size,
+                mtimeMs: offeredMtimeMs,
+                waitMs: 1000,
+            }),
+        ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+
+        releaseRead();
+    });
+
+    it("enforces the hard one-hour TTL on offered transfer access even while the transfer stays live", async () => {
+        const { mac, pc } = await pair();
+        await mac.mesh.setPeerControl(mac.ctx, "pc", false);
+        await waitForCondition(() => pc.mesh.thisControlsPeer("mac") === false);
+
+        const offered = join(mac.shared, "long-lived.bin");
+        await writeFile(offered, pattern(MESH_TRANSFER_CHUNK_BYTES * 4 + 9, 11));
+        const offeredStat = await stat(offered);
+        const offeredMtimeMs = Math.trunc(offeredStat.mtimeMs);
+
+        let readHit!: (transferId: string) => void;
+        const onRead = new Promise<string>((resolve) => {
+            readHit = resolve;
+        });
+        let releaseRead!: () => void;
+        const readGate = new Promise<void>((resolve) => {
+            releaseRead = resolve;
+        });
+        let held = false;
+        const pcRequest = pc.mesh.request.bind(pc.mesh);
+        vi.spyOn(pc.mesh, "request").mockImplementation(
+            async (ctx, nodeId, method, params, options) => {
+                if (!held && nodeId === "mac" && method.name === "transfer.read") {
+                    held = true;
+                    readHit((params as { transferId: string }).transferId);
+                    await readGate;
+                }
+                return await pcRequest(ctx, nodeId, method, params, options);
+            },
+        );
+
+        const started = await mac.transfers.send(mac.ctx, { nodeId: "pc", path: offered });
+        const liveId = await onRead;
+        expect(mac.transfers.get(liveId)?.state).toBe("running");
+
+        // Advance wall clock past the hard offer TTL while the transfer is still `running`.
+        const nowSpy = vi
+            .spyOn(Date, "now")
+            .mockReturnValue(started.createdAt + MESH_TRANSFER_OFFER_ACCESS_TTL_MS);
+        try {
+            expect(
+                await pcRequest(pc.ctx, "mac", meshTransferManifestMethod, {
+                    transferId: liveId,
+                    path: offered,
+                }),
+            ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+            expect(
+                await pcRequest(pc.ctx, "mac", meshTransferReadMethod, {
+                    transferId: liveId,
+                    path: offered,
+                    file: "long-lived.bin",
+                    offset: 0,
+                    length: 16,
+                    size: offeredStat.size,
+                    mtimeMs: offeredMtimeMs,
+                }),
+            ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+            expect(
+                await pcRequest(pc.ctx, "mac", meshTransferHashMethod, {
+                    transferId: liveId,
+                    path: offered,
+                    file: "long-lived.bin",
+                    size: offeredStat.size,
+                    mtimeMs: offeredMtimeMs,
+                    waitMs: 1000,
+                }),
+            ).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        } finally {
+            nowSpy.mockRestore();
+            releaseRead();
+            await mac.transfers.cancel(mac.ctx, liveId);
+        }
     });
 });

@@ -111,6 +111,7 @@ export type MeshDelegationRemoteTask = Static<typeof remoteTaskSchema>;
  */
 export const meshDelegateStartMethod = defineMeshRpcMethod({
     name: "delegate.start",
+    access: "control",
     params: Type.Object({
         taskId: cuid2Schema,
         fromAgentId: cuid2Schema,
@@ -140,6 +141,7 @@ export const meshDelegateStartMethod = defineMeshRpcMethod({
 /** Where a task the asking node handed over stands on the answering node. */
 export const meshDelegateStatusMethod = defineMeshRpcMethod({
     name: "delegate.status",
+    access: "control",
     params: Type.Object({ taskId: cuid2Schema }),
     result: remoteTaskSchema,
 });
@@ -147,6 +149,7 @@ export const meshDelegateStatusMethod = defineMeshRpcMethod({
 /** Stop a task the asking node handed over. Answers with where it stands afterwards. */
 export const meshDelegateCancelMethod = defineMeshRpcMethod({
     name: "delegate.cancel",
+    access: "control",
     params: Type.Object({ taskId: cuid2Schema }),
     result: remoteTaskSchema,
 });
@@ -158,6 +161,7 @@ export const meshDelegateCancelMethod = defineMeshRpcMethod({
  */
 export const meshDelegateFinishedMethod = defineMeshRpcMethod({
     name: "delegate.finished",
+    access: "link",
     params: Type.Object({
         taskId: cuid2Schema,
         agentId: cuid2Schema,
@@ -171,6 +175,7 @@ export const meshDelegateFinishedMethod = defineMeshRpcMethod({
 /** The agents on the answering node that another node's agents may address. */
 export const meshDelegateAgentsMethod = defineMeshRpcMethod({
     name: "delegate.agents",
+    access: "control",
     params: Type.Object({}),
     result: Type.Object({ agents: Type.Array(meshNodeAgentSchema, { maxItems: MAX_NODE_AGENTS }) }),
 });

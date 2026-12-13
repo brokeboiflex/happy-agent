@@ -1,6 +1,7 @@
 import { cuid2Schema } from "@slopus/happy-agent-base";
 import { Type, type Static } from "@sinclair/typebox";
 import type { Context } from "@steve.kite/stdlib";
+import { peerNodeIdSchema } from "../config/index.js";
 
 /** Whose pairing and devices: a team user's installation-local ID, or the standalone person. */
 export const STANDALONE_MOBILE_OWNER = "standalone";
@@ -59,6 +60,54 @@ export const mobileDeviceSchema = Type.Object(
     { additionalProperties: false },
 );
 export type MobileDevice = Static<typeof mobileDeviceSchema>;
+
+const printableIdSchema = Type.String({
+    minLength: 1,
+    maxLength: 128,
+    pattern: "^[^\\u0000-\\u001f\\u007f]+$",
+});
+const phonePlatformReportSchema = Type.String({
+    minLength: 1,
+    maxLength: 32,
+    pattern: "^[^\\u0000-\\u001f\\u007f]+$",
+});
+
+/** One computer a paired phone reports being paired with (`PUT /v0/mesh/phone`). */
+export const mobilePhoneComputerSchema = Type.Object(
+    {
+        nodeId: peerNodeIdSchema,
+        deviceId: Type.String({ minLength: 1, maxLength: 64 }),
+        name: mobileDeviceNameSchema,
+        platform: Type.String({ maxLength: 32 }),
+    },
+    { additionalProperties: false },
+);
+export type MobilePhoneComputer = Static<typeof mobilePhoneComputerSchema>;
+
+/** What a paired phone reports about itself and its paired computers (`PUT /v0/mesh/phone`). */
+export const mobilePhoneReportSchema = Type.Object(
+    {
+        phoneId: printableIdSchema,
+        name: mobileDeviceNameSchema,
+        platform: phonePlatformReportSchema,
+        computers: Type.Array(mobilePhoneComputerSchema, { maxItems: 100 }),
+    },
+    { additionalProperties: false },
+);
+export type MobilePhoneReport = Static<typeof mobilePhoneReportSchema>;
+
+/** One paired phone entry as carried in `record.links.phones` and returned by `PUT /v0/mesh/phone`. */
+export const mobilePhoneLinkSchema = Type.Object(
+    {
+        deviceId: Type.String({ minLength: 1, maxLength: 64 }),
+        phoneId: Type.Union([printableIdSchema, Type.Null()]),
+        name: mobileDeviceNameSchema,
+        platform: Type.String({ maxLength: 32 }),
+        computers: Type.Array(mobilePhoneComputerSchema, { maxItems: 100 }),
+    },
+    { additionalProperties: false },
+);
+export type MobilePhoneLink = Static<typeof mobilePhoneLinkSchema>;
 
 /**
  * The owner's current or most recent pairing. `qr` is set only while the code can still be used;

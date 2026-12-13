@@ -5043,8 +5043,10 @@ Authorization: Bearer <credential>
   authority of the user who created the pairing, and may use every route that user may use, except:
     - daemon lifecycle and debugging: `/v0/drain`, `/v0/shutdown`, and `/v0/debug` and everything
       under it;
-    - mobile connector management: `/v0/mobile-connector` and everything under it, so one phone
-      can neither pair nor remove others.
+    - mobile connector management: `/v0/mobile-connector` and everything under it, except that a
+      phone may revoke its own device with `DELETE /v0/mobile-connector/devices/:deviceId` when
+      `:deviceId` is its own authenticated device ID; every other mobile connector route and any
+      other device ID stays refused, so one phone can neither pair nor remove others.
 
     Those return `403` with code `forbidden`, whatever the method.
 
@@ -5191,9 +5193,12 @@ Response — `200`: `{ "mobileConnector": { ... } }`.
 
 ### `DELETE /v0/mobile-connector/devices/:deviceId`
 
-Removes one of the caller's paired phones. Its token stops working at once, every request, stream,
-WebSocket, and tunnel it has open is closed, and the socket closes if nothing else needs it. This
-also works while the feature is disabled.
+Removes one of the caller's paired phones. Its token stops working at once, every other request,
+stream, WebSocket, and tunnel it has open is closed, and the socket closes if nothing else needs
+it. A paired phone may call this route only for its own authenticated `deviceId`; calling it for
+any other device ID returns `403` with code `forbidden`. When a phone revokes itself, the daemon
+returns `200` on that request before closing its connection, and its token fails immediately for
+every subsequent request. This also works while the feature is disabled.
 
 Response — `200`: `{ "mobileConnector": { ... } }`. A phone that is not one of the caller's returns
 `404` with code `not_found`.
@@ -16397,6 +16402,11 @@ Daemons without pairing omit both, and this node's own entry never carries eithe
 - `removable` — whether `DELETE /v0/mesh/nodes/:nodeId` can remove the peer. It is `false` for
   `"config"` peers: the daemon never rewrites `happy.toml`, so the person removes those there.
   Clients offer removal only where it is `true`.
+- `peerControlsThis` — optional boolean (absent for this node and on older daemons). When `true`,
+  this computer lets that peer control it (delegation, file transfers, ComfyUI, peer messaging,
+  and `links.apply`). When `false`, those control operations from that peer are refused while the
+  peer session and link-level procedures remain up. Existing and newly paired peers default to
+  `true`. Whether a peer lets *this* computer control it is read from that peer's `record.links`.
 
 ```json
 {
@@ -16408,9 +16418,182 @@ Daemons without pairing omit both, and this node's own entry never carries eithe
     "recordedAt": null,
     "wakeable": false,
     "source": "pairing",
-    "removable": true
+    "removable": true,
+    "peerControlsThis": true
 }
 ```
+
+#### Device map links in node records
+
+A node's `record` may carry one optional property, `links`, describing its current control policy,
+paired phones, and pending pair changes. Older daemons omit `links`. Every change to `links` or to
+`peerControlsThis` advances the registry `version` and emits the existing `mesh.updated` event;
+there is no separate event.
+
+```json
+{
+    "links": {
+        "peers": [
+            {
+                "nodeId": "pc",
+                "name": "Gaming PC",
+                "platform": "win32",
+                "peerControlsThis": true
+            }
+        ],
+        "phones": [
+            {
+                "deviceId": "dv3n8k1m5q9r2t6w0y4z7a1c",
+                "phoneId": "p123456789012345678901234",
+                "name": "Steve's iPhone",
+                "platform": "ios",
+                "computers": [
+                    {
+                        "nodeId": "mac",
+                        "deviceId": "dv3n8k1m5q9r2t6w0y4z7a1c",
+                        "name": "Steve's Mac",
+                        "platform": "darwin"
+                    }
+                ]
+            }
+        ],
+        "pending": [
+            {
+                "a": "mac",
+                "b": "pc",
+                "want": "bControlsA",
+                "waitingFor": ["pc"]
+            }
+        ]
+    }
+}
+```
+
+- `links.peers` — every enabled configured peer of that node in ascending `nodeId` order: its
+  `nodeId`, display `name` (falling back to `nodeId` before the peer has announced a record),
+  `platform` (empty string when unknown), and `peerControlsThis`.
+- `links.phones` — the owner's paired phones on that node: each device's `deviceId`, its
+  self-reported `phoneId` (`null` until the phone has called `PUT /v0/mesh/phone`), display
+  `name`, `platform`, and `computers` (each `{ nodeId, deviceId, name, platform }` reported by the
+  phone; empty until reported).
+- `links.pending` — pair changes this daemon has reach to carry out that are waiting for one or
+  both ends to come online. Each entry names `a`, `b`, the desired state `want` (`"both"`,
+  `"aControlsB"`, `"bControlsA"`, or `"none"`), and `waitingFor` (the one or two node IDs whose
+  peer sessions are not yet ready).
+
+#### `PUT /v0/mesh/links`
+
+Requests a desired control state for one pair of computers `(a, b)`. In team mode only the owner
+may call this route; other members and guests receive `403 forbidden`.
+
+```json
+{
+    "a": "mac",
+    "b": "pc",
+    "want": "aControlsB",
+    "idempotencyKey": "c123456789012345678901234"
+}
+```
+
+- `a`, `b` — valid mesh node IDs naming two distinct computers (`a === b` returns `400 invalid_request`).
+- `want` — desired state for the pair:
+  - `"both"` — `a` and `b` are linked and each controls the other;
+  - `"aControlsB"` — `a` and `b` are linked; `a` controls `b` and `b` does not control `a`;
+  - `"bControlsA"` — `a` and `b` are linked; `b` controls `a` and `a` does not control `b`;
+  - `"none"` — remove the link on both ends, as `DELETE /v0/mesh/nodes/:nodeId` does.
+- `idempotencyKey` — non-empty string (1–128 characters). Retrying the same request with the same
+  key returns the same result without running duplicate steps.
+
+This daemon has reach over itself and over any directly linked peer that lets this computer
+control it (`peerControlsThis: true` on that peer). It carries out every step it has reach for:
+when no link exists between two in-reach peers and `want !== "none"`, it pairs them through the
+existing invitation exchange (`createInvitation` on one end, `acceptInvitation` on the other,
+retrying once in the opposite direction on `unreachable`, and treating `connected` as already
+linked); it applies control flags on each end through `links.apply`; and for `want: "none"` it
+removes the link on both ends.
+
+When an end that this daemon has reach over is offline, the desired state is stored durably as a
+pending change (visible in `record.links.pending`) and retried automatically when that peer's mesh
+session becomes ready. A newer `PUT` for the same pair (in either `(a, b)` or `(b, a)` order)
+replaces any existing pending change for that pair; asking for the pair's current state cancels
+it. An end this daemon has no reach over is never queued and returns `"outOfReach"`. A request
+never leaves a linked pair with zero arrows when one end is out of reach.
+
+Response — `200`:
+
+```json
+{
+    "a": "done",
+    "b": "pending",
+    "failed": null
+}
+```
+
+- `a`, `b` — per-end outcome, each `"done"`, `"pending"`, or `"outOfReach"`.
+- `failed` — `null`, or `{ "reason": "...", "message": "..." }` when an attempted step failed.
+  `reason` uses the mesh pairing failure reasons from the table above (`invalid_code`,
+  `unsupported_code`, `expired`, `closed`, `refused`, `unreachable`, `rate_limited`, `same_node`,
+  `configured`, `connected`, `too_many_invitations`, `listener_unavailable`, `no_address`,
+  `not_found`, `failed`).
+
+Returns `400 invalid_request` for a malformed body or `a === b`, `403 forbidden` for non-owners in
+team mode, and `404 not_found` when the mesh is unavailable.
+
+#### `PUT /v0/mesh/phone`
+
+Updates the calling phone's own device-map report on this daemon. Only a paired phone (a mobile
+device token) may call this route; desktop and main credentials receive `403 forbidden`. In team
+mode only the owner's phone may call this route; other members' phones receive `403 forbidden`.
+
+```json
+{
+    "phoneId": "p123456789012345678901234",
+    "name": "Steve's iPhone",
+    "platform": "ios",
+    "computers": [
+        {
+            "nodeId": "mac",
+            "deviceId": "dv3n8k1m5q9r2t6w0y4z7a1c",
+            "name": "Steve's Mac",
+            "platform": "darwin"
+        }
+    ]
+}
+```
+
+- `phoneId` — stable identifier generated once by the phone (1–128 printable characters).
+- `name` — phone display name (1–128 printable characters).
+- `platform` — phone platform (1–32 characters, e.g. `"ios"`, `"android"`, `"other"`).
+- `computers` — at most 100 entries listing the computers this phone is paired with: each with
+  `nodeId` (valid mesh node ID), `deviceId` (1–64 characters, the device ID that computer gave the
+  phone), `name` (1–128 characters), and `platform` (0–32 characters). Never carries credentials.
+
+The report is stored against the authenticated caller's own device row (never a caller-supplied
+device ID), deleted when that device is revoked, and exposed in this node's `record.links.phones`
+(triggering `mesh.updated` and re-announcement to mesh peers).
+
+Response — `200`:
+
+```json
+{
+    "deviceId": "dv3n8k1m5q9r2t6w0y4z7a1c",
+    "phoneId": "p123456789012345678901234",
+    "name": "Steve's iPhone",
+    "platform": "ios",
+    "computers": [
+        {
+            "nodeId": "mac",
+            "deviceId": "dv3n8k1m5q9r2t6w0y4z7a1c",
+            "name": "Steve's Mac",
+            "platform": "darwin"
+        }
+    ]
+}
+```
+
+Returns `400 invalid_request` for a malformed body, `403 forbidden` when called without a phone
+device token or by a non-owner in team mode, and `404 not_found` when the mesh or mobile connector
+is unavailable or the device row no longer exists.
 
 #### `POST /v0/mesh/pairing/invitations`
 

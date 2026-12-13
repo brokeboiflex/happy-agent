@@ -164,6 +164,7 @@ export type ComfyuiRemoteRun = Static<typeof remoteRunSchema>;
  */
 export const comfyuiStartMethod = defineMeshRpcMethod({
     name: "comfyui.start",
+    access: "control",
     params: Type.Object({
         jobId: cuid2Schema,
         workflow: comfyuiWorkflowSchema,
@@ -186,6 +187,7 @@ export const comfyuiStartMethod = defineMeshRpcMethod({
  */
 export const comfyuiStatusMethod = defineMeshRpcMethod({
     name: "comfyui.status",
+    access: "control",
     params: Type.Object({
         jobId: cuid2Schema,
         seenRevision: Type.Optional(countSchema),
@@ -197,6 +199,7 @@ export const comfyuiStatusMethod = defineMeshRpcMethod({
 /** Stop a run the asking node started. Answers with where it stands afterwards. */
 export const comfyuiCancelMethod = defineMeshRpcMethod({
     name: "comfyui.cancel",
+    access: "control",
     params: Type.Object({ jobId: cuid2Schema }),
     result: remoteRunSchema,
 });
@@ -204,6 +207,7 @@ export const comfyuiCancelMethod = defineMeshRpcMethod({
 /** The asking node has its files: the answering node may delete the staged copies. */
 export const comfyuiReleaseMethod = defineMeshRpcMethod({
     name: "comfyui.release",
+    access: "control",
     params: Type.Object({ jobId: cuid2Schema }),
     result: Type.Object({ released: Type.Boolean() }),
 });
@@ -232,6 +236,7 @@ export type ComfyuiDescription = Static<typeof comfyuiDescriptionSchema>;
  */
 export const comfyuiDescribeMethod = defineMeshRpcMethod({
     name: "comfyui.describe",
+    access: "control",
     params: Type.Object({ kind: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })) }),
     result: Type.Union([
         Type.Object({ available: Type.Literal(true), comfyui: comfyuiDescriptionSchema }),

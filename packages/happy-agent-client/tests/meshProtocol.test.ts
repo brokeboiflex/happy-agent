@@ -13,17 +13,25 @@ import {
     meshInvitationCancelResponseSchema,
     meshInvitationCreateResponseSchema,
     meshInvitationListResponseSchema,
+    meshLinksSchema,
+    meshLinksUpdateRequestSchema,
+    meshLinksUpdateResponseSchema,
     meshNodeListResponseSchema,
     meshNodeRemoveResponseSchema,
     meshPairingAcceptResponseSchema,
+    meshPhoneReportRequestSchema,
+    meshPhoneReportResponseSchema,
     meshTransferCancelResponseSchema,
     meshTransferFilesResponseSchema,
     meshTransferListResponseSchema,
     meshWakeResponseSchema,
     type MeshInvitationCreateResponse,
+    type MeshLinks,
+    type MeshLinksUpdateResponse,
     type MeshNodeListResponse,
     type MeshNodeRemoveResponse,
     type MeshPairingAcceptResponse,
+    type MeshPhoneReportResponse,
     type MeshTransfer,
     type MeshTransferFilesResponse,
     type MeshWakeResponse,
@@ -456,5 +464,97 @@ describe("mesh file transfers", () => {
         expect(
             Value.Check(healthResponseSchema, { ...health, capabilities: { meshTransfers: 1 } }),
         ).toBe(false);
+    });
+});
+
+describe("mesh device-map links protocol", () => {
+    const links: MeshLinks = {
+        peers: [{ nodeId: "pc", name: "Gaming PC", platform: "win32", peerControlsThis: false }],
+        phones: [
+            {
+                deviceId: "dv3n8k1m5q9r2t6w0y4z7a1c",
+                phoneId: "p123456789012345678901234",
+                name: "Steve's iPhone",
+                platform: "ios",
+                computers: [
+                    {
+                        nodeId: "mac",
+                        deviceId: "dv3n8k1m5q9r2t6w0y4z7a1c",
+                        name: "Steve's Mac",
+                        platform: "darwin",
+                    },
+                ],
+            },
+        ],
+        pending: [{ a: "mac", b: "pc", want: "bControlsA", waitingFor: ["pc"] }],
+    };
+
+    it("accepts peerControlsThis and optional record.links on nodes", () => {
+        const withLinks: MeshNodeListResponse = {
+            ...registry,
+            nodes: [
+                {
+                    ...registry.nodes[0]!,
+                    record: { ...registry.nodes[0]!.record!, links },
+                },
+                {
+                    ...registry.nodes[1]!,
+                    peerControlsThis: false,
+                },
+            ],
+        };
+        expect(Value.Check(meshLinksSchema, links)).toBe(true);
+        expect(Value.Check(meshNodeListResponseSchema, withLinks)).toBe(true);
+        expect(Value.Check(meshUpdatedPayloadSchema, withLinks)).toBe(true);
+        expect(
+            Value.Check(meshNodeListResponseSchema, {
+                ...registry,
+                nodes: [registry.nodes[0]!, { ...registry.nodes[1]!, peerControlsThis: "yes" }],
+            }),
+        ).toBe(false);
+    });
+
+    it("validates PUT /v0/mesh/links and PUT /v0/mesh/phone schemas and client methods", async () => {
+        const calls: Array<{ url: string; method: string; body: unknown }> = [];
+        const linksReply: MeshLinksUpdateResponse = { a: "done", b: "pending", failed: null };
+        const phoneReply: MeshPhoneReportResponse = links.phones[0]!;
+        const client = new HappyAgentClient({
+            endpoint: "http://agent.test",
+            fetch: async (input, init) => {
+                const url = String(input);
+                const method = init?.method ?? "GET";
+                const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+                calls.push({ url, method, body });
+                return new Response(
+                    JSON.stringify(url.endsWith("/v0/mesh/phone") ? phoneReply : linksReply),
+                    { status: 200, headers: { "content-type": "application/json" } },
+                );
+            },
+        });
+        const linksReq = {
+            a: "mac",
+            b: "pc",
+            want: "aControlsB" as const,
+            idempotencyKey: "k1",
+        };
+        expect(Value.Check(meshLinksUpdateRequestSchema, linksReq)).toBe(true);
+        const res = await client.setMeshLinks(linksReq);
+        expect(Value.Check(meshLinksUpdateResponseSchema, res)).toBe(true);
+        expect(res).toEqual(linksReply);
+
+        const phoneReq = {
+            phoneId: "p123456789012345678901234",
+            name: "Steve's iPhone",
+            platform: "ios",
+            computers: links.phones[0]!.computers,
+        };
+        expect(Value.Check(meshPhoneReportRequestSchema, phoneReq)).toBe(true);
+        const reported = await client.reportMeshPhone(phoneReq);
+        expect(Value.Check(meshPhoneReportResponseSchema, reported)).toBe(true);
+        expect(reported).toEqual(phoneReply);
+        expect(calls).toEqual([
+            { url: "http://agent.test/v0/mesh/links", method: "PUT", body: linksReq },
+            { url: "http://agent.test/v0/mesh/phone", method: "PUT", body: phoneReq },
+        ]);
     });
 });

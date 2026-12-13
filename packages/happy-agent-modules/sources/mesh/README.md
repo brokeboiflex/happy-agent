@@ -71,12 +71,16 @@ else report(answer.error.code, answer.error.message);
 
 `request` never throws and never retries. Its error codes are `peer_offline`, `unsupported`,
 `unknown_method`, `invalid_params`, `handler_error`, `invalid_result`, `timeout`, `cancelled`,
-`frame_too_large`, and `busy`. Both ends drop the properties their own definition does not name
-before checking, so a method can gain optional parameters and results. A handler's context aborts
-at the caller's deadline and when the session closes. A handler that throws reaches the caller as
-`handler_error` without its message; a failure the caller should understand belongs in the result
-schema. A handler is told the calling node ID and decides what that node may ask: the session
-proves which installation is calling, nothing more.
+`frame_too_large`, `busy`, and `forbidden`. Every procedure declares `access: "link" | "control"`;
+an undeclared procedure defaults to `"control"` (fail closed). `MeshRpc` refuses a `control`
+procedure from a session-proven caller whose `peerControlsThis` is `false` with `forbidden`, and
+`MeshModule` registers the same guard with `PeerMessagingModule` for incoming version 1 `message`
+frames. Both ends drop the properties their own definition does not name before checking, so a
+method can gain optional parameters and results. A handler's context aborts at the caller's
+deadline and when the session closes. A handler that throws reaches the caller as `handler_error`
+without its message; a failure the caller should understand belongs in the result schema. A
+handler is told the calling node ID and decides what that node may ask: the session proves which
+installation is calling, nothing more.
 
 A frame carries at most 128 KiB, so one request moves a bounded amount of data. Anything larger
 is a sequence of requests designed by the feature that needs it, as Mesh Transfers does for files.
@@ -152,8 +156,9 @@ whether or not a peer exists yet: they are how the first one is added.
 ## Files
 
 - `MeshModule.ts` — the module: registry, announcements, wake, and the public operations.
-- `MeshNode.ts` — the schemas of records, nodes, the registry, and wake results.
-- `MeshRpc.ts` — method definitions, typed results, correlation, and bounds.
+- `MeshNode.ts` — the schemas of records (including `links`), nodes, the registry, and wake results.
+- `MeshRpc.ts` — method definitions (`access: "link" | "control"`), typed results, correlation, and bounds.
+- `MeshLinks.ts` — `links.apply`, `PUT /v0/mesh/links`, reach enforcement, and pending pair retries.
 - `MeshPairing.ts` — invitations, both halves of the handshake, removal, and the listener's
   reach.
 - `MeshPairingProtocol.ts` — the schemas of the pairing routes and results, and
@@ -161,5 +166,5 @@ whether or not a peer exists yet: they are how the first one is added.
 - `impl/` — interface filtering and subnet arithmetic, the magic packet, the Windows adapter
   probe, the record builder, and the pieces of pairing: the code, the key agreement, the
   addresses, the attempt bound, the default node ID, and the HTTP request.
-- `persistence/` — the registry table and the pairings table.
-- `tools/` — the agent tools.
+- `persistence/` — the registry table (`peer_controls_this`), pairings table, and pending links table.
+- `tools/` — the agent tools (`list_nodes` includes both control directions).

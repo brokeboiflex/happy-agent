@@ -32,6 +32,7 @@ import {
 } from "./impl/mobilePairingRequests.js";
 import {
     mobileConnectorSnapshotSchema,
+    mobilePhoneReportSchema,
     STANDALONE_MOBILE_OWNER,
     type MobileConnectorListener,
     type MobileConnectorSnapshot,
@@ -41,11 +42,17 @@ import {
     type MobileHandshakeStart,
     type MobileHandshakeStatus,
     type MobileOwner,
+    type MobilePhoneLink,
 } from "./MobileConnector.js";
 import { MobileConnectorError } from "./MobileConnectorError.js";
 import { mobileConnectorMigrations } from "./MobileConnectorMigrations.js";
 import { deleteMobileDevice } from "./persistence/deleteMobileDevice.js";
 import { insertMobileDevice } from "./persistence/insertMobileDevice.js";
+import {
+    mobileDeviceExists,
+    queryMobilePhoneLinks,
+    saveMobilePhoneReport,
+} from "./persistence/mobilePhoneReports.js";
 import { queryMobileDeviceByTokenHash } from "./persistence/queryMobileDeviceByTokenHash.js";
 import { queryMobileDeviceOwners } from "./persistence/queryMobileDeviceOwners.js";
 import { queryMobileDevices } from "./persistence/queryMobileDevices.js";
@@ -87,6 +94,7 @@ export class MobileConnectorModule implements AgentModule {
     readonly #pairingLock: AsyncLock = asyncLock({ reentry: "block" });
     readonly #uuid = createUuidV7Factory();
     readonly #listeners = new Set<MobileConnectorListener>();
+    readonly #phoneListeners = new Set<() => void>();
     /** Each owner's current or most recently finished pairing. */
     readonly #pairings = new Map<MobileOwner, MobilePairing>();
     readonly #byToken = new Map<string, MobilePairing>();
@@ -426,11 +434,19 @@ export class MobileConnectorModule implements AgentModule {
     }
 
     /** Forget one of the caller's phones and close every connection it has open. */
-    async revokeDevice(ctx: Context, deviceId: string): Promise<MobileConnectorSnapshot> {
+    async revokeDevice(
+        ctx: Context,
+        deviceId: string,
+        options?: { readonly linger?: boolean },
+    ): Promise<MobileConnectorSnapshot> {
         const owner = this.#owner(ctx);
         await ctx.inTx(async (txCtx) => {
             if (!(await deleteMobileDevice(txCtx, owner, deviceId))) {
                 throw new MobileConnectorError("not_found", "That phone is not paired.");
+            }
+            if (options?.linger === true) {
+                // Keep the socket open briefly so a self-revoking phone receives its 200 answer.
+                this.#startLinger();
             }
             await this.#scheduleReconcile(txCtx);
             afterCommit(txCtx, async () => {
@@ -440,8 +456,55 @@ export class MobileConnectorModule implements AgentModule {
                 this.#lastTouched.delete(deviceId);
             });
             this.#announce(txCtx, [owner]);
+            this.#notifyPhonesChanged(txCtx);
         });
         return await this.#snapshotFor(ctx, owner);
+    }
+
+    /**
+     * Store the calling phone's own device-map report against its authenticated device row.
+     * Throws `MobileConnectorError("invalid_request" | "not_found")`.
+     */
+    async reportPhone(ctx: Context, deviceId: string, body: unknown): Promise<MobilePhoneLink> {
+        if (!Value.Check(mobilePhoneReportSchema, body)) {
+            throw new MobileConnectorError("invalid_request", "The phone report is invalid.");
+        }
+        const owner = this.#owner(ctx);
+        const now = Date.now();
+        await ctx.inTx(async (txCtx) => {
+            if (!(await mobileDeviceExists(txCtx, owner, deviceId))) {
+                throw new MobileConnectorError("not_found", "That phone is not paired.");
+            }
+            await saveMobilePhoneReport(txCtx, deviceId, body, now);
+            this.#notifyPhonesChanged(txCtx);
+        });
+        return {
+            deviceId,
+            phoneId: body.phoneId,
+            name: body.name,
+            platform: body.platform,
+            computers: body.computers,
+        };
+    }
+
+    /** The mesh owner's paired phones with any report each phone sent, for `record.links.phones`. */
+    async meshPhones(ctx: Context): Promise<MobilePhoneLink[]> {
+        let owner: MobileOwner = STANDALONE_MOBILE_OWNER;
+        if (this.#team.enabled) {
+            const members = await this.#team.listMembers(ctx);
+            const teamOwner = members.find((member) => member.isOwner);
+            if (teamOwner === undefined) return [];
+            owner = teamOwner.id;
+        }
+        return await ctx.inTx(async (txCtx) => await queryMobilePhoneLinks(txCtx, owner));
+    }
+
+    /** Called after a paired phone is added, revoked, or updates its device-map report. */
+    onPhonesChanged(listener: () => void): () => void {
+        this.#phoneListeners.add(listener);
+        return () => {
+            this.#phoneListeners.delete(listener);
+        };
     }
 
     /** Watch snapshots as they change; each event belongs to one owner only. */
@@ -622,6 +685,7 @@ export class MobileConnectorModule implements AgentModule {
                 if (pairing.complete(device.id)) {
                     this.#lastTouched.set(device.id, now);
                     this.#release(pairing);
+                    this.#firePhonesChanged();
                     return;
                 }
                 // The pairing ended before this commit was seen, so the phone never receives
@@ -668,6 +732,10 @@ export class MobileConnectorModule implements AgentModule {
         const timer = this.#expiries.get(pairing);
         if (timer !== undefined) clearTimeout(timer);
         this.#expiries.delete(pairing);
+        this.#startLinger();
+    }
+
+    #startLinger(): void {
         if (this.#closed) return;
         if (this.#linger !== undefined) clearTimeout(this.#linger);
         this.#linger = setTimeout(() => {
@@ -676,6 +744,23 @@ export class MobileConnectorModule implements AgentModule {
             void this.#reconcile(ctx).catch(() => undefined);
         }, LINGER_MS);
         this.#linger.unref();
+    }
+
+    #notifyPhonesChanged(ctx: Context): void {
+        afterCommit(ctx, async () => {
+            this.#firePhonesChanged();
+        });
+    }
+
+    #firePhonesChanged(): void {
+        if (this.#closed) return;
+        for (const listener of Array.from(this.#phoneListeners)) {
+            try {
+                listener();
+            } catch {
+                // A subscriber fault must not disturb phone pairing or revocation.
+            }
+        }
     }
 
     /**

@@ -87,6 +87,9 @@ ID, steering an active run or resuming an idle one. It replies on the same socke
 
 Admission failure returns `accepted: false` with a bounded, human-readable
 `error`. It does not return raw database errors or remote response content.
+When the receiver has the mesh extension and does not allow the authenticated
+source peer to control it (`peerControlsThis: false`), admission is refused
+with `accepted: false`.
 An acknowledgment proves inbox admission, not completion of the agent's work.
 Request IDs correlate acknowledgments on this session. A mismatched message ID
 in a correlated acknowledgment closes the session; late unknown acknowledgments
@@ -212,6 +215,56 @@ listed when that list can be read. `broadcast` is `address | ~netmask`. `tailsca
 node's own addresses inside `100.64.0.0/10`. A MAC address is what the operating system reports
 now; it can be a private, rotating one on Wi-Fi, which is why a changed record is sent again.
 
+A record may also carry one optional `links` object describing this node's control policy and
+device-map facts:
+
+```json
+{
+    "links": {
+        "peers": [
+            {
+                "nodeId": "mac",
+                "name": "Steve's Mac",
+                "platform": "darwin",
+                "peerControlsThis": true
+            }
+        ],
+        "phones": [
+            {
+                "deviceId": "dv3n8k1m5q9r2t6w0y4z7a1c",
+                "phoneId": "p123456789012345678901234",
+                "name": "Steve's iPhone",
+                "platform": "ios",
+                "computers": [
+                    {
+                        "nodeId": "mac",
+                        "deviceId": "dv3n8k1m5q9r2t6w0y4z7a1c",
+                        "name": "Steve's Mac",
+                        "platform": "darwin"
+                    }
+                ]
+            }
+        ],
+        "pending": [
+            {
+                "a": "mac",
+                "b": "pc",
+                "want": "bControlsA",
+                "waitingFor": ["pc"]
+            }
+        ]
+    }
+}
+```
+
+`links.peers` lists at most 100 configured peers (`nodeId`, `name`, `platform`,
+`peerControlsThis`), `links.phones` lists at most 64 paired phones (`deviceId`, `phoneId` or
+`null`, `name`, `platform`, and at most 100 `computers`), and `links.pending` lists at most 200
+pending pair changes (`a`, `b`, `want` one of `"both"`, `"aControlsB"`, `"bControlsA"`, `"none"`,
+and `waitingFor` of 1–2 node IDs). Facts in `links` are for display and early refusal only; every
+action is checked again on the callee against its own durable `peerControlsThis`. A receiver that
+cannot read `links` drops that property alone and keeps the rest of the record.
+
 A record replaces the previous one whole and is not acknowledged. The receiver drops the
 properties it does not know, including services, and stores the rest as that peer's last known
 record, durably, keeping it while the peer is offline and across its own restarts. A record that
@@ -263,15 +316,138 @@ The answering side stops its handler at that deadline and then sends nothing, be
 waiting. A response whose request ID is unknown, expired, or was sent to another node is ignored.
 
 An error response carries one of `unknown_method`, `invalid_params`, `handler_error`,
-`frame_too_large`, or `busy`, and a human-readable `message` of at most 512 characters. A code the
-caller does not know is treated as `handler_error`. A handler that throws is reported as
-`handler_error` with a fixed message; local error text, paths, and database errors never cross
-the session. A procedure reports a failure its caller should understand inside its own result.
+`frame_too_large`, `busy`, or `forbidden`, and a human-readable `message` of at most 512
+characters. A code the caller does not know is treated as `handler_error`. A handler that throws
+is reported as `handler_error` with a fixed message; local error text, paths, and database errors
+never cross the session. A procedure reports a failure its caller should understand inside its own
+result.
 
 Mesh frames ignore unknown fields. Each side drops the properties of `params` and `result` that
 its own definition of the method does not name before checking them, so a newer installation may
-add optional ones. The token authenticates the installation, not a person; a handler is told the
-calling node ID and decides for itself what that node may ask.
+add optional ones. The token authenticates the installation, not a person; the callee enforces
+access control using the session-proven caller node ID, never a claim inside `params`.
+
+### Access classes
+
+Every mesh procedure declares `access: "link" | "control"`. A procedure with no declaration
+defaults to `"control"` (fail closed). Before validating parameters or invoking a handler, the
+callee checks the authenticated session's caller node ID against its own durable
+`peerControlsThis` setting for that peer (default `true` for existing and newly paired links):
+
+- `link` — allowed on any authenticated peer session regardless of `peerControlsThis`.
+- `control` — allowed only when `peerControlsThis` is `true` for the session-proven caller node
+  ID; otherwise refused with error code `forbidden` (for mesh procedures) or `accepted: false`
+  (for version 1 `message` frames).
+
+One narrow transfer-scoped exception applies inside `control` so that a node controlling a peer
+(`A → B` one-way) can still push files to it (`send_to_node` and ComfyUI jobs carrying
+`input_files`):
+
+- A callee lets a caller whose `peerControlsThis` is `false` run `transfer.manifest`,
+  `transfer.read`, and `transfer.hash` **only** when the callee's own transfer record shows a
+  live (`state` not `completed`, `failed`, or `cancelled`) outgoing transfer that the callee
+  itself offered to that exact session-proven caller node ID with `transfer.offer`,
+  `params.path` matches that transfer's offered source path (and any `listingId` belongs to that
+  same transfer and caller), and no more than one hour (`3,600,000` ms) has elapsed since the
+  offering node's own `createdAt` timestamp for that transfer (independent of what the reader
+  reports).
+- Once that transfer finishes, once the one-hour hard limit elapses, or for any other
+  `transferId` or any other path, those three procedures are refused with `forbidden`.
+- Every other `transfer.*` procedure (`transfer.offer`, `transfer.status`, `transfer.files`,
+  `transfer.cancel`) stays strictly `control` and is always refused with `forbidden` when
+  `peerControlsThis` is `false`.
+
+Every peer-reachable entry point on a session and its access class:
+
+| Entry point                     | Feature         | Access class | Notes                                                                                                          |
+| ------------------------------- | --------------- | ------------ | -------------------------------------------------------------------------------------------------------------- |
+| `hello`, `ready`, `ping`/`pong` | Peer messaging  | `link`       | Session establishment and keepalive                                                                            |
+| `node` frame                    | Mesh            | `link`       | Node record exchange (including `links`)                                                                       |
+| `message` frame                 | Peer messaging  | `control`    | Delivers an agent message to a local agent                                                                     |
+| `wake.send`                     | Mesh            | `link`       | Relay Wake-on-LAN magic packets                                                                                |
+| `pairing.forget`                | Mesh pairing    | `link`       | Delete the session-proven caller peer                                                                          |
+| `bible.changed`                 | Bible           | `link`       | Hint to fetch the shared Bible repository                                                                      |
+| `links.apply`                   | Mesh links      | `control`    | Apply one link or control change on the callee                                                                 |
+| `delegate.start`                | Mesh delegation | `control`    | Create and start a remote task agent                                                                           |
+| `delegate.status`               | Mesh delegation | `control`    | Inspect a delegated task                                                                                       |
+| `delegate.cancel`               | Mesh delegation | `control`    | Abort a delegated task                                                                                         |
+| `delegate.agents`               | Mesh delegation | `control`    | Enumerate bots and tasks                                                                                       |
+| `delegate.finished`             | Mesh delegation | `link`       | Deliver outcome of a task the callee itself delegated to the session-proven caller; ignored for any other task |
+| `transfer.manifest`             | Mesh transfers  | `control`    | List files below a path (or live `transfer.offer` source offered by callee to caller)                          |
+| `transfer.read`                 | Mesh transfers  | `control`    | Read byte range of a file (or live `transfer.offer` source offered by callee to caller)                        |
+| `transfer.hash`                 | Mesh transfers  | `control`    | Hash a file or prefix (or live `transfer.offer` source offered by callee to caller)                            |
+| `transfer.offer`                | Mesh transfers  | `control`    | Ask callee to fetch and write files                                                                            |
+| `transfer.status`               | Mesh transfers  | `control`    | Poll transfer status                                                                                           |
+| `transfer.files`                | Mesh transfers  | `control`    | Read per-file transfer outcomes                                                                                |
+| `transfer.cancel`               | Mesh transfers  | `control`    | Cancel a transfer                                                                                              |
+| `comfyui.start`                 | ComfyUI         | `control`    | Queue a ComfyUI workflow                                                                                       |
+| `comfyui.status`                | ComfyUI         | `control`    | Poll a ComfyUI run                                                                                             |
+| `comfyui.cancel`                | ComfyUI         | `control`    | Cancel or interrupt a ComfyUI run                                                                              |
+| `comfyui.release`               | ComfyUI         | `control`    | Delete staged ComfyUI output files                                                                             |
+| `comfyui.describe`              | ComfyUI         | `control`    | Query live ComfyUI devices, queue, and models                                                                  |
+| Any undeclared procedure        | —               | `control`    | Fail closed                                                                                                    |
+
+### `links.apply`
+
+Access class: `control`. Runs one device-map step on the callee on behalf of a peer that controls
+it. `params` is one of four actions:
+
+```json
+{ "action": "setControl", "peer": "mac", "peerControlsThis": false }
+```
+
+```json
+{ "action": "createInvitation", "peerControlsThis": false }
+```
+
+```json
+{ "action": "acceptInvitation", "code": "HPAIR1...", "peerControlsThis": true }
+```
+
+```json
+{ "action": "removePeer", "peer": "pc" }
+```
+
+- `setControl` — sets whether `peer` (a valid node ID configured on the callee) may control the
+  callee, persists it, and announces the updated record. Refuses with `not_found` if `peer` is not
+  a configured peer on the callee.
+- `createInvitation` — opens a pairing invitation on the callee (as `POST /v0/mesh/pairing/invitations`
+  does) and returns its pairing `code`. Optional `peerControlsThis` (default `true`) sets the
+  initial `peerControlsThis` flag persisted for the newly joined peer in the same database
+  transaction that admits it.
+- `acceptInvitation` — accepts `code` (1–1,024 characters) on the callee (as `POST /v0/mesh/pairing/accept`
+  does). Optional `peerControlsThis` (default `true`) sets the initial `peerControlsThis` flag
+  persisted for the newly joined peer in the same database transaction that admits it, so a
+  newly created one-way link starts in its requested direction without briefly granting both-way
+  control.
+- `removePeer` — removes `peer` from the callee (as `DELETE /v0/mesh/nodes/:nodeId` does). Succeeds
+  idempotently when `peer` is already absent. When `peer` equals the session-proven caller node
+  ID, the callee writes the response first and deletes the peer on the next event-loop turn so the
+  response is not cut off by session closure.
+
+The result is one of:
+
+```json
+{ "ok": true }
+```
+
+```json
+{ "ok": true, "code": "HPAIR1..." }
+```
+
+```json
+{
+    "ok": false,
+    "reason": "configured",
+    "message": "Node pc is set up in happy.toml on this computer."
+}
+```
+
+`code` is present only for `createInvitation`. `reason` is one of the mesh pairing failure reasons
+(`invalid_code`, `unsupported_code`, `expired`, `closed`, `refused`, `unreachable`,
+`rate_limited`, `same_node`, `configured`, `connected`, `too_many_invitations`,
+`listener_unavailable`, `no_address`, `not_found`, `failed`); later installations may add reasons.
+`message` is a human-readable sentence of at most 1,024 characters.
 
 Frames keep the 128 KiB limit and are never fragmented. A request that does not fit fails on the
 caller's side without being sent, and a result that does not fit is answered with

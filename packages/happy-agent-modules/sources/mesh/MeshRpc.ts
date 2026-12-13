@@ -14,6 +14,9 @@ export const MESH_RPC_DEFAULT_TIMEOUT = 10000;
 const MAX_PENDING_PER_NODE = 32;
 const MAX_INBOUND_PER_NODE = 32;
 
+/** Access class for a mesh procedure. Omitting it defaults to `"control"` (fail closed). */
+export type MeshRpcAccess = "link" | "control";
+
 /**
  * One named procedure a node answers for its peers. Both ends share the definition: the node
  * that answers registers a handler for it, and the node that asks passes it to `request`.
@@ -23,6 +26,8 @@ const MAX_INBOUND_PER_NODE = 32;
 export interface MeshRpcMethod<Params extends TSchema = TSchema, Result extends TSchema = TSchema> {
     /** Dotted lower-case, such as `wake.send`. The first segment names the owning feature. */
     readonly name: string;
+    /** Whether any linked peer may call it (`link`) or only one that controls this node (`control`). */
+    readonly access?: MeshRpcAccess;
     readonly params: Params;
     readonly result: Result;
 }
@@ -51,6 +56,15 @@ export type MeshRpcHandler<Params extends TSchema, Result extends TSchema> = (
     caller: MeshRpcCaller,
 ) => Promise<Static<Result>>;
 
+export interface MeshRpcHandlerOptions<Params extends TSchema = TSchema> {
+    /**
+     * Narrow callee-side exception for a `control` procedure when `peerControlsThis` is `false`.
+     * Evaluated against the session-proven caller ID and validated `params` before the handler
+     * runs; returning `false` refuses with `forbidden`.
+     */
+    readonly allowWithoutControl?: (caller: MeshRpcCaller, params: Static<Params>) => boolean;
+}
+
 export const meshRpcErrorCodeSchema = Type.Union([
     /** No ready session to that node, or it closed before the answer. */
     Type.Literal("peer_offline"),
@@ -71,6 +85,8 @@ export const meshRpcErrorCodeSchema = Type.Union([
     Type.Literal("frame_too_large"),
     /** Too many requests are outstanding with that node, or its session is saturated. */
     Type.Literal("busy"),
+    /** The callee does not let this node control it (`peerControlsThis: false`). */
+    Type.Literal("forbidden"),
 ]);
 export type MeshRpcErrorCode = Static<typeof meshRpcErrorCodeSchema>;
 export interface MeshRpcError {
@@ -92,6 +108,7 @@ const remoteErrorCodeSchema = Type.Union([
     Type.Literal("handler_error"),
     Type.Literal("frame_too_large"),
     Type.Literal("busy"),
+    Type.Literal("forbidden"),
 ]);
 
 type RequestFrame = Extract<PeerMeshFrame, { type: "request" }>;
@@ -107,6 +124,7 @@ interface Pending {
 interface Registration {
     readonly method: MeshRpcMethod;
     readonly handler: MeshRpcHandler<TSchema, TSchema>;
+    readonly allowWithoutControl?: (caller: MeshRpcCaller, params: unknown) => boolean;
 }
 
 function failure(code: MeshRpcErrorCode, message: string): { ok: false; error: MeshRpcError } {
@@ -119,18 +137,24 @@ function failure(code: MeshRpcErrorCode, message: string): { ok: false; error: M
  */
 export class MeshRpc {
     readonly #send: (nodeId: string, frame: PeerMeshFrame) => PeerMeshWrite;
+    readonly #canControl: (nodeId: string) => boolean;
     readonly #handlers = new Map<string, Registration>();
     readonly #pending = new Map<string, Pending>();
     readonly #inbound = new Map<string, Set<AbortController>>();
     #closed = false;
 
-    constructor(send: (nodeId: string, frame: PeerMeshFrame) => PeerMeshWrite) {
+    constructor(
+        send: (nodeId: string, frame: PeerMeshFrame) => PeerMeshWrite,
+        canControl: (nodeId: string) => boolean = () => false,
+    ) {
         this.#send = send;
+        this.#canControl = canControl;
     }
 
     register<Params extends TSchema, Result extends TSchema>(
         method: MeshRpcMethod<Params, Result>,
         handler: MeshRpcHandler<Params, Result>,
+        options?: MeshRpcHandlerOptions<Params>,
     ): void {
         if (!Value.Check(peerMeshMethodSchema, method.name))
             throw new Error(`The mesh method name "${method.name}" is invalid.`);
@@ -139,6 +163,14 @@ export class MeshRpc {
         this.#handlers.set(method.name, {
             method,
             handler: handler as unknown as MeshRpcHandler<TSchema, TSchema>,
+            ...(options?.allowWithoutControl === undefined
+                ? {}
+                : {
+                      allowWithoutControl: options.allowWithoutControl as unknown as (
+                          caller: MeshRpcCaller,
+                          params: unknown,
+                      ) => boolean,
+                  }),
         });
     }
 
@@ -259,6 +291,13 @@ export class MeshRpc {
             refuse("unknown_method", `This node has no handler for ${frame.method}.`);
             return;
         }
+        // Fail closed: undeclared procedures require control, checked against the session-proven caller.
+        const access = registration.method.access ?? "control";
+        const controls = access === "link" || this.#canControl(nodeId);
+        if (!controls && registration.allowWithoutControl === undefined) {
+            refuse("forbidden", "This node does not let that peer control it.");
+            return;
+        }
         const running = this.#inbound.get(nodeId) ?? new Set<AbortController>();
         if (running.size >= MAX_INBOUND_PER_NODE) {
             refuse("busy", "This node is already answering as many requests as it accepts.");
@@ -266,8 +305,24 @@ export class MeshRpc {
         }
         const params: unknown = Value.Clean(registration.method.params, Value.Clone(frame.params));
         if (!Value.Check(registration.method.params, params)) {
+            if (!controls) {
+                refuse("forbidden", "This node does not let that peer control it.");
+                return;
+            }
             refuse("invalid_params", `The parameters for ${frame.method} do not fit its schema.`);
             return;
+        }
+        if (!controls) {
+            let allowed = false;
+            try {
+                allowed = registration.allowWithoutControl?.({ nodeId }, params) === true;
+            } catch {
+                allowed = false;
+            }
+            if (!allowed) {
+                refuse("forbidden", "This node does not let that peer control it.");
+                return;
+            }
         }
         const abort = new AbortController();
         running.add(abort);

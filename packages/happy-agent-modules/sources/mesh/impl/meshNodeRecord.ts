@@ -1,6 +1,6 @@
 import os from "node:os";
 import type { SystemMonitorGpu } from "@slopus/happy-agent-client";
-import type { MeshGpu, MeshNodeRecord, MeshNodeServices } from "../MeshNode.js";
+import type { MeshGpu, MeshLinks, MeshNodeRecord, MeshNodeServices } from "../MeshNode.js";
 import {
     meshTailscaleAddresses,
     meshWakeInterfaces,
@@ -31,6 +31,7 @@ export function meshNodeRecord(input: {
     readonly interfaces: MeshOsInterfaces;
     /** Windows only: the MACs of the physical adapters, when they could be read. */
     readonly physicalMacs: ReadonlySet<string> | undefined;
+    readonly links?: MeshLinks;
 }): MeshNodeRecord {
     const cpus = os.cpus();
     return {
@@ -45,5 +46,6 @@ export function meshNodeRecord(input: {
         services: input.services,
         interfaces: meshWakeInterfaces(input.interfaces, input.physicalMacs),
         tailscale: meshTailscaleAddresses(input.interfaces),
+        ...(input.links === undefined ? {} : { links: input.links }),
     };
 }

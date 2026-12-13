@@ -105,3 +105,38 @@ this module owns. `describeFailure` therefore turns a failed request into that o
 the features built on the mesh ask for it instead of each reading error codes and wake records
 their own way. `active` and `nodeId` are public for the same reason: those features offer their
 tools only while there is a mesh, and name this node in what they tell a peer.
+
+## Access control is enforced on the callee, fail closed, and flushed ahead of RPC answers
+
+A peer session authenticates which installation is calling, not whether that peer may control this
+one. Every procedure declares `access: "link" | "control"`, defaulting to `"control"` when omitted.
+`MeshRpc` checks `peerControlsThis` against the session-proven caller node ID before validating
+parameters or invoking any handler, refusing with `forbidden`; `PeerMessagingModule` checks the
+same guard on incoming version 1 `message` frames. `delegate.finished` is classified `link` because
+it only delivers the outcome of a task the callee itself previously delegated to the caller, so
+one-way `A -> B` delegation still receives its completion. Likewise, `transfer.manifest`,
+`transfer.read`, and `transfer.hash` admit a transfer-scoped exception when the callee itself
+offered that live outgoing transfer to that exact session-proven caller via `transfer.offer` and
+for that transfer's own source path, so one-way `A -> B` file pushes (`send_to_node` and ComfyUI
+`input_files`) complete without granting general read access or reusing finished transfer IDs.
+When `links.apply` updates `peerControlsThis`, the callee flushes its updated `node` record onto
+the WebSocket before writing the RPC response so the caller receives the updated `record.links` in
+FIFO order ahead of the reply.
+
+## `peerControlsThis` has one writer, survives disable/re-enable, and is atomic on pair
+
+`#sync` previously snapshotted `peerControlsThis` before awaiting SQLite, overwrote
+`peer_controls_this` on `ON CONFLICT`, and replaced `#states` from the snapshot — so a concurrent
+`setPeerControl` could be silently reverted to `true`. `saveMeshNode` now updates only record and
+online timestamps (`saveMeshNodeControl` is the sole writer of `peer_controls_this`), and `#sync`
+merges the live `peerControlsThis` from `#states` after awaiting its save.
+
+Disabling a peer (`enabled = false`) hides it from `links()`, which previously caused `#sync` to
+delete its row and reset `peerControlsThis` to `true` when re-enabled. `#sync` now deletes a row
+only when `peerSource(nodeId)` is `undefined` (unlinked or removed from config), keeping disabled
+configured peers' rows and flags intact while hiding them from active snapshots.
+
+Reach checks in `MeshLinks` require `thisControlsPeer(nodeId) === true` (unknown `null` is out of
+reach), and `links.apply` `createInvitation`/`acceptInvitation` carry optional initial
+`peerControlsThis` persisted in the same transaction that admits the peer so new one-way links
+never briefly grant both-way control.

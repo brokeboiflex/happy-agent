@@ -62,3 +62,13 @@ The module used to start its own listener and reconcile in `afterStart`. With th
 listener, the exposure can only open once the daemon has bound it, so `attachTransport` triggers
 the first reconciliation and a pairing started earlier fails with "not ready yet" instead of
 showing a code nothing can answer.
+
+## A self-revoking phone must receive its 200 before its connection closes
+
+Every mobile connection registers an abort listener on the device's revocation signal so revoking
+a device destroys all of its open sockets immediately. When a phone calls
+`DELETE /v0/mobile-connector/devices/:ownDeviceId`, firing that listener on the revoking request's
+own socket destroyed the socket before the `200` response was written. The API now detaches the
+abort closer from that single request's socket and replies with `Connection: close`, while
+`revokeDevice` lingers the Tailcat exposure briefly; every other open connection still closes
+immediately and the token is rejected with `401` on the very next request.

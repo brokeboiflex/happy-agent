@@ -172,6 +172,7 @@ export const MAX_MANIFEST_PAGE_ENTRIES = 250;
  */
 export const meshTransferManifestMethod = defineMeshRpcMethod({
     name: "transfer.manifest",
+    access: "control",
     params: Type.Object({
         /** The transfer this listing is for, so the answering node can show it too. */
         transferId: cuid2Schema,
@@ -204,6 +205,7 @@ export const meshTransferManifestMethod = defineMeshRpcMethod({
 /** Read one byte range of one listed file. */
 export const meshTransferReadMethod = defineMeshRpcMethod({
     name: "transfer.read",
+    access: "control",
     params: Type.Object({
         transferId: cuid2Schema,
         path: meshTransferLocationSchema,
@@ -234,6 +236,7 @@ export const meshTransferReadMethod = defineMeshRpcMethod({
  */
 export const meshTransferHashMethod = defineMeshRpcMethod({
     name: "transfer.hash",
+    access: "control",
     params: Type.Object({
         transferId: cuid2Schema,
         path: meshTransferLocationSchema,
@@ -254,6 +257,7 @@ export const meshTransferHashMethod = defineMeshRpcMethod({
 /** Ask the answering node to fetch `path` from the asking node: how a node sends. */
 export const meshTransferOfferMethod = defineMeshRpcMethod({
     name: "transfer.offer",
+    access: "control",
     params: Type.Object({
         transferId: cuid2Schema,
         /** On the asking node. */
@@ -274,6 +278,7 @@ export const meshTransferOfferMethod = defineMeshRpcMethod({
  */
 export const meshTransferStatusMethod = defineMeshRpcMethod({
     name: "transfer.status",
+    access: "control",
     params: Type.Object({
         transferId: cuid2Schema,
         seenUpdatedAt: Type.Optional(timestampSchema),
@@ -288,6 +293,7 @@ export const meshTransferStatusMethod = defineMeshRpcMethod({
 /** One page of what became of each file, from the node that wrote them. */
 export const meshTransferFilesMethod = defineMeshRpcMethod({
     name: "transfer.files",
+    access: "control",
     params: Type.Object({ transferId: cuid2Schema, offset: countSchema }),
     result: Type.Union([
         Type.Object({
@@ -302,6 +308,7 @@ export const meshTransferFilesMethod = defineMeshRpcMethod({
 /** Stop a transfer on the answering node. Either node of a transfer may ask. */
 export const meshTransferCancelMethod = defineMeshRpcMethod({
     name: "transfer.cancel",
+    access: "control",
     params: Type.Object({ transferId: cuid2Schema }),
     result: Type.Union([
         Type.Object({ ok: Type.Literal(true), transfer: meshTransferSchema }),

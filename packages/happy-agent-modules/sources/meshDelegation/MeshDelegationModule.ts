@@ -307,6 +307,10 @@ export class MeshDelegationModule implements AgentModule {
         const stored = await this.#attach(ctx, input.taskId, input.fromAgentId);
         if (!finished(stored.delegation)) {
             const { nodeId } = stored.delegation;
+            if (this.#mesh.thisControlsPeer(nodeId) === false)
+                throw new Error(
+                    `${this.#mesh.controlRefusalMessage(nodeId)} The task was not cancelled and keeps running there.`,
+                );
             const answer = await this.#mesh.request(
                 ctx,
                 nodeId,
@@ -336,6 +340,8 @@ export class MeshDelegationModule implements AgentModule {
      * bots and its tasks. Throws with the reason when the node cannot be asked.
      */
     async listAgents(ctx: Context, nodeId: string): Promise<MeshNodeAgent[]> {
+        if (this.#mesh.thisControlsPeer(nodeId) === false)
+            throw new Error(this.#mesh.controlRefusalMessage(nodeId));
         const answer = await this.#mesh.request(
             ctx,
             nodeId,
@@ -407,6 +413,9 @@ export class MeshDelegationModule implements AgentModule {
             });
         const refuse = async (error: MeshRpcError): Promise<StoredDelegation> =>
             await fail(await this.#mesh.describeFailure(ctx, nodeId, error));
+        // A node that does not let this computer use it is refused before sending anything.
+        if (this.#mesh.thisControlsPeer(nodeId) === false)
+            return await fail(this.#mesh.controlRefusalMessage(nodeId));
         // A node that is plainly not connected was not asked, so nothing can have started.
         const node = await this.#mesh.node(ctx, nodeId);
         if (node === undefined || !node.online)

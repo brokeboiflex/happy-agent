@@ -57,6 +57,7 @@ export type BibleStatus = Static<typeof bibleStatusSchema>;
  */
 export const bibleChangedMethod = defineMeshRpcMethod({
     name: "bible.changed",
+    access: "link",
     params: Type.Object({ remote: Type.String({ minLength: 1, maxLength: 2048 }) }),
     result: Type.Object({ accepted: Type.Boolean() }),
 });

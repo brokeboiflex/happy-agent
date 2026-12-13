@@ -48,7 +48,12 @@ import {
 } from "../providerRoutes/index.js";
 import { FeedError, FeedModule } from "../feed/index.js";
 import { ViewersModule } from "../viewers/index.js";
-import { MeshModule, MeshPairingError, meshInvitationIdSchema } from "../mesh/index.js";
+import {
+    MeshModule,
+    MeshPairingError,
+    meshInvitationIdSchema,
+    meshLinksUpdateRequestSchema,
+} from "../mesh/index.js";
 import { MeshTransfersModule } from "../meshTransfers/index.js";
 import { BibleModule } from "../bible/index.js";
 import { bibleRemoteProblem } from "../config/index.js";
@@ -1229,9 +1234,12 @@ export class ApiModule implements AgentModule {
                 }
                 ctx = admitted.ctx;
                 const pathname = requestUrl(request).pathname;
+                const device = mobileDevice(ctx);
                 if (
                     isPublicForbiddenPath(pathname) ||
-                    (admitted.kind === "device" && isDeviceForbiddenPath(pathname))
+                    (admitted.kind === "device" &&
+                        isDeviceForbiddenPath(pathname) &&
+                        !isDeviceSelfRevokeRequest(request.method, pathname, device?.deviceId))
                 ) {
                     throw new ApiError(
                         403,
@@ -1255,7 +1263,12 @@ export class ApiModule implements AgentModule {
                     await this.#handleMobileHandshake(ctx, admitted, request, response);
                     return;
                 }
-                if (isDeviceForbiddenPath(requestUrl(request).pathname)) {
+                const pathname = requestUrl(request).pathname;
+                const device = mobileDevice(admitted.ctx);
+                if (
+                    isDeviceForbiddenPath(pathname) &&
+                    !isDeviceSelfRevokeRequest(request.method, pathname, device?.deviceId)
+                ) {
                     throw new ApiError(403, "forbidden", "Phones cannot use this endpoint.");
                 }
                 ctx = admitted.ctx;
@@ -1543,6 +1556,47 @@ export class ApiModule implements AgentModule {
                     1_024,
                 );
                 sendJson(response, 201, await this.#mesh.createInvitation(ctx));
+                return;
+            }
+            if (request.method === "PUT" && url.pathname === "/v0/mesh/links") {
+                if (this.#mesh === undefined) throw notFound("The mesh is unavailable.");
+                const user = teamUser(ctx);
+                if (user !== undefined && (isTeamGuest(user) || !user.isOwner))
+                    throw new ApiError(403, "forbidden", "Only the owner can change device links.");
+                const body = await bodyAs(
+                    request,
+                    meshLinksUpdateRequestSchema,
+                    "mesh links update",
+                    4_096,
+                );
+                if (body.a === body.b)
+                    throw invalidRequest("The two nodes of a link must be different.");
+                sendJson(response, 200, await this.#mesh.updateLinks(ctx, body));
+                return;
+            }
+            if (request.method === "PUT" && url.pathname === "/v0/mesh/phone") {
+                if (this.#mesh === undefined || this.#mobileConnector === undefined)
+                    throw notFound("The mesh is unavailable.");
+                const device = mobileDevice(ctx);
+                if (device === undefined)
+                    throw new ApiError(
+                        403,
+                        "forbidden",
+                        "Only a paired phone can update its phone report.",
+                    );
+                const user = teamUser(ctx);
+                if (user !== undefined && (isTeamGuest(user) || !user.isOwner))
+                    throw new ApiError(
+                        403,
+                        "forbidden",
+                        "Only the owner's phone can report to the mesh.",
+                    );
+                const body = await readJson(request, 64 * 1024);
+                sendJson(
+                    response,
+                    200,
+                    await this.#mobileConnector.reportPhone(ctx, device.deviceId, body),
+                );
                 return;
             }
             // --- bible: begin ---
@@ -10527,7 +10581,20 @@ export class ApiModule implements AgentModule {
             const body = await bodyAs(request, mobilePairingBodySchema, "pairing cancellation");
             snapshot = await mobileConnector.cancelPairing(ctx, body.pairingId);
         } else if (request.method === "DELETE" && device !== null) {
-            snapshot = await mobileConnector.revokeDevice(ctx, decodeURIComponent(device[1]!));
+            const targetId = decodeURIComponent(device[1]!);
+            const caller = mobileDevice(ctx);
+            const selfRevoke = caller !== undefined && caller.deviceId === targetId;
+            if (selfRevoke) {
+                // Keep THIS request's socket alive long enough to flush the 200 answer; every
+                // other connection for this device still closes immediately on commit.
+                this.#detachRevokeClose(caller.revoked, request.socket);
+                response.setHeader("Connection", "close");
+            }
+            snapshot = await mobileConnector.revokeDevice(
+                ctx,
+                targetId,
+                selfRevoke ? { linger: true } : undefined,
+            );
         } else {
             return false;
         }
@@ -10684,6 +10751,15 @@ export class ApiModule implements AgentModule {
         if (signals.has(revoked)) return;
         signals.add(revoked);
         revoked.addEventListener("abort", destroy, { once: true });
+    }
+
+    /** Detach revocation auto-destroy from the revoking request's own socket so its 200 flushes. */
+    #detachRevokeClose(revoked: AbortSignal, connection: MobileConnection): void {
+        const signals = this.#mobileConnections.get(connection);
+        const destroy = this.#mobileClosers.get(connection);
+        if (signals === undefined || destroy === undefined) return;
+        if (!signals.delete(revoked)) return;
+        revoked.removeEventListener("abort", destroy);
     }
 
     /**
@@ -12271,6 +12347,22 @@ function isDeviceForbiddenPath(pathname: string): boolean {
     return ["/v0/drain", "/v0/shutdown", "/v0/debug", "/v0/mobile-connector"].some(
         (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
     );
+}
+
+/** A paired phone may revoke only its own device entry under `/v0/mobile-connector`. */
+function isDeviceSelfRevokeRequest(
+    method: string | undefined,
+    pathname: string,
+    deviceId: string | undefined,
+): boolean {
+    if (method !== "DELETE" || deviceId === undefined) return false;
+    const match = /^\/v0\/mobile-connector\/devices\/([^/]+)$/.exec(pathname);
+    if (match === null) return false;
+    try {
+        return decodeURIComponent(match[1]!) === deviceId;
+    } catch {
+        return false;
+    }
 }
 
 function isPublicForbiddenPath(pathname: string): boolean {

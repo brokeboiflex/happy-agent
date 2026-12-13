@@ -80,6 +80,7 @@ const ONLINE_WAIT_MS = 5000;
  */
 export const meshPairingForgetMethod = defineMeshRpcMethod({
     name: "pairing.forget",
+    access: "link",
     params: Type.Object({}),
     result: Type.Object({ forgotten: Type.Boolean() }),
 });
@@ -100,6 +101,8 @@ interface Invitation {
     readonly expiresAt: number;
     readonly hosts: readonly string[];
     readonly port: number;
+    /** Initial `peerControlsThis` persisted atomically when this invitation admits a peer. */
+    readonly peerControlsThis: boolean;
     /** Handshakes begun; bounded so an invitation cannot be probed without end. */
     starts: number;
     handshake: Handshake | undefined;
@@ -114,6 +117,12 @@ export interface MeshPairingInput {
     readonly rpc: MeshRpc;
     /** This node's record as it is now: the addresses an invitation offers come from it. */
     readonly self: (ctx: Context) => Promise<MeshNodeRecord>;
+    /** Persist the new peer's initial `peerControlsThis` inside the same transaction that admits it. */
+    readonly savePeerControl?: (
+        txCtx: Context,
+        nodeId: string,
+        peerControlsThis: boolean,
+    ) => Promise<void>;
     /** Which peers were joined by invitation has changed; the registry shows it. */
     readonly changed: () => void;
 }
@@ -141,9 +150,14 @@ export class MeshPairing {
     readonly #peers: PeerMessagingModule;
     readonly #rpc: MeshRpc;
     readonly #self: (ctx: Context) => Promise<MeshNodeRecord>;
+    readonly #savePeerControl:
+        | ((txCtx: Context, nodeId: string, peerControlsThis: boolean) => Promise<void>)
+        | undefined;
     readonly #changed: () => void;
     readonly #invitations = new Map<string, Invitation>();
     readonly #paired = new Map<string, StoredMeshPairing>();
+    /** Peers currently inside `#save` before `operation.applied` finishes writing `runtime.toml`. */
+    readonly #admitting = new Set<string>();
     readonly #attempts = new MeshPairingAttempts();
     #ctx: Context | undefined;
     #detachRoutes: (() => void) | undefined;
@@ -156,9 +170,10 @@ export class MeshPairing {
         this.#peers = input.peers;
         this.#rpc = input.rpc;
         this.#self = input.self;
+        this.#savePeerControl = input.savePeerControl;
         this.#changed = input.changed;
         this.#rpc.register(meshPairingForgetMethod, async (_ctx, _params, caller) => ({
-            forgotten: this.#forgetCaller(caller.nodeId),
+            forgotten: this.forgetCaller(caller.nodeId),
         }));
     }
 
@@ -181,12 +196,20 @@ export class MeshPairing {
         return this.#paired.has(nodeId) ? "pairing" : "runtime";
     }
 
+    /** Whether `nodeId` is mid-admission inside `#save` before `runtime.toml` has been written. */
+    isAdmitting(nodeId: string): boolean {
+        return this.#admitting.has(nodeId);
+    }
+
     /**
      * Open an invitation and return its code. The installation is first made dialable: peer
      * messaging on, a node ID, and a listener another machine can reach unless the person bound
      * it to an address of their own choosing.
      */
-    async createInvitation(ctx: Context): Promise<MeshInvitationCreated> {
+    async createInvitation(
+        ctx: Context,
+        options?: { readonly peerControlsThis?: boolean },
+    ): Promise<MeshInvitationCreated> {
         this.#prune(Date.now());
         if (this.#invitations.size >= MAX_INVITATIONS)
             throw new MeshPairingError(
@@ -234,6 +257,7 @@ export class MeshPairing {
                 expiresAt: Math.floor((createdAt + MESH_INVITATION_TTL_MS) / 1000) * 1000,
                 hosts,
                 port: listener.port,
+                peerControlsThis: options?.peerControlsThis ?? true,
                 starts: 0,
                 handshake: undefined,
                 completing: false,
@@ -281,7 +305,11 @@ export class MeshPairing {
      * answers; both sides then prove they hold the code's secret without sending it, and derive
      * the pair token. The peer is saved and its link started before this returns.
      */
-    async accept(ctx: Context, text: string): Promise<MeshPairingAccepted> {
+    async accept(
+        ctx: Context,
+        text: string,
+        options?: { readonly peerControlsThis?: boolean },
+    ): Promise<MeshPairingAccepted> {
         const reading = decodeMeshPairingCode(text);
         if (!reading.ok)
             throw reading.reason === "unsupported_version"
@@ -380,14 +408,20 @@ export class MeshPairing {
                 "The device that answered could not prove it created this pairing code. Nothing was paired.",
             );
         const address = meshPairingAddress(dialed.host, code.port);
-        await this.#save(ctx, localId, false, {
-            nodeId: code.nodeId,
-            connection: {
-                role: "connect",
-                url: new URL(`ws://${address}`).origin,
-                token: secrets.pairToken,
+        await this.#save(
+            ctx,
+            localId,
+            false,
+            {
+                nodeId: code.nodeId,
+                connection: {
+                    role: "connect",
+                    url: new URL(`ws://${address}`).origin,
+                    token: secrets.pairToken,
+                },
             },
-        });
+            options?.peerControlsThis ?? true,
+        );
         ctx.log.info(`mesh:pairing:joined node=${code.nodeId} address=${address}`);
         return {
             nodeId: code.nodeId,
@@ -669,10 +703,16 @@ export class MeshPairing {
         if (conflict !== undefined) return refuse(409, conflict.reason, conflict.message);
         invitation.completing = true;
         try {
-            await this.#save(ctx, invitation.nodeId, true, {
-                nodeId: handshake.joinerNodeId,
-                connection: { role: "accept", token: secrets.pairToken },
-            });
+            await this.#save(
+                ctx,
+                invitation.nodeId,
+                true,
+                {
+                    nodeId: handshake.joinerNodeId,
+                    connection: { role: "accept", token: secrets.pairToken },
+                },
+                invitation.peerControlsThis,
+            );
         } catch {
             invitation.completing = false;
             return refuse(
@@ -780,6 +820,7 @@ export class MeshPairing {
                 | { role: "accept"; token: string }
                 | { role: "connect"; url: string; token: string };
         },
+        peerControlsThis: boolean,
     ): Promise<void> {
         const pairing: StoredMeshPairing = {
             nodeId: peer.nodeId,
@@ -787,9 +828,13 @@ export class MeshPairing {
             pairedAt: Date.now(),
         };
         const previous = this.#paired.get(peer.nodeId);
+        this.#admitting.add(peer.nodeId);
         try {
             const operation = await ctx.inTx(async (txCtx) => {
                 await saveMeshPairing(txCtx, pairing);
+                if (this.#savePeerControl !== undefined) {
+                    await this.#savePeerControl(txCtx, peer.nodeId, peerControlsThis);
+                }
                 return await this.#peers.link(txCtx, { kind: "link", defaultNodeId, listen, peer });
             });
             // The registry names the source as soon as the link appears.
@@ -805,6 +850,8 @@ export class MeshPairing {
                 })
                 .catch(() => undefined);
             throw new MeshPairingError("failed", "The pairing could not be saved.");
+        } finally {
+            this.#admitting.delete(peer.nodeId);
         }
         await this.#applyReach(ctx).catch(() => undefined);
         this.#changed();
@@ -839,7 +886,7 @@ export class MeshPairing {
      * owns goes. The deletion starts after the answer is written, because it closes the session
      * the answer travels on.
      */
-    #forgetCaller(nodeId: string): boolean {
+    forgetCaller(nodeId: string): boolean {
         const source = this.source(nodeId);
         if (source === undefined || source === "config") return false;
         setImmediate(() => {

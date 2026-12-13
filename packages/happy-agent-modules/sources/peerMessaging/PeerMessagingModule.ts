@@ -96,6 +96,7 @@ export class PeerMessagingModule implements AgentModule {
     #started = false;
     #reach: PeerListenerReach = "loopback";
     #pairingHandler: PeerPairingHandler | undefined;
+    #messageAuthorizer: ((sourceNodeId: string) => boolean) | undefined;
     #pairingRequests = 0;
     readonly #linkWaiters = new Map<string, LinkWaiter>();
 
@@ -308,6 +309,16 @@ export class PeerMessagingModule implements AgentModule {
         this.#pairingHandler = handler;
         return () => {
             if (this.#pairingHandler === handler) this.#pairingHandler = undefined;
+        };
+    }
+    /**
+     * Decide whether an authenticated peer may deliver agent messages to this installation.
+     * Checked on the session-proven source node ID before admitting any incoming message frame.
+     */
+    setMessageAuthorizer(authorizer: (sourceNodeId: string) => boolean): () => void {
+        this.#messageAuthorizer = authorizer;
+        return () => {
+            if (this.#messageAuthorizer === authorizer) this.#messageAuthorizer = undefined;
         };
     }
     /**
@@ -765,6 +776,9 @@ export class PeerMessagingModule implements AgentModule {
         peer: PeerConnection,
         session: PeerSession,
     ): Promise<void> {
+        if (this.#messageAuthorizer !== undefined && !this.#messageAuthorizer(source)) {
+            throw new Error("This node does not let that peer control it.");
+        }
         if (this.#receiving >= 32) throw new Error("The peer inbox is busy.");
         this.#receiving++;
         try {
@@ -931,6 +945,7 @@ export class PeerMessagingModule implements AgentModule {
         await this.#lock.runInLock(ctx, async () => {
             this.#closed = true;
             this.#pairingHandler = undefined;
+            this.#messageAuthorizer = undefined;
             for (const operationId of this.#linkWaiters.keys())
                 this.#settleLink(operationId, new Error("Peer messaging is shutting down."));
             for (const worker of this.#workers.values()) worker.abort();

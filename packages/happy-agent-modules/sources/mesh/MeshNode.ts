@@ -74,6 +74,92 @@ export const meshNodeServicesSchema = Type.Object({
 });
 export type MeshNodeServices = Static<typeof meshNodeServicesSchema>;
 
+/** Desired control state for one pair of computers `(a, b)`. */
+export const linkWantSchema = Type.Union([
+    Type.Literal("both"),
+    Type.Literal("aControlsB"),
+    Type.Literal("bControlsA"),
+    Type.Literal("none"),
+]);
+export type LinkWant = Static<typeof linkWantSchema>;
+
+/** One configured peer as reported in a node's `record.links.peers`. */
+export const meshLinksPeerSchema = Type.Object({
+    nodeId: peerNodeIdSchema,
+    name: Type.String({ minLength: 1, maxLength: 128 }),
+    platform: Type.String({ maxLength: 32 }),
+    peerControlsThis: Type.Boolean(),
+});
+export type MeshLinksPeer = Static<typeof meshLinksPeerSchema>;
+
+/** One computer a paired phone reports being paired with. */
+export const meshLinksPhoneComputerSchema = Type.Object({
+    nodeId: peerNodeIdSchema,
+    deviceId: Type.String({ minLength: 1, maxLength: 64 }),
+    name: Type.String({ minLength: 1, maxLength: 128 }),
+    platform: Type.String({ maxLength: 32 }),
+});
+export type MeshLinksPhoneComputer = Static<typeof meshLinksPhoneComputerSchema>;
+
+/** One paired phone on a node, with its optional self-report. */
+export const meshLinksPhoneSchema = Type.Object({
+    deviceId: Type.String({ minLength: 1, maxLength: 64 }),
+    phoneId: Type.Union([Type.String({ minLength: 1, maxLength: 128 }), Type.Null()]),
+    name: Type.String({ minLength: 1, maxLength: 128 }),
+    platform: Type.String({ maxLength: 32 }),
+    computers: Type.Array(meshLinksPhoneComputerSchema, { maxItems: 100 }),
+});
+export type MeshLinksPhone = Static<typeof meshLinksPhoneSchema>;
+
+/** One pending pair change waiting for offline peer(s) to come online. */
+export const meshLinksPendingSchema = Type.Object({
+    a: peerNodeIdSchema,
+    b: peerNodeIdSchema,
+    want: linkWantSchema,
+    waitingFor: Type.Array(peerNodeIdSchema, { minItems: 1, maxItems: 2 }),
+});
+export type MeshLinksPending = Static<typeof meshLinksPendingSchema>;
+
+/** Optional device-map facts carried in a node's mesh record. */
+export const meshLinksSchema = Type.Object({
+    peers: Type.Array(meshLinksPeerSchema, { maxItems: 100 }),
+    phones: Type.Array(meshLinksPhoneSchema, { maxItems: 64 }),
+    pending: Type.Array(meshLinksPendingSchema, { maxItems: 200 }),
+});
+export type MeshLinks = Static<typeof meshLinksSchema>;
+
+/** Per-end outcome of `PUT /v0/mesh/links`. */
+export const meshLinkEndStatusSchema = Type.Union([
+    Type.Literal("done"),
+    Type.Literal("pending"),
+    Type.Literal("outOfReach"),
+]);
+export type MeshLinkEndStatus = Static<typeof meshLinkEndStatusSchema>;
+
+export const meshLinkFailureSchema = Type.Object({
+    reason: Type.String({ minLength: 1, maxLength: 64 }),
+    message: Type.String({ maxLength: 1024 }),
+});
+export type MeshLinkFailure = Static<typeof meshLinkFailureSchema>;
+
+export const meshLinksUpdateRequestSchema = Type.Object(
+    {
+        a: peerNodeIdSchema,
+        b: peerNodeIdSchema,
+        want: linkWantSchema,
+        idempotencyKey: Type.String({ minLength: 1, maxLength: 128 }),
+    },
+    { additionalProperties: false },
+);
+export type MeshLinksUpdateRequest = Static<typeof meshLinksUpdateRequestSchema>;
+
+export const meshLinksUpdateResponseSchema = Type.Object({
+    a: meshLinkEndStatusSchema,
+    b: meshLinkEndStatusSchema,
+    failed: Type.Union([meshLinkFailureSchema, Type.Null()]),
+});
+export type MeshLinksUpdateResponse = Static<typeof meshLinksUpdateResponseSchema>;
+
 /**
  * What one installation says about itself. The session that carries it names the node, so the
  * record holds no node ID. Unknown properties are dropped on receipt rather than refused.
@@ -99,6 +185,8 @@ export const meshNodeRecordSchema = Type.Object({
     interfaces: Type.Array(meshInterfaceSchema, { maxItems: 32 }),
     /** The node's addresses in `100.64.0.0/10`, which Tailscale assigns. */
     tailscale: Type.Array(meshIpv4Schema, { maxItems: 8 }),
+    /** Device-map links: peers and control flags, paired phones, and pending changes. */
+    links: Type.Optional(meshLinksSchema),
 });
 export type MeshNodeRecord = Static<typeof meshNodeRecordSchema>;
 
@@ -117,6 +205,10 @@ export function readMeshNodeRecord(value: unknown): MeshNodeRecord | null {
             for (const [key, schema] of Object.entries(meshNodeServicesSchema.properties))
                 if (key in offered && !Value.Check(schema, offered[key])) delete offered[key];
         }
+    }
+    if (typeof record === "object" && record !== null && "links" in record) {
+        const rec = record as Record<string, unknown>;
+        if (rec.links !== undefined && !Value.Check(meshLinksSchema, rec.links)) delete rec.links;
     }
     return Value.Check(meshNodeRecordSchema, record) ? record : null;
 }
@@ -154,6 +246,8 @@ export const meshNodeSchema = Type.Object({
     source: Type.Optional(meshNodeSourceSchema),
     /** Whether the daemon can remove this peer: false for `config` peers. Absent for this node. */
     removable: Type.Optional(Type.Boolean()),
+    /** Whether this computer lets that peer control it. Absent for this node. */
+    peerControlsThis: Type.Optional(Type.Boolean()),
 });
 export type MeshNode = Static<typeof meshNodeSchema>;
 

@@ -718,7 +718,14 @@ export async function startHappyAgentRuntime(
             "peer-messaging",
             async (shutdownCtx) => await peerMessaging.close(shutdownCtx),
         );
-        const mesh = new MeshModule(config, node, peerMessaging, surfaces, durableFunctions);
+        const mesh = new MeshModule(
+            config,
+            node,
+            peerMessaging,
+            surfaces,
+            durableFunctions,
+            mobileConnector,
+        );
         registerShutdown("mesh", async () => await mesh.close());
         const meshTransfers = new MeshTransfersModule(config, mesh, durableFunctions);
         registerShutdown("mesh-transfers", async () => await meshTransfers.close());
