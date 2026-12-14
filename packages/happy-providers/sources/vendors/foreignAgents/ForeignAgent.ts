@@ -141,5 +141,5 @@ export function foreignAgentLaunch(
 
 /** Speak ACP to an adapter process. */
 export function acpSpawnConnect(launch: AcpAgentLaunch): AcpConnect {
-    return (cwd, client) => acpConnectionSpawn(launch, cwd, client);
+    return (cwd, client, signal) => acpConnectionSpawn(launch, cwd, client, signal);
 }

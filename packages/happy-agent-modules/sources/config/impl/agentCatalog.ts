@@ -610,6 +610,7 @@ export function agentProviders(
     accountFailures?: ProviderAccountFailures,
     askHarnessPermission?: ForeignAgentPermissionAsker,
     readConfiguration: () => HappyAgentConfiguration = () => configuration,
+    environment?: Readonly<NodeJS.ProcessEnv>,
 ): AgentProviders {
     const providers = new AgentProviders();
     const retryLimit = configuration.values.settings.inferenceMaxRetries;
@@ -668,6 +669,7 @@ export function agentProviders(
                                   configuration.paths.agentHome,
                                   onAccountUsage,
                                   askHarnessPermission,
+                                  environment,
                               )
                             : await createProvider(
                                   id,

@@ -70,7 +70,8 @@ export function antigravityHappyOnly(
     options: { readonly readOnly?: boolean } = {},
 ): AcpConnect {
     const readOnly = options.readOnly === true;
-    return async (cwd, client) => {
+    return async (cwd, client, signal) => {
+        if (signal?.aborted) throw new Error("Antigravity connection cancelled.");
         const directory = mkdtempSync(join(tmpdir(), "happy-agy-"));
         const name = `happy-${randomBytes(6).toString("hex")}`;
         const agentFile = join(directory, ".agents", "agents", name, "agent.md");
@@ -98,6 +99,7 @@ export function antigravityHappyOnly(
                             ? refuse(params)
                             : await client.requestPermission(params),
                 },
+                signal,
             );
         } catch (error) {
             rmSync(directory, { recursive: true, force: true });

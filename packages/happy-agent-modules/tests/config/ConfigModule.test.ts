@@ -1052,7 +1052,9 @@ describe("ConfigModule", () => {
             autoCompactWindow: 450_000,
         });
         expect(
-            config.catalog.filter((model) => model.providerId === "codex").map((model) => model.id),
+            config.catalog
+                .filter((model) => model.providerId === "codex" && model.id.startsWith("openai/"))
+                .map((model) => model.id),
         ).toEqual([
             "openai/gpt-6.2-sol",
             "openai/gpt-6.2-astra",

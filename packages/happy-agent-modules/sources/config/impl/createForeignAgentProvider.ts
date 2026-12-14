@@ -129,11 +129,12 @@ export function createForeignAgentProvider(
     agentHome: string,
     onAccountUsage?: (usage: ProviderUsage) => void,
     askPermission?: ForeignAgentPermissionAsker,
+    environment?: Readonly<NodeJS.ProcessEnv>,
 ): AcpProvider {
     const directory = foreignAgentDirectory(agentHome, route);
     return new AcpProvider({
         connect: route.agent.connect({
-            ...foreignAgentStart(route),
+            ...foreignAgentStart(route, environment),
             // The agent names a reading after its vendor; it belongs to the account it ran on.
             onAccountUsage: (usage) => onAccountUsage?.({ ...usage, providerId: route.providerId }),
         }),
@@ -164,6 +165,7 @@ export function createForeignAgentProvider(
 export function createReadOnlyForeignAgentProvider(
     route: ForeignAgentRoute,
     agentHome: string,
+    environment?: Readonly<NodeJS.ProcessEnv>,
 ): AcpProvider {
     const agent = route.agent;
     if (agent.connectReadOnly === undefined) {
@@ -171,7 +173,7 @@ export function createReadOnlyForeignAgentProvider(
     }
     const directory = join(foreignAgentDirectory(agentHome, route), "read-only");
     return new AcpProvider({
-        connect: agent.connectReadOnly(foreignAgentStart(route)),
+        connect: agent.connectReadOnly(foreignAgentStart(route, environment)),
         stateDirectory: directory,
         environment: (ctx) => ({
             ...foreignAgentTurnEnvironment(ctx, directory),
@@ -202,7 +204,10 @@ export function foreignAgentDirectory(agentHome: string, route: ForeignAgentRout
  * and the harness's command, arguments and extra variables. Claude Code also gets Happy's
  * entrypoint label when that feature is on.
  */
-export function foreignAgentStart(route: ForeignAgentRoute): ForeignAgentStart {
+export function foreignAgentStart(
+    route: ForeignAgentRoute,
+    environment?: Readonly<NodeJS.ProcessEnv>,
+): ForeignAgentStart {
     const { harness, provider, agent } = route;
     const credentials =
         provider.type === "claude"
@@ -228,7 +233,7 @@ export function foreignAgentStart(route: ForeignAgentRoute): ForeignAgentStart {
         ...(harness.command === undefined ? {} : { command: harness.command }),
         ...(harness.args === undefined ? {} : { args: harness.args }),
         env: withClaudeEntrypointLabel(
-            { ...agent.credentialEnvironment(credentials), ...harness.env },
+            { ...environment, ...agent.credentialEnvironment(credentials), ...harness.env },
             agent.type === "claude-code" && route.claudeEntrypointLabel,
         ),
     };

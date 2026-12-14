@@ -19,6 +19,14 @@ async function configuration(...lines: string[]) {
     return await testConfigRootedAt(
         root,
         ["[providers]", "default_enable = false", ...lines].join("\n"),
+        {
+            environment: {
+                HAPPY_AGENT_APPLICATIONS_DIRECTORY: "",
+                HAPPY_AGENT_PROGRAM_DIRECTORIES: "",
+                HOME: join(root, "home"),
+                PATH: "/usr/bin:/bin",
+            },
+        },
     );
 }
 
@@ -93,6 +101,8 @@ describe("opt-in models", () => {
         const only = await configuration(
             "[defaults]",
             'model = "openai/unknown"',
+            "[harnesses.codex_cli]",
+            "enabled = false",
             "[providers.codex]",
             "enabled = true",
             'exclude_models = ["openai/gpt-6.2-sol", "openai/gpt-6.2-astra", "openai/gpt-6.1-sol", "openai/gpt-6.1-terra", "openai/gpt-6-astra", "openai/gpt-6-luna"]',

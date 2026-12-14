@@ -1,3 +1,9 @@
+import {
+    defaultCliMachine,
+    prepareCliLaunch,
+    resolveAntigravityExecutable,
+} from "@slopus/happy-providers";
+
 import { execFileHidden } from "../../utils/hiddenChildProcess.js";
 
 /** Share of one quota window a foreign agent says is left. */
@@ -22,13 +28,17 @@ const USAGE_TIMEOUT_MS = 60_000;
 export async function readAntigravityUsage(
     environment: NodeJS.ProcessEnv,
 ): Promise<readonly HarnessUsageWindow[]> {
-    const binary = environment["AGY_BIN"] ?? (process.platform === "win32" ? "agy.exe" : "agy");
+    const binary =
+        resolveAntigravityExecutable(defaultCliMachine(environment)) ??
+        (process.platform === "win32" ? "agy.exe" : "agy");
+    const prepared = prepareCliLaunch(binary, ["-p", "/usage"], environment);
     const stdout = await new Promise<string>((resolve, reject) => {
         const child = execFileHidden(
-            binary,
-            ["-p", "/usage"],
+            prepared.command,
+            [...prepared.args],
             {
                 env: environment,
+                ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
                 timeout: USAGE_TIMEOUT_MS,
                 maxBuffer: 1024 * 1024,
             },

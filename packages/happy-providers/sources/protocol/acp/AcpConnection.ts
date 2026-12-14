@@ -60,4 +60,8 @@ export const ACP_BRIDGED_CALL_META = "happy/bridgedCall";
 export const ACP_REFUSAL_REASON_META = "happy/refusalReason";
 
 /** Start a foreign agent working in `cwd` that reports to `client`. */
-export type AcpConnect = (cwd: string, client: acp.Client) => Promise<AcpConnection>;
+export type AcpConnect = (
+    cwd: string,
+    client: acp.Client,
+    signal?: AbortSignal,
+) => Promise<AcpConnection>;

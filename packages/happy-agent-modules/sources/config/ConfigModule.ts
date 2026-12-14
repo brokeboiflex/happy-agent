@@ -6,6 +6,7 @@ import {
     type ComputeServiceExecution,
 } from "@slopus/happy-agent-compute";
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createId } from "@paralleldrive/cuid2";
 import { normalizePublicApiUrl } from "./PublicApiConfig.js";
 import {
@@ -20,7 +21,17 @@ import {
     writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+    delimiter,
+    dirname,
+    isAbsolute,
+    join,
+    posix,
+    relative,
+    resolve,
+    sep,
+    win32,
+} from "node:path";
 
 import type {
     AgentModel,
@@ -34,10 +45,14 @@ import {
     CodexSessionCredential,
     GrokProvider,
     GrokSessionCredential,
+    checkForeignAgentAvailable,
+    defaultCliMachine,
+    readCliEnv,
     type AcpPermissionQuestion,
     type AcpProvider,
     type AnthropicBedrockTransport,
     type BaseProvider,
+    type CliMachine,
     type SessionReasoningEffort,
     type ProviderUsage,
 } from "@slopus/happy-providers";
@@ -78,13 +93,16 @@ import {
     type ConfiguredAgentModel,
 } from "./impl/agentCatalog.js";
 import {
+    DEFAULT_BUILT_IN_FOREIGN_HARNESSES,
     DEFAULT_HARNESSES,
+    OWN_LOGIN_HARNESS_TYPES,
     harnessInputSchema,
     harnessSchema,
     isOwnLoginHarness,
     mergeHarnesses,
     readHarnesses,
     validateHarnesses,
+    type Harness,
 } from "./impl/harnesses.js";
 import {
     createReadOnlyForeignAgentProvider,
@@ -1743,6 +1761,13 @@ export interface ConfigModuleLoadOptions {
     readonly inference?: ConfigInferenceOverride | ConfigInferenceFactory;
     /** Test-owned environment overrides for paths and credentials. */
     readonly environment?: Readonly<NodeJS.ProcessEnv>;
+    /** Test-owned machine description for default built-in harness CLI detection. */
+    readonly cliMachine?: CliMachine;
+    /**
+     * Whether to probe local CLIs for default built-in harnesses. Set `false` for lightweight
+     * launcher reads (such as `ensureAgentDaemon`) that only inspect daemon settings.
+     */
+    readonly probeDefaultHarnesses?: boolean;
 }
 
 /** Daemon-owned provider fields persisted together in generated runtime.toml. */
@@ -1962,8 +1987,12 @@ export class ConfigModule implements AgentModule {
     >();
     readonly #providerLifetime = new AbortController();
     #credentialRefreshStarted = false;
+    #foreignAgentDiscoveryStarted = false;
+    #foreignAgentDiscoveryTimer: NodeJS.Immediate | undefined;
+    #foreignAgentDiscoveryTask: Promise<void> | undefined;
     readonly #serviceTierListeners = new Set<() => void>();
     readonly #defaultModelListeners = new Set<() => void>();
+    readonly #foreignAgentModelsListeners = new Set<() => void>();
     readonly #serviceTiers = new ProviderServiceTiers(() => {
         for (const listener of this.#serviceTierListeners) {
             try {
@@ -2434,7 +2463,6 @@ export class ConfigModule implements AgentModule {
         afterStart: async (ctx): Promise<void> => {
             if (this.#credentialRefreshStarted) return;
             this.#credentialRefreshStarted = true;
-            this.#refreshForeignAgentModels(ctx);
             this.#refreshOpenAICompatibleMetadata(ctx);
             const lifetime =
                 ctx.lifetime === undefined
@@ -2576,6 +2604,14 @@ export class ConfigModule implements AgentModule {
         this.#defaultModelListeners.add(listener);
         return () => {
             this.#defaultModelListeners.delete(listener);
+        };
+    }
+
+    /** Hear background foreign-harness model discovery updating a route's remembered models. */
+    onForeignAgentModelsChanged(listener: () => void): () => void {
+        this.#foreignAgentModelsListeners.add(listener);
+        return () => {
+            this.#foreignAgentModelsListeners.delete(listener);
         };
     }
 
@@ -3264,7 +3300,11 @@ export class ConfigModule implements AgentModule {
         if (route === undefined) {
             throw new Error(`No harness serves "${modelId}" on "${providerId}".`);
         }
-        return createReadOnlyForeignAgentProvider(route, this.configuration.paths.agentHome);
+        return createReadOnlyForeignAgentProvider(
+            route,
+            this.configuration.paths.agentHome,
+            this.#environment,
+        );
     }
 
     /** What a harness is called: its table's `name`, the built-in name, or its ID. */
@@ -3295,8 +3335,8 @@ export class ConfigModule implements AgentModule {
         if (route === undefined) return undefined;
         // The account the agent itself signs in with: the machine's environment and its harness's.
         const reading = readAntigravityUsage({
-            ...process.env,
-            ...foreignAgentStart(route).env,
+            ...this.processEnvironment,
+            ...foreignAgentStart(route, this.#environment).env,
         }).catch(() => undefined);
         this.#harnessUsage.set(providerId, { at: Date.now(), reading });
         return await reading;
@@ -3365,10 +3405,18 @@ export class ConfigModule implements AgentModule {
     /** A configuration-file setting is explicit and always outranks automatic discovery. */
     configuredProviderOverride(providerId: string): boolean | undefined {
         let explicitDefault: boolean | undefined;
-        // Writing a harness table for an agent with its own login is an explicit choice.
+        let explicitProvider: boolean | undefined;
         const harness = this.configuration.values.harnesses[providerId];
-        let explicitProvider: boolean | undefined =
-            harness !== undefined && isOwnLoginHarness(harness) ? harness.enabled : undefined;
+        const globalHarnesses = this.configuration.sources.global.values.harnesses as
+            | Record<string, unknown>
+            | undefined;
+        const hasExplicitHarness =
+            globalHarnesses?.[providerId] !== undefined ||
+            this.#runtimeValues.harnesses?.[providerId] !== undefined;
+        // Writing a harness table for an agent with its own login is an explicit choice.
+        if (harness !== undefined && isOwnLoginHarness(harness) && hasExplicitHarness) {
+            explicitProvider = harness.enabled;
+        }
         const sources = [
             this.configuration.sources.global.values,
             normalizeSourceValues(this.#runtimeValues),
@@ -3383,7 +3431,12 @@ export class ConfigModule implements AgentModule {
             const enabled = providers?.[providerId]?.enabled;
             if (typeof enabled === "boolean") explicitProvider = enabled;
         }
-        return explicitProvider ?? explicitDefault;
+        if (explicitProvider !== undefined) return explicitProvider;
+        if (explicitDefault !== undefined) return explicitDefault;
+        // Default-on own-login harnesses are enabled unless `provider_default_enable = false` was
+        // explicitly configured or a runtime override turned them off.
+        if (harness !== undefined && isOwnLoginHarness(harness)) return harness.enabled;
+        return undefined;
     }
 
     /** The generated auto-enable setting, or nothing before a provider has been detected. */
@@ -4051,8 +4104,17 @@ export class ConfigModule implements AgentModule {
 
     /** Cancel every provider request owned by this daemon without coupling agents to its lifetime. */
     closeProviders(): void {
+        if (this.#foreignAgentDiscoveryTimer !== undefined) {
+            clearImmediate(this.#foreignAgentDiscoveryTimer);
+            this.#foreignAgentDiscoveryTimer = undefined;
+        }
         this.#providerLifetime.abort(new Error("The Happy Agent runtime is shutting down."));
         this.#serviceTiers.clear();
+    }
+
+    /** Wait for any in-flight background foreign-agent model discovery to settle on shutdown. */
+    async waitForForeignAgentModelDiscovery(): Promise<void> {
+        await this.#foreignAgentDiscoveryTask;
     }
 
     /** Invalidate connected clients when ephemeral account capabilities change. */
@@ -4320,6 +4382,8 @@ export class ConfigModule implements AgentModule {
                     this.#accountFailures,
                     (ctx, harnessId, question, signal) =>
                         this.#askHarnessPermission(ctx, harnessId, question, signal),
+                    undefined,
+                    this.#environment,
                 ),
             },
             this.configuration,
@@ -4351,15 +4415,63 @@ export class ConfigModule implements AgentModule {
      * an agent answers, its catalog is the last answer it gave or its curated list. A daemon with
      * a test-owned catalog never starts one.
      */
-    #refreshForeignAgentModels(ctx: Context): void {
-        if (this.#scripted !== undefined) return;
-        for (const route of foreignAgentRoutes(this.configuration)) {
-            if (!this.isProviderEnabled(route.providerId)) continue;
-            const id = route.providerId;
-            void refreshForeignAgentModels(this.configuration, route).catch((error: unknown) => {
-                ctx.log.warn(`Could not read the models of provider "${id}": ${String(error)}`);
+    /**
+     * Start post-ready background model discovery for enabled foreign harnesses, running one route
+     * at a time so startup and the first request are never delayed. Until each agent answers, its
+     * catalog serves the last remembered list or its curated fallback. A daemon with a test-owned
+     * catalog never starts one.
+     */
+    startForeignAgentModelDiscovery(ctx: Context): void {
+        if (this.#scripted !== undefined || this.#foreignAgentDiscoveryStarted) return;
+        this.#foreignAgentDiscoveryStarted = true;
+        const lifetime =
+            ctx.lifetime === undefined
+                ? this.#providerLifetime.signal
+                : AbortSignal.any([ctx.lifetime, this.#providerLifetime.signal]);
+        const routes = foreignAgentRoutes(this.configuration).filter((route) =>
+            this.isProviderEnabled(route.providerId),
+        );
+        if (routes.length === 0 || lifetime.aborted) return;
+        const timer = setImmediate(() => {
+            this.#foreignAgentDiscoveryTimer = undefined;
+            if (lifetime.aborted) return;
+            const task = (async () => {
+                for (const route of routes) {
+                    if (lifetime.aborted) break;
+                    if (!this.isProviderEnabled(route.providerId)) continue;
+                    const id = route.providerId;
+                    try {
+                        const changed = await refreshForeignAgentModels(
+                            this.configuration,
+                            route,
+                            this.#environment,
+                            lifetime,
+                        );
+                        if (!changed || lifetime.aborted) continue;
+                        for (const listener of [...this.#foreignAgentModelsListeners]) {
+                            try {
+                                listener();
+                            } catch {
+                                /* Catalog notifications cannot fail background discovery. */
+                            }
+                        }
+                    } catch (error: unknown) {
+                        if (!lifetime.aborted) {
+                            ctx.log.warn(
+                                `Could not read the models of provider "${id}": ${String(error)}`,
+                            );
+                        }
+                    }
+                }
+            })().finally(() => {
+                if (this.#foreignAgentDiscoveryTask === task) {
+                    this.#foreignAgentDiscoveryTask = undefined;
+                }
             });
-        }
+            this.#foreignAgentDiscoveryTask = task;
+        });
+        timer.unref();
+        this.#foreignAgentDiscoveryTimer = timer;
     }
 
     /** Snapshot a test-owned catalog once while retaining only its provider gates as live state. */
@@ -4395,6 +4507,7 @@ export class ConfigModule implements AgentModule {
                 (ctx, harnessId, question, signal) =>
                     this.#askHarnessPermission(ctx, harnessId, question, signal),
                 () => this.configuration,
+                this.#environment,
             );
             // A test-owned inference registry is already authenticated. Initialize all its
             // accounts as usable, including canonical IDs whose production defaults are off. This
@@ -4845,7 +4958,21 @@ export class ConfigModule implements AgentModule {
         const localValues = withoutProjectMachineSettings(local.values);
         const globalValues = withoutMcpServers(global.values);
         const runtimeValues = withoutMcpServers(runtime.values);
-        const values = mergeValues(
+        const agyVersionCachePath = existsSync(paths.agentHome)
+            ? join(paths.agentHome, "foreign-agents", "agy-version-cache.json")
+            : undefined;
+        const defaultHarnesses =
+            options.probeDefaultHarnesses === false
+                ? DEFAULT_HARNESSES
+                : await resolveDefaultHarnesses(
+                      resolveDefaultHarnessMachine(paths.happyHome, options),
+                      agyVersionCachePath,
+                      globalValues,
+                      withoutMcpServers(localValues),
+                      runtimeValues,
+                  );
+        const values = mergeValuesWithDefaults(
+            defaultHarnesses,
             globalValues,
             withoutMcpServers(localValues),
             runtimeValues,
@@ -5237,6 +5364,7 @@ function normalizeSourceValues(values: PartialValues): Record<string, unknown> {
             ? {}
             : { permissions: { protectedPaths: values.permissions.protected_paths ?? [] } }),
         ...(values.presence === undefined ? {} : { presence: normalizePresence(values.presence) }),
+        ...(values.harnesses === undefined ? {} : { harnesses: values.harnesses }),
         ...(values.provider_default_enable === undefined
             ? {}
             : { providerDefaultEnable: values.provider_default_enable }),
@@ -5380,9 +5508,104 @@ const BUILT_IN_HARNESS_NAMES: Readonly<Record<string, string>> = {
     opencode: "OpenCode",
 };
 
+const ISOLATED_TEST_MACHINE = Symbol.for("happy.agent.isolatedTestMachine");
+
+function isIsolatedTestMachine(): boolean {
+    return (globalThis as Record<symbol, unknown>)[ISOLATED_TEST_MACHINE] === true;
+}
+
+function resolveDefaultHarnessMachine(
+    happyHome: string,
+    options: ConfigModuleLoadOptions,
+): CliMachine {
+    if (options.cliMachine !== undefined) return options.cliMachine;
+    if (isIsolatedTestMachine() && options.probeDefaultHarnesses !== true) {
+        return isolatedCliMachine(happyHome, options.environment);
+    }
+    return defaultCliMachine(options.environment);
+}
+
+function isolatedCliMachine(
+    happyHome: string,
+    environment: Readonly<NodeJS.ProcessEnv> | undefined,
+    platform: NodeJS.Platform = process.platform,
+): CliMachine {
+    const pathOps = platform === "win32" ? win32 : posix;
+    const env: NodeJS.ProcessEnv = {
+        HOME: happyHome,
+        USERPROFILE: happyHome,
+        PATH: "",
+        ...environment,
+    };
+    const configuredApps = readCliEnv(env, "HAPPY_AGENT_APPLICATIONS_DIRECTORY", platform);
+    const applications =
+        configuredApps === undefined
+            ? []
+            : configuredApps
+                  .split(pathOps.delimiter)
+                  .filter((directory) => pathOps.isAbsolute(directory));
+    const configuredPrograms = readCliEnv(env, "HAPPY_AGENT_PROGRAM_DIRECTORIES", platform);
+    const programDirectories =
+        configuredPrograms === undefined
+            ? []
+            : configuredPrograms
+                  .split(pathOps.delimiter)
+                  .filter((directory) => pathOps.isAbsolute(directory));
+    return { platform, env, applications, programDirectories };
+}
+
+/**
+ * Built-in harnesses enabled by default for this load: `happy` plus each built-in foreign harness
+ * that has no explicit `[harnesses.<id>]` table in any layer and can run on this machine.
+ */
+async function resolveDefaultHarnesses(
+    machine: CliMachine,
+    agyVersionCachePath: string | undefined,
+    ...layers: readonly PartialValues[]
+): Promise<Readonly<Record<string, Harness>>> {
+    const checks = DEFAULT_BUILT_IN_FOREIGN_HARNESSES.map(async ([id, type]) => {
+        if (layers.some((layer) => layer.harnesses?.[id] !== undefined)) return undefined;
+        if (
+            (type === "antigravity" || type === "opencode") &&
+            layers.some((layer) => {
+                const provider = layer.providers?.[id];
+                return (
+                    provider !== undefined && provider.type !== undefined && provider.type !== type
+                );
+            })
+        ) {
+            return undefined;
+        }
+        return (await checkForeignAgentAvailable(
+            type,
+            machine,
+            agyVersionCachePath === undefined ? {} : { agyVersionCachePath },
+        ))
+            ? ([id, type] as const)
+            : undefined;
+    });
+    const resolved: Record<string, Harness> = { ...DEFAULT_HARNESSES };
+    for (const entry of await Promise.all(checks)) {
+        if (entry === undefined) continue;
+        const [id, type] = entry;
+        resolved[id] = { enabled: true, type };
+    }
+    return resolved;
+}
+
 function mergeValues(...partials: readonly PartialValues[]): HappyAgentConfigValues {
+    return mergeValuesWithDefaults(DEFAULT_HARNESSES, ...partials);
+}
+
+function mergeValuesWithDefaults(
+    defaultHarnesses: Readonly<Record<string, Harness>>,
+    ...partials: readonly PartialValues[]
+): HappyAgentConfigValues {
     const merged = structuredClone(DEFAULT_VALUES) as MutableResolvedValues;
+    merged.harnesses = structuredClone(defaultHarnesses) as Record<string, Harness>;
     const explicitProviderEnabled = new Set<string>();
+    const explicitHarnesses = new Set<string>();
+    let explicitDefaultEnable: boolean | undefined;
     let teamWorkOSConfigured = false;
     for (const partial of partials) {
         if (partial.profile !== undefined) merged.profile = { ...partial.profile };
@@ -5474,6 +5697,7 @@ function mergeValues(...partials: readonly PartialValues[]): HappyAgentConfigVal
             merged.presence = mergePresence(merged.presence, partial.presence);
         if (partial.provider_default_enable !== undefined) {
             merged.providerDefaultEnable = partial.provider_default_enable;
+            explicitDefaultEnable = partial.provider_default_enable;
         }
         if (partial.providers !== undefined) {
             for (const [id, provider] of Object.entries(partial.providers)) {
@@ -5492,6 +5716,7 @@ function mergeValues(...partials: readonly PartialValues[]): HappyAgentConfigVal
             }
         }
         if (partial.harnesses !== undefined) {
+            for (const id of Object.keys(partial.harnesses)) explicitHarnesses.add(id);
             merged.harnesses = mergeHarnesses(merged.harnesses, partial.harnesses);
         }
         if (partial.settings !== undefined) {
@@ -5507,13 +5732,18 @@ function mergeValues(...partials: readonly PartialValues[]): HappyAgentConfigVal
             Object.assign(merged.workspace, normalizeWorkspace(partial.workspace));
         }
     }
-    // An agent with its own login is offered as an account named after its harness. A generated
-    // enablement the daemon stored for that account still decides whether it is on.
+    // An agent with its own login is offered as an account named after its harness. A disabled
+    // harness table keeps it out of providers altogether; a generated enablement the daemon stored
+    // for an enabled harness still decides whether its account is on.
     for (const [id, harness] of Object.entries(merged.harnesses)) {
         if (!isOwnLoginHarness(harness)) continue;
         const existing = merged.providers[id];
         if (existing !== undefined && existing.type !== harness.type) {
             throw new Error(`Harness "${id}" has the same ID as provider "${id}".`);
+        }
+        if (!harness.enabled) {
+            if (existing?.type === harness.type) delete merged.providers[id];
+            continue;
         }
         const name = harness.name ?? BUILT_IN_HARNESS_NAMES[id];
         merged.providers[id] = {
@@ -5534,10 +5764,25 @@ function mergeValues(...partials: readonly PartialValues[]): HappyAgentConfigVal
             enabled:
                 explicitProviderEnabled.has(id) && existing !== undefined
                     ? existing.enabled
-                    : harness.enabled,
+                    : explicitHarnesses.has(id)
+                      ? harness.enabled
+                      : explicitDefaultEnable === false
+                        ? false
+                        : harness.enabled,
             type: harness.type,
         } as Static<typeof providerSchema>;
         explicitProviderEnabled.add(id);
+    }
+    // Own-login providers (antigravity, opencode, acp) exist only when their harness is present
+    // and enabled; stale runtime.toml toggles left behind after uninstalling or downgrading a CLI
+    // must not resurrect a zombie account.
+    for (const [id, provider] of Object.entries(merged.providers)) {
+        if (!(OWN_LOGIN_HARNESS_TYPES as readonly string[]).includes(provider.type)) continue;
+        const harness = merged.harnesses[id];
+        if (harness === undefined || !harness.enabled || harness.type !== provider.type) {
+            delete merged.providers[id];
+            explicitProviderEnabled.delete(id);
+        }
     }
     for (const [id, provider] of Object.entries(merged.providers)) {
         if (!explicitProviderEnabled.has(id)) {

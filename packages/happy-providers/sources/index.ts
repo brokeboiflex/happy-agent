@@ -305,4 +305,50 @@ export {
     type ForeignAgentStart,
     type ForeignAgentType,
 } from "@/vendors/foreignAgents/ForeignAgent.js";
-export { FOREIGN_AGENTS, foreignAgent } from "@/vendors/foreignAgents/foreignAgents.js";
+export {
+    FOREIGN_AGENTS,
+    checkForeignAgentAvailable,
+    foreignAgent,
+    type ForeignAgentAvailabilityOptions,
+} from "@/vendors/foreignAgents/foreignAgents.js";
+export {
+    AGY_VERSION_PROBE_TIMEOUT_MS,
+    MIN_AGY_VERSION,
+    isAgyVersionSupported,
+    isAntigravityExecutableSupported,
+    parseAgyVersion,
+    type AntigravityVersionCheckOptions,
+} from "@/vendors/foreignAgents/antigravityAgent.js";
+export { resolveRealCodexLaunch } from "@/vendors/codexAppServer/resolveCodexExecutable.js";
+export {
+    antigravityCliCandidates,
+    checkAntigravitySignIn,
+    checkOpencodeSignIn,
+    claudeCliCandidates,
+    cliHomeOf,
+    cliProgramNames,
+    codexCliCandidates,
+    defaultCliMachine,
+    escapeWindowsBatchArg,
+    escapeWindowsBatchCommand,
+    findCliExecutable,
+    grokCliCandidates,
+    isExecutableFile,
+    isWindowsBatchCommand,
+    opencodeCliCandidates,
+    packageCliCandidates,
+    prepareCliLaunch,
+    readCliEnv,
+    resolveAntigravityCandidate,
+    resolveAntigravityExecutable,
+    resolveCodexCliExecutable,
+    resolveNpxExecutable,
+    resolveOpencodeExecutable,
+    runCliProbe,
+    type CliCandidate,
+    type CliInstallSource,
+    type CliMachine,
+    type CliProbeOutput,
+    type ExecutableChecker,
+    type PreparedCliLaunch,
+} from "@/core/cliExecutables.js";

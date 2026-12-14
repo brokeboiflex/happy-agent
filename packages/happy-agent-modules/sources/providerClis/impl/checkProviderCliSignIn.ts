@@ -1,6 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
+import { checkAntigravitySignIn } from "@slopus/happy-providers";
 import { Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 
@@ -133,31 +134,17 @@ async function checkGrok(machine: ProviderCliMachine): Promise<SignInState> {
 }
 
 /**
- * agy keeps its sign-in in the OS keyring, or in a file when there is none. The file answers
- * without running anything; otherwise `agy models` refuses at once when signed out.
+ * agy keeps its sign-in in the OS keyring, or in a file when there is none. Delegates to the
+ * shared sign-in check so provider CLI status and default-harness availability always agree.
  */
 async function checkAntigravity(
     executable: string,
     machine: ProviderCliMachine,
 ): Promise<SignInState> {
-    const tokenFile = join(
-        homeOf(machine),
-        ".gemini",
-        "antigravity-cli",
-        "antigravity-oauth-token",
-    );
-    if (await isNonEmptyFile(tokenFile)) {
+    const status = await checkAntigravitySignIn(executable, machine, CHECK_TIMEOUT_MS);
+    if (status === "signed_in")
         return { status: "signed_in", account: { email: null, plan: null } };
-    }
-    const result = await runProviderCliCommand(
-        executable,
-        ["models"],
-        machine.env,
-        CHECK_TIMEOUT_MS,
-    );
-    const text = `${result.stdout}\n${result.stderr}`;
-    if (/please sign in|not logged in/i.test(text)) return SIGNED_OUT;
-    if (result.code === 0) return { status: "signed_in", account: { email: null, plan: null } };
+    if (status === "signed_out") return SIGNED_OUT;
     return UNKNOWN;
 }
 
@@ -205,14 +192,5 @@ async function readSmallFile(path: string): Promise<string | undefined> {
         return await readFile(path, "utf8");
     } catch {
         return undefined;
-    }
-}
-
-async function isNonEmptyFile(path: string): Promise<boolean> {
-    try {
-        const facts = await stat(path);
-        return facts.isFile() && facts.size > 0;
-    } catch {
-        return false;
     }
 }

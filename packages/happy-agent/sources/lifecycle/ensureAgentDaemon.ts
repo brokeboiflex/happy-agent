@@ -148,7 +148,9 @@ async function startAgentDaemonProcess(
     paths: HappyDaemonPaths,
     options: EnsureAgentDaemonOptions,
 ): Promise<AgentDaemonConnection> {
-    const configuration = await loadHappyAgentConfiguration(paths.happyHome);
+    const configuration = await loadHappyAgentConfiguration(paths.happyHome, {
+        probeDefaultHarnesses: false,
+    });
     if (configuration.values.feature.team.enabled) {
         throw new AgentDaemonError("Local daemon connections are disabled in team mode.", {
             hint: "Run 'happy-agent run' under the team deployment's process supervisor.",

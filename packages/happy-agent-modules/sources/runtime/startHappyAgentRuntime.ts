@@ -322,6 +322,7 @@ export async function startHappyAgentRuntime(
             auto?.close(shutdownCtx) ?? Promise.resolve(),
         ]);
         config.closeProviders();
+        await config.waitForForeignAgentModelDiscovery();
     });
     registerShutdown("observation", async (shutdownCtx) => {
         const otherTasks = [...shutdownTasks.values()].filter(
@@ -1126,6 +1127,15 @@ export async function startHappyAgentRuntime(
             );
         }
         system = agentSystem;
+        // AgentSystemLocal snapshots `options.models` once at creation, before post-ready foreign
+        // harness discovery populates agents without a curated list (such as OpenCode). Expose
+        // live offered models so `AgentSystemRef.models` (used by `create_agent`, `agent_options`,
+        // and model switching) sees newly discovered models without a restart.
+        Object.defineProperty(agentSystem, "models", {
+            configurable: true,
+            enumerable: true,
+            get: () => config.offeredModels,
+        });
         // Every store opened, so this release can read the data. A failure to say so is only a
         // stale stamp: the ledger inside the databases stays the authority.
         await stampHappyAgentDataVersion(paths.dataVersionPath, configuration.version, {
@@ -1197,6 +1207,9 @@ export async function startHappyAgentRuntime(
         if (!team.enabled) await profile.open(withDatabase(ctx), installation.epoch);
 
         await apiModule.markReady();
+        config.startForeignAgentModelDiscovery(
+            withDatabase(runtimeRoot.named("foreign-agent-model-discovery")),
+        );
 
         return {
             api: apiModule,

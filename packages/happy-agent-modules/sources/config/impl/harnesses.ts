@@ -87,6 +87,17 @@ export const DEFAULT_HARNESSES: Readonly<Record<string, Harness>> = {
     happy: { enabled: true, type: "happy" },
 };
 
+/** Built-in foreign harnesses enabled by default whenever they can run on this machine. */
+export const DEFAULT_BUILT_IN_FOREIGN_HARNESSES: readonly (readonly [
+    id: string,
+    type: Exclude<HarnessType, "happy" | "acp">,
+])[] = [
+    ["claude_code", "claude-code"],
+    ["codex_cli", "codex-cli"],
+    ["antigravity", "antigravity"],
+    ["opencode", "opencode"],
+];
+
 const HARNESS_SETTINGS = new Set(Object.keys(harnessInputSchema.properties));
 
 /**

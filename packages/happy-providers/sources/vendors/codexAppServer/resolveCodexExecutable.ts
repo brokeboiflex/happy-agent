@@ -2,6 +2,13 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { delimiter, dirname, join } from "node:path";
 
+import {
+    defaultCliMachine,
+    readCliEnv,
+    resolveCodexCliExecutable,
+    resolveNpxExecutable,
+    type CliMachine,
+} from "@/core/cliExecutables.js";
 import type { AcpAgentLaunch } from "@/protocol/acp/AcpProvider.js";
 
 const require = createRequire(import.meta.url);
@@ -19,27 +26,63 @@ const TARGETS: Readonly<Record<string, readonly [triple: string, platformPackage
 };
 
 /**
- * How to start `codex app-server`: the pinned release installed with this package, then a `codex`
- * on PATH, then the pinned release through `npx`. The pinned binary is started directly with its
- * bundled tools on PATH, as Codex's own launcher does.
+ * Find a real Codex binary on this machine (the pinned package binary or an installed `codex`),
+ * never falling back to `npx`. Used to decide whether `codex_cli` should be on by default.
  */
-export function codexAppServerLaunch(env: NodeJS.ProcessEnv = {}): AcpAgentLaunch {
-    const pinned = pinnedCodexExecutable();
+export function resolveRealCodexLaunch(
+    env: NodeJS.ProcessEnv = {},
+    machine: CliMachine = defaultCliMachine(env),
+): AcpAgentLaunch | undefined {
+    const pinned = machine.platform === process.platform ? pinnedCodexExecutable() : undefined;
     if (pinned !== undefined) {
         const tools = join(dirname(dirname(pinned)), "codex-path");
-        const path = env["PATH"] ?? process.env["PATH"] ?? "";
+        const path = readCliEnv(machine.env, "PATH", machine.platform) ?? "";
         return {
             command: pinned,
             args: ["app-server"],
             env: existsSync(tools) ? { ...env, PATH: `${tools}${delimiter}${path}` } : env,
         };
     }
-    if (onPath("codex", env)) return { command: "codex", args: ["app-server"], env };
-    return {
-        command: "npx",
-        args: ["-y", `@openai/codex@${CODEX_PINNED_VERSION}`, "app-server"],
-        env,
-    };
+    const codex = resolveCodexCliExecutable(machine);
+    if (codex !== undefined) return { command: codex, args: ["app-server"], env };
+    return undefined;
+}
+
+/**
+ * How to start `codex app-server`: the pinned release installed with this package, then a `codex`
+ * found through the shared CLI catalog/PATH, then the pinned release through `npx`. Returns
+ * `undefined` when none of the three is present on this machine.
+ */
+export function resolveCodexAppServerLaunch(
+    env: NodeJS.ProcessEnv = {},
+    machine: CliMachine = defaultCliMachine(env),
+): AcpAgentLaunch | undefined {
+    const real = resolveRealCodexLaunch(env, machine);
+    if (real !== undefined) return real;
+    const npx = resolveNpxExecutable(machine);
+    if (npx !== undefined) {
+        return {
+            command: npx,
+            args: ["-y", `@openai/codex@${CODEX_PINNED_VERSION}`, "app-server"],
+            env,
+        };
+    }
+    return undefined;
+}
+
+/**
+ * How to start `codex app-server`: the pinned release installed with this package, then an
+ * installed `codex`, then the pinned release through `npx`. Falls back to bare `npx` when none
+ * was found so an explicit launch reports a clear spawn error.
+ */
+export function codexAppServerLaunch(env: NodeJS.ProcessEnv = {}): AcpAgentLaunch {
+    return (
+        resolveCodexAppServerLaunch(env) ?? {
+            command: "npx",
+            args: ["-y", `@openai/codex@${CODEX_PINNED_VERSION}`, "app-server"],
+            env,
+        }
+    );
 }
 
 function pinnedCodexExecutable(): string | undefined {
@@ -60,15 +103,4 @@ function pinnedCodexExecutable(): string | undefined {
     } catch {
         return undefined;
     }
-}
-
-function onPath(command: string, env: NodeJS.ProcessEnv): boolean {
-    const path = env["PATH"] ?? process.env["PATH"] ?? "";
-    const names = process.platform === "win32" ? [`${command}.exe`, `${command}.cmd`] : [command];
-    return path
-        .split(delimiter)
-        .some(
-            (directory) =>
-                directory !== "" && names.some((name) => existsSync(join(directory, name))),
-        );
 }

@@ -1,5 +1,5 @@
 import type { AgentModel } from "@slopus/happy-agent-base";
-import type { SessionReasoningEffort } from "@slopus/happy-providers";
+import { isForeignAgentModel, type SessionReasoningEffort } from "@slopus/happy-providers";
 
 /**
  * Relative cost of each model family, cheapest first. These are ranks, not prices: Happy has no
@@ -25,12 +25,19 @@ const FABLE_MODEL = /^anthropic\/fable(?:-|$)/u;
 /** The least reasoning a probe needs, in preference order. "off" is avoided on purpose. */
 const VERIFICATION_EFFORTS: readonly SessionReasoningEffort[] = ["low", "minimal", "medium"];
 
-/** The provider's models a verification may use, cheapest first, never a Fable model. */
+/**
+ * The provider's models a verification may use, cheapest first, never a Fable model.
+ * On accounts that serve native models, foreign-harness models (such as `claude-code/*` or
+ * `codex-cli/*`) are excluded so default-on harnesses never hijack verification or mask an
+ * all-Fable filter; own-login harness accounts fall back to their foreign models.
+ */
 export function verificationCandidates(
     models: readonly AgentModel[],
     providerId: string,
 ): { readonly candidates: readonly AgentModel[]; readonly onlyFable: boolean } {
-    const routes = models.filter((model) => model.providerId === providerId);
+    const allRoutes = models.filter((model) => model.providerId === providerId);
+    const nativeRoutes = allRoutes.filter((model) => !isForeignAgentModel(model.id));
+    const routes = nativeRoutes.length > 0 ? nativeRoutes : allRoutes;
     const candidates = routes
         .filter((model) => !FABLE_MODEL.test(model.id))
         .map((model, index) => ({ index, model, rank: relativeCostRank(model.id) }))

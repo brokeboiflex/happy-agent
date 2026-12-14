@@ -3363,6 +3363,9 @@ export class ApiModule implements AgentModule {
             this.#config.onProviderServiceTiersChanged(() => {
                 this.#journal.appendOutsideMutation("config.updated", {});
             }),
+            this.#config.onForeignAgentModelsChanged(() => {
+                this.#journal.appendOutsideMutation("config.updated", {});
+            }),
             // The default model changes through `PATCH /v0/config` and through chat UI.
             this.#config.onDefaultModelChanged(() => {
                 this.#journal.append("config.updated", {});

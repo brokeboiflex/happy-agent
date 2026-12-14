@@ -107,6 +107,7 @@ class ClaudeAgentConnection implements AcpAgentConnection {
     readonly #children = new Set<ChildProcess>();
     #stderr = "";
     #closed = false;
+    #terminating = false;
     #exit!: (error: Error) => void;
     readonly exited = new Promise<Error>((resolve) => {
         this.#exit = resolve;
@@ -193,15 +194,33 @@ class ClaudeAgentConnection implements AcpAgentConnection {
 
     terminate(groups: readonly number[] = []): void {
         this.#closed = true;
+        if (this.#terminating) return;
+        this.#terminating = true;
         for (const thread of this.#threads.values()) {
             thread.input.close();
             thread.query.close();
         }
+        const active = [...this.#children].filter(
+            (child) => child.exitCode === null && child.signalCode === null,
+        );
+        if (active.length === 0) {
+            this.#exit(new Error("The Claude agent was stopped."));
+            return;
+        }
+        let remaining = active.length;
         // Claude Code may be renewing the sign-in it shares with every other session.
-        for (const child of this.#children) {
+        for (const child of active) {
+            let settled = false;
+            const onChildDone = (): void => {
+                if (settled) return;
+                settled = true;
+                remaining -= 1;
+                if (remaining === 0) this.#exit(new Error("The Claude agent was stopped."));
+            };
+            child.once("exit", onChildDone);
+            child.once("error", onChildDone);
             afterClaudeCodeRenewal(child, () => terminateProcessTree(child, groups));
         }
-        this.#exit(new Error("The Claude agent was stopped."));
     }
 
     #thread(sessionId: string): ClaudeThread {
@@ -248,6 +267,7 @@ class ClaudeAgentConnection implements AcpAgentConnection {
                     this.#stderr = (this.#stderr + data).slice(-4000);
                 },
                 spawnClaudeCodeProcess: (options) => {
+                    if (this.#closed) throw new Error("The Claude agent was stopped.");
                     const child = spawnClaudeCodeChild(options, {
                         // A process group of its own, so stopping it reaches the commands it runs.
                         detached: process.platform !== "win32",

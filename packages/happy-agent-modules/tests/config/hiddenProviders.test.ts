@@ -22,10 +22,19 @@ afterEach(async () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
+function isolatedEnvironment(root: string): Readonly<NodeJS.ProcessEnv> {
+    return {
+        HAPPY_AGENT_APPLICATIONS_DIRECTORY: "",
+        HAPPY_AGENT_PROGRAM_DIRECTORIES: "",
+        HOME: join(root, "home"),
+        PATH: "/usr/bin:/bin",
+    };
+}
+
 async function configuration(toml: string) {
     const root = await mkdtemp(join(tmpdir(), "hidden-providers-"));
     roots.push(root);
-    return await testConfigRootedAt(root, toml);
+    return await testConfigRootedAt(root, toml, { environment: isolatedEnvironment(root) });
 }
 
 describe("hidden providers", () => {
@@ -234,6 +243,7 @@ describe("hidden providers", () => {
         const source = new AgentProviders();
         source.add("codex", new TestProvider(), "codex");
         const scripted = await ConfigModule.load(config.configuration.paths.happyHome, {
+            environment: isolatedEnvironment(config.configuration.paths.happyHome),
             inference: (real) => ({ models: real.models, providers: source }),
         });
         const model = "openai/gpt-6.1-sol";

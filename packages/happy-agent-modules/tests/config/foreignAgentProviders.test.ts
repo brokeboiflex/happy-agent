@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { AcpProvider } from "@slopus/happy-providers";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,8 +9,10 @@ import {
     foreignAgentRoutes,
     foreignAgentStart,
 } from "../../sources/config/impl/createForeignAgentProvider.js";
-import { parseHappyAgentConfigToml } from "../../sources/config/ConfigModule.js";
+import { ConfigModule, parseHappyAgentConfigToml } from "../../sources/config/ConfigModule.js";
 import { parseAntigravityUsage } from "../../sources/config/impl/harnessUsage.js";
+import { discoverProviderCli } from "../../sources/providerClis/impl/discoverProviderCli.js";
+import { PROVIDER_CLI_DEFINITIONS } from "../../sources/providerClis/impl/providerCliCatalog.js";
 import { testConfigRootedAt } from "../support/configModule.js";
 
 const roots: string[] = [];
@@ -304,5 +306,172 @@ describe("harnesses", () => {
                 resetsAt: null,
             },
         ]);
+    });
+
+    it("enables available signed-in built-in harnesses by default and omits unavailable, signed-out, or disabled ones", async () => {
+        const dir = await root();
+        const home = join(dir, "home");
+        const bin = join(dir, "bin");
+        const marker = join(dir, "agy-ran.log");
+        await mkdir(bin, { recursive: true });
+        await mkdir(home, { recursive: true });
+
+        const isolated = (
+            pathValue: string,
+            extra: Readonly<NodeJS.ProcessEnv> = {},
+        ): Readonly<NodeJS.ProcessEnv> => ({
+            HAPPY_AGENT_APPLICATIONS_DIRECTORY: "",
+            HAPPY_AGENT_PROGRAM_DIRECTORIES: "",
+            HOME: home,
+            PATH: pathValue,
+            ...extra,
+        });
+
+        // 1. Neither agy nor opencode installed: neither account appears, while bundled claude_code
+        //    and codex_cli are enabled by default on their accounts.
+        const withoutOwnLogin = await testConfigRootedAt(await root(), ACCOUNTS.join("\n"), {
+            environment: isolated("/usr/bin:/bin"),
+        });
+        expect(withoutOwnLogin.configuration.values.providers).not.toHaveProperty("antigravity");
+        expect(withoutOwnLogin.configuration.values.providers).not.toHaveProperty("opencode");
+        expect(
+            withoutOwnLogin.offeredModels.some(
+                (model) => model.providerId === "claude" && model.id.startsWith("claude-code/"),
+            ),
+        ).toBe(true);
+        expect(
+            withoutOwnLogin.offeredModels.some(
+                (model) => model.providerId === "codex" && model.id.startsWith("codex-cli/"),
+            ),
+        ).toBe(true);
+
+        // 2. Installed but signed-out agy (>= 1.5.15) and opencode are NOT offered by default.
+        const agyPath = join(bin, "agy");
+        await writeFile(
+            agyPath,
+            `#!/bin/sh
+echo "$@" >> "${marker}"
+if [ "$1" = "--version" ]; then echo "1.5.30"; exit 0; fi
+if [ "$1" = "models" ]; then echo "Please sign in first." >&2; exit 1; fi
+exit 1
+`,
+        );
+        await chmod(agyPath, 0o755);
+        const opencodePath = join(bin, "opencode");
+        await writeFile(opencodePath, "#!/bin/sh\necho 1.0.0\n");
+        await chmod(opencodePath, 0o755);
+
+        const signedOut = await testConfigRootedAt(await root(), "", {
+            environment: isolated(`${bin}:/usr/bin:/bin`),
+        });
+        expect(signedOut.configuration.values.providers).not.toHaveProperty("antigravity");
+        expect(signedOut.configuration.values.providers).not.toHaveProperty("opencode");
+
+        // 3. Old agy (< 1.5.15) is not offered even when signed in.
+        await mkdir(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+        await writeFile(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "tok");
+        await writeFile(agyPath, '#!/bin/sh\necho "1.5.14"\n');
+        await chmod(agyPath, 0o755);
+        const oldAgy = await testConfigRootedAt(await root(), "", {
+            environment: isolated(`${bin}:/usr/bin:/bin`),
+        });
+        expect(oldAgy.configuration.values.providers).not.toHaveProperty("antigravity");
+
+        // 4. Supported signed-in agy (>= 1.5.15) and signed-in opencode appear automatically.
+        await writeFile(agyPath, `#!/bin/sh\necho "$@" >> "${marker}"\necho "1.5.30"\n`);
+        await chmod(agyPath, 0o755);
+        await mkdir(join(home, ".local", "share", "opencode"), { recursive: true });
+        await writeFile(
+            join(home, ".local", "share", "opencode", "auth.json"),
+            JSON.stringify({ openai: { type: "api", key: "k" } }),
+        );
+
+        const detected = await testConfigRootedAt(await root(), "", {
+            environment: isolated(`${bin}:/usr/bin:/bin`),
+        });
+        expect(detected.configuration.values.providers["antigravity"]).toMatchObject({
+            enabled: true,
+            name: "Antigravity",
+            type: "antigravity",
+        });
+        expect(detected.configuration.values.providers["opencode"]).toMatchObject({
+            enabled: true,
+            name: "OpenCode",
+            type: "opencode",
+        });
+        expect(
+            detected.offeredModels.some(
+                (model) =>
+                    model.providerId === "antigravity" &&
+                    model.id === "antigravity/gemini-3.8-flash",
+            ),
+        ).toBe(true);
+
+        // 5. Explicit `[providers] default_enable = false` keeps default-on own-login accounts off,
+        //    while an explicit `[harnesses.antigravity]` table overrides it.
+        const defaultOff = await testConfigRootedAt(
+            await root(),
+            "[providers]\ndefault_enable = false\n",
+            { environment: isolated(`${bin}:/usr/bin:/bin`) },
+        );
+        expect(defaultOff.configuration.values.providers["antigravity"]?.enabled).toBe(false);
+        expect(defaultOff.configuration.values.providers["opencode"]?.enabled).toBe(false);
+        expect(defaultOff.isProviderEnabled("antigravity")).toBe(false);
+        expect(defaultOff.isProviderEnabled("opencode")).toBe(false);
+
+        const explicitWins = await testConfigRootedAt(
+            await root(),
+            "[providers]\ndefault_enable = false\n[harnesses.antigravity]\n",
+            { environment: isolated(`${bin}:/usr/bin:/bin`) },
+        );
+        expect(explicitWins.isProviderEnabled("antigravity")).toBe(true);
+        expect(explicitWins.isProviderEnabled("opencode")).toBe(false);
+
+        // 6. Explicit `[harnesses.antigravity] enabled = false` omits it completely and never
+        //    runs `agy --version`.
+        const beforeCount = (await readFile(marker, "utf8")).trim().split("\n").length;
+        const disabled = await testConfigRootedAt(
+            await root(),
+            "[harnesses.antigravity]\nenabled = false\n[harnesses.opencode]\nenabled = false\n",
+            { environment: isolated(`${bin}:/usr/bin:/bin`) },
+        );
+        expect(disabled.configuration.values.providers).not.toHaveProperty("antigravity");
+        expect(disabled.configuration.values.providers).not.toHaveProperty("opencode");
+        const afterCount = (await readFile(marker, "utf8")).trim().split("\n").length;
+        expect(afterCount).toBe(beforeCount);
+
+        // 7. Stale own-login providers in runtime.toml do not resurrect zombie accounts once the
+        //    CLI is removed.
+        const zombieRoot = await root();
+        const seeded = await testConfigRootedAt(zombieRoot, "", {
+            environment: isolated(`${bin}:/usr/bin:/bin`),
+        });
+        await mkdir(dirname(seeded.configuration.paths.runtimeConfigPath), { recursive: true });
+        await writeFile(
+            seeded.configuration.paths.runtimeConfigPath,
+            '[providers.antigravity]\ntype = "antigravity"\nenabled = true\n[providers.opencode]\ntype = "opencode"\nenabled = true\n',
+        );
+        const reloaded = await ConfigModule.load(seeded.configuration.paths.happyHome, {
+            environment: isolated("/usr/bin:/bin"),
+        });
+        expect(reloaded.configuration.values.providers).not.toHaveProperty("antigravity");
+        expect(reloaded.configuration.values.providers).not.toHaveProperty("opencode");
+
+        // 8. discoverProviderCli honors AGY_BIN (bare name on PATH and fail-closed on bad path).
+        const agyDef = PROVIDER_CLI_DEFINITIONS.find((d) => d.id === "antigravity")!;
+        const bareFound = await discoverProviderCli(agyDef, {
+            platform: process.platform,
+            env: isolated(`${bin}:/usr/bin:/bin`, { AGY_BIN: "agy" }),
+            applications: [],
+            programDirectories: [],
+        });
+        expect(bareFound).toMatchObject({ status: "installed", path: agyPath, version: "1.5.30" });
+        const badOverride = await discoverProviderCli(agyDef, {
+            platform: process.platform,
+            env: isolated(`${bin}:/usr/bin:/bin`, { AGY_BIN: "/nonexistent/agy" }),
+            applications: [],
+            programDirectories: [],
+        });
+        expect(badOverride.status).toBe("missing");
     });
 });

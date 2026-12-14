@@ -1,12 +1,7 @@
-import { accessSync, constants, realpathSync, statSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { findCliExecutable, resolveAntigravityCandidate } from "@slopus/happy-providers";
 
 import type { ProviderCliInstallation } from "../ProviderCli.js";
-import type {
-    ProviderCliCandidate,
-    ProviderCliDefinition,
-    ProviderCliMachine,
-} from "./providerCliCatalog.js";
+import type { ProviderCliDefinition, ProviderCliMachine } from "./providerCliCatalog.js";
 import { runProviderCliCommand } from "./runProviderCliCommand.js";
 
 const CHECK_TIMEOUT_MS = 10_000;
@@ -27,9 +22,10 @@ export async function discoverProviderCli(
     definition: ProviderCliDefinition,
     machine: ProviderCliMachine,
 ): Promise<ProviderCliInstallation> {
-    const known = definition.candidates(machine);
-    const found = known.find((candidate) => isExecutable(candidate.path, machine.platform));
-    const candidate = found ?? onPath(definition.program, machine, known);
+    const candidate =
+        definition.id === "antigravity"
+            ? resolveAntigravityCandidate(machine)
+            : findCliExecutable(definition.program, definition.candidates(machine), machine);
     if (candidate === undefined) return MISSING;
     const result = await runProviderCliCommand(
         candidate.path,
@@ -45,42 +41,4 @@ export async function discoverProviderCli(
         source: candidate.source,
         desktopApp: candidate.desktopApp ?? null,
     };
-}
-
-function onPath(
-    program: string,
-    machine: ProviderCliMachine,
-    known: readonly ProviderCliCandidate[],
-): ProviderCliCandidate | undefined {
-    const names = machine.platform === "win32" ? [`${program}.exe`, `${program}.cmd`] : [program];
-    for (const directory of (machine.env["PATH"] ?? "").split(delimiter)) {
-        if (directory.length === 0) continue;
-        for (const name of names) {
-            const path = join(directory, name);
-            if (!isExecutable(path, machine.platform)) continue;
-            // A link such as `~/.local/bin/grok` names a known installation elsewhere.
-            const real = realpath(path);
-            const match = known.find((candidate) => realpath(candidate.path) === real);
-            return match === undefined ? { path, source: "other" } : { ...match, path };
-        }
-    }
-    return undefined;
-}
-
-function isExecutable(path: string, platform: NodeJS.Platform): boolean {
-    try {
-        if (!statSync(path).isFile()) return false;
-        if (platform !== "win32") accessSync(path, constants.X_OK);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-function realpath(path: string): string | undefined {
-    try {
-        return realpathSync(path);
-    } catch {
-        return undefined;
-    }
 }

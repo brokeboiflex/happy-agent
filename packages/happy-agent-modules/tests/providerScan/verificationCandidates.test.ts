@@ -79,6 +79,31 @@ describe("verificationCandidates", () => {
         });
         expect(verificationCandidates([], "bedrock")).toEqual({ candidates: [], onlyFable: false });
     });
+
+    it("excludes foreign-harness models on native accounts while keeping own-login accounts verifiable", () => {
+        const nativePlusForeign = [
+            model("claude", "anthropic/fable-5-2"),
+            model("claude", "claude-code/opus"),
+            model("claude", "claude-code/haiku"),
+        ];
+        expect(verificationCandidates(nativePlusForeign, "claude")).toEqual({
+            candidates: [],
+            onlyFable: true,
+        });
+
+        const singleNative = [
+            model("claude", "anthropic/sonnet-5"),
+            model("claude", "claude-code/haiku"),
+        ];
+        expect(
+            verificationCandidates(singleNative, "claude").candidates.map(({ id }) => id),
+        ).toEqual(["anthropic/sonnet-5"]);
+
+        const ownLogin = [model("antigravity", "antigravity/gemini-3.8-flash")];
+        expect(
+            verificationCandidates(ownLogin, "antigravity").candidates.map(({ id }) => id),
+        ).toEqual(["antigravity/gemini-3.8-flash"]);
+    });
 });
 
 describe("verificationEffort", () => {

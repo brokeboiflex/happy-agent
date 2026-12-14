@@ -71,22 +71,30 @@ function reportedModels(path: string): readonly ForeignAgentModel[] | undefined 
 
 /**
  * Ask the agent which models its signed-in account serves and remember the answer. An agent that
- * reports none, or cannot be asked, keeps what was known.
+ * reports none, or cannot be asked, keeps what was known. Returns whether the remembered list
+ * changed.
  */
 export async function refreshForeignAgentModels(
     configuration: HappyAgentConfiguration,
     route: ForeignAgentRoute,
-): Promise<void> {
+    environment?: Readonly<NodeJS.ProcessEnv>,
+    signal?: AbortSignal,
+): Promise<boolean> {
+    if (signal?.aborted) return false;
     const agentHome = configuration.paths.agentHome;
     const cwd = join(foreignAgentDirectory(agentHome, route), "detached");
     await mkdir(cwd, { recursive: true, mode: 0o700 });
-    const values = await acpDiscoverModels(route.agent.connect(foreignAgentStart(route)), cwd);
+    const values = await acpDiscoverModels(
+        route.agent.connect(foreignAgentStart(route, environment)),
+        cwd,
+        signal,
+    );
     const models = route.agent.modelsFromSelector(values);
-    if (models.length === 0) return;
+    if (models.length === 0) return false;
     const path = modelsPath(agentHome, route);
     const next = JSON.stringify(models);
     try {
-        if (readFileSync(path, "utf8") === next) return;
+        if (readFileSync(path, "utf8") === next) return false;
     } catch {
         // Written below.
     }
@@ -94,4 +102,5 @@ export async function refreshForeignAgentModels(
     const temporary = `${path}.${process.pid}.tmp`;
     await writeFile(temporary, next, { mode: 0o600 });
     await rename(temporary, path);
+    return true;
 }

@@ -1,3 +1,4 @@
+import { prepareCliLaunch } from "@/core/cliExecutables.js";
 import { spawnHidden } from "@/core/hiddenChildProcess.js";
 import { Readable, Writable } from "node:stream";
 
@@ -17,12 +18,17 @@ export async function acpConnectionSpawn(
     launch: AcpAgentLaunch,
     cwd: string,
     client: acp.Client,
+    signal?: AbortSignal,
 ): Promise<AcpConnection> {
+    if (signal?.aborted) throw new Error("The agent connection was cancelled.");
+    const env = { ...process.env, ...launch.env };
+    const prepared = prepareCliLaunch(launch.command, launch.args ?? [], env);
     // The agent leads its own process group so it does not die with the daemon's terminal.
-    const child = spawnHidden(launch.command, [...(launch.args ?? [])], {
+    const child = spawnHidden(prepared.command, [...prepared.args], {
         cwd,
         detached: process.platform !== "win32",
-        env: { ...process.env, ...launch.env },
+        env,
+        ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         stdio: ["pipe", "pipe", "pipe"],
     });
     // Agents leave a running command alive when their turn is cancelled, and some start each
@@ -54,7 +60,25 @@ export async function acpConnectionSpawn(
         Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>,
     );
     const conn = new acp.ClientSideConnection(() => client, stream);
+    let initTimer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
     try {
+        const aborted =
+            signal === undefined
+                ? []
+                : [
+                      new Promise<never>((_, reject) => {
+                          onAbort = () => {
+                              terminate();
+                              reject(new Error("The agent connection was cancelled."));
+                          };
+                          if (signal.aborted) {
+                              onAbort();
+                              return;
+                          }
+                          signal.addEventListener("abort", onAbort, { once: true });
+                      }),
+                  ];
         const init = await Promise.race([
             conn.initialize({
                 protocolVersion: acp.PROTOCOL_VERSION,
@@ -64,11 +88,13 @@ export async function acpConnectionSpawn(
                 },
             }),
             failed,
+            ...aborted,
             new Promise<never>((_, reject) => {
-                setTimeout(
+                initTimer = setTimeout(
                     () => reject(new Error("The agent did not answer initialize.")),
                     INITIALIZE_TIMEOUT_MS,
-                ).unref();
+                );
+                initTimer.unref();
             }),
         ]);
         return { conn, init, exited, stderr: () => stderr, processGroups, terminate };
@@ -78,5 +104,8 @@ export async function acpConnectionSpawn(
         throw tail.length === 0 || !(error instanceof Error)
             ? error
             : new Error(`${error.message}\n${tail.split("\n").slice(-5).join("\n")}`);
+    } finally {
+        if (initTimer !== undefined) clearTimeout(initTimer);
+        if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
     }
 }

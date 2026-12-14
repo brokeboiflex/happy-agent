@@ -1,3 +1,4 @@
+import { prepareCliLaunch } from "@/core/cliExecutables.js";
 import { spawnHidden } from "@/core/hiddenChildProcess.js";
 import { createInterface } from "node:readline";
 
@@ -60,9 +61,34 @@ export function codexAppServerConnect(
     launch: AcpAgentLaunch,
     onAccountUsage?: (usage: ProviderUsage) => void,
 ): AcpConnect {
-    return async (cwd, client) => {
+    return async (cwd, client, signal) => {
+        if (signal?.aborted) throw new Error("Codex connection cancelled.");
         const server = new CodexAppServer(launch, cwd, client, onAccountUsage);
-        await server.initialize();
+        let onAbort: (() => void) | undefined;
+        try {
+            const aborted =
+                signal === undefined
+                    ? []
+                    : [
+                          new Promise<never>((_, reject) => {
+                              onAbort = () => {
+                                  server.terminate();
+                                  reject(new Error("Codex connection cancelled."));
+                              };
+                              if (signal.aborted) {
+                                  onAbort();
+                                  return;
+                              }
+                              signal.addEventListener("abort", onAbort, { once: true });
+                          }),
+                      ];
+            await Promise.race([server.initialize(), ...aborted]);
+        } catch (error) {
+            server.terminate();
+            throw error;
+        } finally {
+            if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
+        }
         return {
             conn: server,
             init: {
@@ -114,11 +140,14 @@ class CodexAppServer implements AcpAgentConnection {
     ) {
         this.#client = client;
         this.#onAccountUsage = onAccountUsage;
-        this.#child = spawnHidden(launch.command, [...(launch.args ?? [])], {
+        const env = { ...process.env, ...launch.env };
+        const prepared = prepareCliLaunch(launch.command, launch.args ?? [], env);
+        this.#child = spawnHidden(prepared.command, [...prepared.args], {
             cwd,
             // A process group of its own, so stopping it reaches the commands it runs.
             detached: process.platform !== "win32",
-            env: { ...process.env, ...launch.env },
+            env,
+            ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
             stdio: ["pipe", "pipe", "pipe"],
         });
         this.#child.stderr.on("data", (chunk: Buffer) => {

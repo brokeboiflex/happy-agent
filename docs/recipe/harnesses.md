@@ -36,10 +36,17 @@ message. Stop ends the agent's turn and the commands it was running.
 Follow [Accounts and models](accounts-and-models.md#before-editing): the file is the user
 `happy.toml`, read it with credentials redacted, back it up, and never print or copy credentials.
 
-## Add harnesses
+## Add or configure harnesses
 
-Accounts stay as they are. Add a `[harnesses.<id>]` table per harness; writing the table turns
-it on, and `enabled = false` turns it off again. Built-in IDs need no `type`.
+The four built-in foreign harnesses — `claude_code`, `codex_cli`, `antigravity`, and `opencode` —
+are on by default whenever their runtime can run on this machine, so no `[harnesses.<id>]` table is
+needed to use them. Unavailable built-in harnesses are not offered. If a CLI is installed after the
+daemon started, [reload the daemon](../configuration.md#applying-configuration-changes) (or restart
+it) so it is picked up.
+
+Write a `[harnesses.<id>]` table to disable a built-in harness (`enabled = false`), narrow its
+accounts or models, override its command, or add an opt-in generic `type = "acp"` agent. Built-in
+IDs need no `type`.
 
 ```toml
 [providers.claude]                       # built-in; shows as "Current CLI"
@@ -53,18 +60,20 @@ oauth_token = "<from claude setup-token>"
 [providers.codex]                        # built-in; shows as "Current CLI"
 enabled = true
 
-[harnesses.claude_code]                  # Claude Code on these accounts
+[harnesses.claude_code]                  # optional: restrict Claude Code to these accounts
 providers = ["claude", "claude_alex_acme"]   # default: every type = "claude" provider
 
-[harnesses.codex_cli]                    # Codex CLI on every codex account
-# command = "codex"                      # optional: a codex of your choice
+[harnesses.codex_cli]                    # optional: override the Codex CLI launch
+# command = "codex"
 # args = ["app-server"]
 
-[harnesses.antigravity]                  # shows as "Antigravity"
+[harnesses.antigravity]                  # on by default when agy >= 1.5.15 is installed
+# enabled = false                        # turn off and hide the Antigravity account
 
-[harnesses.opencode]                     # shows as "OpenCode"
+[harnesses.opencode]                     # on by default when opencode is installed
+# enabled = false
 
-[harnesses.goose]                        # any ACP agent
+[harnesses.goose]                        # opt-in generic ACP agent
 type = "acp"
 name = "Goose"
 command = "goose"
@@ -299,9 +308,10 @@ To let a Happy agent start Antigravity sessions on the user's Google account:
 
 1. On the machine, install Antigravity's `agy` 1.5.15 or newer. Have the user run `agy` once and
    sign in; Happy never handles the Google login.
-2. Add `[harnesses.antigravity]` and [reload the daemon](../configuration.md#applying-configuration-changes).
-   The `Antigravity` account appears in the picker with its models, such as
-   `antigravity/gemini-3.8-flash`.
+2. If `agy` was installed after the daemon started, [reload the daemon](../configuration.md#applying-configuration-changes).
+   No `[harnesses.antigravity]` table is required: the `Antigravity` account appears automatically
+   with its models, such as `antigravity/gemini-3.8-flash`. Set `[harnesses.antigravity] enabled =
+false` to turn it off.
 3. From any Happy session, ask for an Antigravity sub-agent or subtask. The agent calls
    Antigravity models in `create_agent`'s description (`agent_options({ usage: true })` adds
    the quota left in each window, from `agy -p /usage`, read at most every five minutes), and

@@ -5,3 +5,8 @@
 for (const name of ["HAPPY_HOME_DIR", "HAPPY_SERVER_URL", "HAPPY_AGENT_HAPPY_SERVER_URL"]) {
     delete process.env[name];
 }
+
+// Keep in-process ConfigModule.load() calls from probing the developer's real HOME, PATH, or
+// installed CLIs. Stored on globalThis rather than process.env so child daemon processes spawned
+// by live tests are unaffected.
+(globalThis as Record<symbol, unknown>)[Symbol.for("happy.agent.isolatedTestMachine")] = true;

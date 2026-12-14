@@ -708,3 +708,19 @@ that decides what this machine exposes, a checked-in project `happy.toml` cannot
 received files arrive when nobody names a destination is `Inbox` in the public folder, beside
 `Generated`, with one folder per sending node; `meshInboxHome` and `meshInboxPath` own that path
 so the transfer module asks for it instead of joining it.
+
+## Built-in foreign harnesses are on by default when available
+
+Only `[harnesses.happy]` used to exist by default, so a person who already had `agy`, `opencode`,
+or `codex` installed saw no harness account or models until they edited `happy.toml`. `ConfigModule.load`
+now checks each unconfigured built-in foreign harness (`claude_code`, `codex_cli`, `antigravity`,
+`opencode`) through the shared CLI locator and sign-in checks in `@slopus/happy-providers` — the
+same candidate, `PATHEXT`, `AGY_BIN`, and sign-in logic used by `providerClis` and foreign-agent
+launches — and enables only the ones ready here (`codex_cli` requires a real Codex binary, never
+`npx` alone; `antigravity` requires `agy` >= 1.5.15 and signed in, version-cached by path and mtime
+with a 3s closed-stdin probe; `opencode` requires installed and signed in). Unavailable or
+uninstalled harnesses are omitted completely, pruning stale `runtime.toml` toggles so no zombie
+account returns; an explicit `[harnesses.<id>]` table wins, while an explicit
+`[providers] default_enable = false` keeps default-on own-login accounts off. Launcher reads
+(`ensureAgentDaemon`) skip harness probing, and post-ready model discovery runs sequentially without
+delaying startup or the first request while `AgentSystemLocal.models` reads live offered models.
