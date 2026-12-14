@@ -722,6 +722,7 @@ describe("waking a node that sleeps", () => {
 
         await server.mesh.setPeerControl(server.ctx, "desktop", false);
         expect(server.mesh.peerControlsThis("desktop")).toBe(false);
+        expect((await peer(server, "desktop"))?.record).not.toBeNull();
 
         // Disable `desktop` in config (`enabled = false`) and restart.
         await server.stop();
@@ -731,10 +732,20 @@ describe("waking a node that sleeps", () => {
             `[peer_messaging.peers.sleeper]\nrole="accept"\ntoken="${TOKENS.sleeper}"\n`;
         const disabled = await start(server.installation, disabledToml, "Server node");
         expect(await peer(disabled, "desktop")).toBeUndefined();
-        expect(
-            (await disabled.ctx.inTx(queryMeshNodes)).find((row) => row.nodeId === "desktop")
-                ?.peerControlsThis,
-        ).toBe(false);
+        // A disabled peer cannot be woken and its cached record is cleared, while its control flag stays.
+        expect(await disabled.mesh.wake(disabled.ctx, "desktop")).toMatchObject({
+            outcome: "unknown_node",
+            sent: false,
+        });
+        const disabledRow = (await disabled.ctx.inTx(queryMeshNodes)).find(
+            (row) => row.nodeId === "desktop",
+        );
+        expect(disabledRow).toMatchObject({
+            nodeId: "desktop",
+            record: null,
+            recordedAt: null,
+            peerControlsThis: false,
+        });
 
         // Re-enable `desktop` and verify `peerControlsThis` is still `false`.
         await disabled.stop();

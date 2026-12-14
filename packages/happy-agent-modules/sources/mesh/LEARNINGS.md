@@ -133,10 +133,16 @@ merges the live `peerControlsThis` from `#states` after awaiting its save.
 
 Disabling a peer (`enabled = false`) hides it from `links()`, which previously caused `#sync` to
 delete its row and reset `peerControlsThis` to `true` when re-enabled. `#sync` now deletes a row
-only when `peerSource(nodeId)` is `undefined` (unlinked or removed from config), keeping disabled
-configured peers' rows and flags intact while hiding them from active snapshots.
+only when `peerSource(nodeId)` is `undefined` (unlinked or removed from config), clearing the
+disabled peer's cached `record`/`recordedAt` (and rejecting `wake()`) while keeping
+`peer_controls_this` intact.
 
 Reach checks in `MeshLinks` require `thisControlsPeer(nodeId) === true` (unknown `null` is out of
 reach), and `links.apply` `createInvitation`/`acceptInvitation` carry optional initial
 `peerControlsThis` persisted in the same transaction that admits the peer so new one-way links
-never briefly grant both-way control.
+never briefly grant both-way control. Remote direction flips always enable the new direction before
+disabling the old one (leaving both unchanged on `outOfReach`/failure and disabling nothing while
+`pending`), `#pairRemote` returns `outOfReach` for both ends on `forbidden`, the idempotency cache
+stores only outcomes where both ends are `done`, pending rows are capped at `MAX_MESH_PENDING_LINKS`
+(200) by dropping the oldest, and online pending entries retry on bounded backoff (5s, 30s, 2m) and
+clear automatically once incoming records satisfy their `want`.

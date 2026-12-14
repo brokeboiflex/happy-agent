@@ -2,14 +2,15 @@ import { withAgentDatabase } from "@slopus/happy-agent-base";
 import { Type, type Static } from "@sinclair/typebox";
 import { asyncLock, detach, withLifetime, type Context } from "@steve.kite/stdlib";
 import { peerNodeIdSchema } from "../config/index.js";
-import type {
-    LinkWant,
-    MeshLinkEndStatus,
-    MeshLinkFailure,
-    MeshLinksPending,
-    MeshLinksUpdateRequest,
-    MeshLinksUpdateResponse,
-    MeshNodeRecord,
+import {
+    MAX_MESH_PENDING_LINKS,
+    type LinkWant,
+    type MeshLinkEndStatus,
+    type MeshLinkFailure,
+    type MeshLinksPending,
+    type MeshLinksUpdateRequest,
+    type MeshLinksUpdateResponse,
+    type MeshNodeRecord,
 } from "./MeshNode.js";
 import {
     MeshPairingError,
@@ -31,6 +32,8 @@ const APPLY_TIMEOUT_MS = 15000;
 const PAIR_STEP_TIMEOUT_MS = 35000;
 const MAX_IDEMPOTENCY_CACHE = 64;
 const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+/** Bounded retry backoff when a pending peer stays online (e.g. after `timeout` or `busy`). */
+export const MESH_LINKS_RETRY_BACKOFF_MS: readonly number[] = [5_000, 30_000, 120_000];
 
 /**
  * Execute one device-map step on the callee on behalf of a peer that controls it: update a peer's
@@ -101,6 +104,8 @@ export interface MeshLinksInput {
     readonly forgetCaller: (nodeId: string) => boolean;
     readonly changed: () => void;
     readonly syncNow: (ctx: Context) => Promise<void>;
+    /** Override bounded retry backoff delays (defaults to 5s, 30s, 2min capped). */
+    readonly retryBackoffMs?: readonly number[];
 }
 
 interface CachedOutcome {
@@ -118,12 +123,19 @@ export class MeshLinksController {
     readonly #in: MeshLinksInput;
     readonly #lock = asyncLock({ reentry: "block" });
     readonly #pending = new Map<string, StoredPendingMeshLink>();
+    readonly #retryTimers = new Map<string, NodeJS.Timeout>();
+    readonly #retryAttempts = new Map<string, number>();
     readonly #idempotency = new Map<string, CachedOutcome>();
+    readonly #retryBackoffMs: readonly number[];
     #ctx: Context | undefined;
     #closed = false;
 
     constructor(input: MeshLinksInput) {
         this.#in = input;
+        this.#retryBackoffMs =
+            input.retryBackoffMs !== undefined && input.retryBackoffMs.length > 0
+                ? input.retryBackoffMs
+                : MESH_LINKS_RETRY_BACKOFF_MS;
         input.rpc.register(
             meshLinksApplyMethod,
             async (ctx, params, caller) => await this.#serveApply(ctx, params, caller.nodeId),
@@ -134,10 +146,21 @@ export class MeshLinksController {
         this.#ctx = root;
         const stored = await root.inTx(queryPendingMeshLinks);
         this.#pending.clear();
-        for (const entry of stored) this.#pending.set(pendingLinkKey(entry.a, entry.b), entry);
+        if (stored.length > MAX_MESH_PENDING_LINKS) {
+            // Keep the newest `MAX_MESH_PENDING_LINKS` entries and drop the oldest overflow rows.
+            const byAge = [...stored].sort(comparePendingOldestFirst);
+            const overflow = byAge.slice(0, stored.length - MAX_MESH_PENDING_LINKS);
+            const kept = byAge.slice(stored.length - MAX_MESH_PENDING_LINKS);
+            await root.inTx(async (txCtx) => {
+                for (const entry of overflow) await deletePendingMeshLink(txCtx, entry.a, entry.b);
+            });
+            for (const entry of kept) this.#pending.set(pendingLinkKey(entry.a, entry.b), entry);
+        } else {
+            for (const entry of stored) this.#pending.set(pendingLinkKey(entry.a, entry.b), entry);
+        }
     }
 
-    /** Current pending pair changes, sorted deterministically by `(a, b)`. */
+    /** Current pending pair changes, sorted deterministically by `(a, b)` and capped at schema max. */
     pending(): MeshLinksPending[] {
         return [...this.#pending.values()]
             .sort((left, right) =>
@@ -151,6 +174,7 @@ export class MeshLinksController {
                         ? 1
                         : 0,
             )
+            .slice(0, MAX_MESH_PENDING_LINKS)
             .map(({ a, b, want, waitingFor }) => ({ a, b, want, waitingFor: [...waitingFor] }));
     }
 
@@ -162,9 +186,9 @@ export class MeshLinksController {
             const cached = this.#idempotency.get(request.idempotencyKey);
             if (cached !== undefined && cached.requestKey === reqKey) return cached.response;
             const response = await this.#applyLocked(ctx, request.a, request.b, request.want);
-            // Cache completed outcomes so retried requests with the same key are harmless;
-            // failed or pending outcomes are re-attempted if the user explicitly retries.
-            if (response.failed === null && response.a !== "pending" && response.b !== "pending") {
+            // Cache only fully completed outcomes where both ends are `done`; any `pending`,
+            // `outOfReach`, or `failed` outcome is re-attempted if retried.
+            if (response.failed === null && response.a === "done" && response.b === "done") {
                 this.#cacheIdempotency(request.idempotencyKey, reqKey, response);
             }
             return response;
@@ -181,6 +205,11 @@ export class MeshLinksController {
             entry.waitingFor.includes(nodeId),
         );
         if (waiting.length === 0) return;
+        for (const entry of waiting) {
+            const key = pendingLinkKey(entry.a, entry.b);
+            this.#cancelRetry(key);
+            this.#retryAttempts.delete(key);
+        }
         const ctx = this.#background("mesh-links-retry");
         if (ctx === undefined) return;
         void this.#retryWaiting(ctx, nodeId).catch((error: unknown) => {
@@ -204,12 +233,49 @@ export class MeshLinksController {
         await ctx.inTx(async (txCtx) => {
             for (const entry of drop) await deletePendingMeshLink(txCtx, entry.a, entry.b);
         });
-        for (const entry of drop) this.#pending.delete(pendingLinkKey(entry.a, entry.b));
+        for (const entry of drop) {
+            const key = pendingLinkKey(entry.a, entry.b);
+            if (this.#pending.get(key) === entry) {
+                this.#pending.delete(key);
+                this.#cancelRetry(key);
+                this.#retryAttempts.delete(key);
+            }
+        }
         this.#in.changed();
+    }
+
+    /**
+     * Clear any pending entries whose desired state is already satisfied by local state and
+     * incoming peer records. Returns `true` if at least one pending entry was removed.
+     */
+    async reconcileSatisfied(ctx: Context): Promise<boolean> {
+        if (this.#pending.size === 0) return false;
+        const satisfied: StoredPendingMeshLink[] = [];
+        for (const entry of this.#pending.values()) {
+            if (this.#isSatisfied(entry)) satisfied.push(entry);
+        }
+        if (satisfied.length === 0) return false;
+        await ctx.inTx(async (txCtx) => {
+            for (const entry of satisfied) await deletePendingMeshLink(txCtx, entry.a, entry.b);
+        });
+        let removedAny = false;
+        for (const entry of satisfied) {
+            const key = pendingLinkKey(entry.a, entry.b);
+            if (this.#pending.get(key) === entry) {
+                this.#pending.delete(key);
+                this.#cancelRetry(key);
+                this.#retryAttempts.delete(key);
+                removedAny = true;
+            }
+        }
+        return removedAny;
     }
 
     close(): void {
         this.#closed = true;
+        for (const timer of this.#retryTimers.values()) clearTimeout(timer);
+        this.#retryTimers.clear();
+        this.#retryAttempts.clear();
     }
 
     async #retryWaiting(ctx: Context, nodeId: string): Promise<void> {
@@ -550,7 +616,7 @@ export class MeshLinksController {
             if (paired.kind === "outOfReach") {
                 await this.#clearPending(ctx, a, b);
                 await this.#in.syncNow(ctx);
-                return { a: paired.a, b: paired.b, failed: null };
+                return { a: "outOfReach", b: "outOfReach", failed: null };
             }
             if (paired.kind === "failed") {
                 await this.#clearPending(ctx, a, b);
@@ -623,8 +689,34 @@ export class MeshLinksController {
                   : { reason: "failed", message: "The link change failed." };
             return "outOfReach";
         };
-        const statusA = await setOn(a, b, aNeeds, reachA, onlineA, wantBControlsA);
-        const statusB = await setOn(b, a, bNeeds, reachB, onlineB, wantAControlsB);
+        let statusA: MeshLinkEndStatus;
+        let statusB: MeshLinkEndStatus;
+        if (want === "aControlsB" && bNeeds) {
+            // Flip/enable direction B first; only disable A after B is confirmed enabled so a
+            // linked pair is never left with zero arrows.
+            statusB = await setOn(b, a, true, reachB, onlineB, true);
+            if (statusB === "done") {
+                statusA = await setOn(a, b, aNeeds, reachA, onlineA, false);
+            } else if (statusB === "pending") {
+                statusA = "pending";
+            } else {
+                statusA = "outOfReach";
+            }
+        } else if (want === "bControlsA" && aNeeds) {
+            // Flip/enable direction A first; only disable B after A is confirmed enabled so a
+            // linked pair is never left with zero arrows.
+            statusA = await setOn(a, b, true, reachA, onlineA, true);
+            if (statusA === "done") {
+                statusB = await setOn(b, a, bNeeds, reachB, onlineB, false);
+            } else if (statusA === "pending") {
+                statusB = "pending";
+            } else {
+                statusB = "outOfReach";
+            }
+        } else {
+            statusA = await setOn(a, b, aNeeds, reachA, onlineA, wantBControlsA);
+            statusB = await setOn(b, a, bNeeds, reachB, onlineB, wantAControlsB);
+        }
         if (waitingFor.length > 0) await this.#storePending(ctx, a, b, want, waitingFor);
         else await this.#clearPending(ctx, a, b);
         await this.#in.syncNow(ctx);
@@ -640,11 +732,7 @@ export class MeshLinksController {
     ): Promise<
         | { readonly kind: "ok"; readonly alreadyConnected: boolean }
         | { readonly kind: "pending"; readonly waitingFor: string[] }
-        | {
-              readonly kind: "outOfReach";
-              readonly a: MeshLinkEndStatus;
-              readonly b: MeshLinkEndStatus;
-          }
+        | { readonly kind: "outOfReach" }
         | { readonly kind: "failed"; readonly failure: MeshLinkFailure }
     > {
         const attempt = async (
@@ -691,13 +779,7 @@ export class MeshLinksController {
         const first = await attempt(a, b, wantBControlsA, wantAControlsB);
         if (first.kind === "ok") return first;
         if (first.kind === "pending") return first;
-        if (first.kind === "forbidden") {
-            return {
-                kind: "outOfReach",
-                a: first.nodeId === a ? "outOfReach" : "done",
-                b: first.nodeId === b ? "outOfReach" : "done",
-            };
-        }
+        if (first.kind === "forbidden") return { kind: "outOfReach" };
         // Retry once the other way round when the joiner could not reach the inviter (or inviter
         // had no dialable address / listener).
         if (
@@ -707,13 +789,7 @@ export class MeshLinksController {
         ) {
             const second = await attempt(b, a, wantAControlsB, wantBControlsA);
             if (second.kind === "ok" || second.kind === "pending") return second;
-            if (second.kind === "forbidden") {
-                return {
-                    kind: "outOfReach",
-                    a: second.nodeId === a ? "outOfReach" : "done",
-                    b: second.nodeId === b ? "outOfReach" : "done",
-                };
-            }
+            if (second.kind === "forbidden") return { kind: "outOfReach" };
             return second;
         }
         return first;
@@ -727,6 +803,8 @@ export class MeshLinksController {
         waitingFor: readonly string[],
     ): Promise<void> {
         const canonical = canonicalLinkPair(a, b, want);
+        const key = pendingLinkKey(canonical.a, canonical.b);
+        const existing = this.#pending.get(key);
         const entry: StoredPendingMeshLink = {
             a: canonical.a,
             b: canonical.b,
@@ -734,17 +812,118 @@ export class MeshLinksController {
             waitingFor: [...new Set(waitingFor)].sort(),
             updatedAt: Date.now(),
         };
-        await ctx.inTx(async (txCtx) => await savePendingMeshLink(txCtx, entry));
-        this.#pending.set(pendingLinkKey(entry.a, entry.b), entry);
+        const overflow: StoredPendingMeshLink[] = [];
+        if (existing === undefined && this.#pending.size >= MAX_MESH_PENDING_LINKS) {
+            const dropCount = this.#pending.size - MAX_MESH_PENDING_LINKS + 1;
+            const oldest = [...this.#pending.values()].sort(comparePendingOldestFirst);
+            overflow.push(...oldest.slice(0, dropCount));
+        }
+        await ctx.inTx(async (txCtx) => {
+            for (const old of overflow) await deletePendingMeshLink(txCtx, old.a, old.b);
+            await savePendingMeshLink(txCtx, entry);
+        });
+        for (const old of overflow) {
+            const oldKey = pendingLinkKey(old.a, old.b);
+            this.#pending.delete(oldKey);
+            this.#cancelRetry(oldKey);
+            this.#retryAttempts.delete(oldKey);
+        }
+        if (existing !== undefined && existing.want !== entry.want) {
+            this.#cancelRetry(key);
+            this.#retryAttempts.delete(key);
+        }
+        this.#pending.set(key, entry);
+        this.#scheduleRetry(entry);
         this.#in.changed();
     }
 
     async #clearPending(ctx: Context, a: string, b: string): Promise<void> {
         const key = pendingLinkKey(a, b);
+        this.#cancelRetry(key);
+        this.#retryAttempts.delete(key);
         if (!this.#pending.has(key)) return;
         await ctx.inTx(async (txCtx) => await deletePendingMeshLink(txCtx, a, b));
         this.#pending.delete(key);
         this.#in.changed();
+    }
+
+    #scheduleRetry(entry: StoredPendingMeshLink): void {
+        if (this.#closed || this.#ctx === undefined) return;
+        const key = pendingLinkKey(entry.a, entry.b);
+        if (!entry.waitingFor.some((id) => this.#in.isPeerMeshOnline(id))) {
+            this.#cancelRetry(key);
+            return;
+        }
+        if (this.#retryTimers.has(key)) return;
+        const attempt = this.#retryAttempts.get(key) ?? 0;
+        const delayMs = this.#retryBackoffMs[Math.min(attempt, this.#retryBackoffMs.length - 1)]!;
+        this.#retryAttempts.set(key, attempt + 1);
+        const timer = setTimeout(() => {
+            this.#retryTimers.delete(key);
+            const ctx = this.#background("mesh-links-backoff-retry");
+            if (ctx === undefined) return;
+            void this.#retryEntry(ctx, key).catch((error: unknown) => {
+                ctx.log.warn(
+                    `mesh:links:backoff-retry-failed key=${key} error=${
+                        error instanceof Error ? error.message : "unknown"
+                    }`,
+                );
+            });
+        }, delayMs);
+        timer.unref();
+        this.#retryTimers.set(key, timer);
+    }
+
+    #cancelRetry(key: string): void {
+        const timer = this.#retryTimers.get(key);
+        if (timer !== undefined) {
+            clearTimeout(timer);
+            this.#retryTimers.delete(key);
+        }
+    }
+
+    async #retryEntry(ctx: Context, key: string): Promise<void> {
+        await this.#lock.runInLock(ctx, async () => {
+            if (this.#closed) return;
+            const entry = this.#pending.get(key);
+            if (entry === undefined) return;
+            if (!entry.waitingFor.some((id) => this.#in.isPeerMeshOnline(id))) return;
+            await this.#applyLocked(ctx, entry.a, entry.b, entry.want);
+        });
+    }
+
+    #isSatisfied(entry: StoredPendingMeshLink): boolean {
+        const selfId = this.#in.selfNodeId();
+        if (selfId !== undefined && (entry.a === selfId || entry.b === selfId)) {
+            const selfFirst = entry.a === selfId;
+            const peer = selfFirst ? entry.b : entry.a;
+            if (entry.want === "none") return !this.#in.isPeer(peer);
+            if (!this.#in.isPeer(peer)) return false;
+            const wantPeerControlsSelf =
+                entry.want === "both" ||
+                (selfFirst ? entry.want === "bControlsA" : entry.want === "aControlsB");
+            const wantSelfControlsPeer =
+                entry.want === "both" ||
+                (selfFirst ? entry.want === "aControlsB" : entry.want === "bControlsA");
+            return (
+                this.#in.peerControlsThis(peer) === wantPeerControlsSelf &&
+                this.#in.thisControlsPeer(peer) === wantSelfControlsPeer
+            );
+        }
+        const aLinks = this.#in.peerRecord(entry.a)?.links;
+        const bLinks = this.#in.peerRecord(entry.b)?.links;
+        if (aLinks === undefined || bLinks === undefined) return false;
+        const aPeerB = aLinks.peers.find((peer) => peer.nodeId === entry.b);
+        const bPeerA = bLinks.peers.find((peer) => peer.nodeId === entry.a);
+        if (entry.want === "none") return aPeerB === undefined && bPeerA === undefined;
+        const wantBControlsA = entry.want === "both" || entry.want === "bControlsA";
+        const wantAControlsB = entry.want === "both" || entry.want === "aControlsB";
+        return (
+            aPeerB !== undefined &&
+            bPeerA !== undefined &&
+            aPeerB.peerControlsThis === wantBControlsA &&
+            bPeerA.peerControlsThis === wantAControlsB
+        );
     }
 
     #cacheIdempotency(key: string, requestKey: string, response: MeshLinksUpdateResponse): void {
@@ -767,6 +946,16 @@ export class MeshLinksController {
         const ctx = withAgentDatabase(detach(root).named(name), root.db);
         return root.lifetime === undefined ? ctx : withLifetime(ctx, root.lifetime);
     }
+}
+
+function comparePendingOldestFirst(
+    left: StoredPendingMeshLink,
+    right: StoredPendingMeshLink,
+): number {
+    if (left.updatedAt !== right.updatedAt) return left.updatedAt - right.updatedAt;
+    if (left.a !== right.a) return left.a < right.a ? -1 : 1;
+    if (left.b !== right.b) return left.b < right.b ? -1 : 1;
+    return 0;
 }
 
 function classifyRpc(

@@ -120,11 +120,14 @@ export const meshLinksPendingSchema = Type.Object({
 });
 export type MeshLinksPending = Static<typeof meshLinksPendingSchema>;
 
+/** Maximum number of pending link entries stored and advertised in `record.links.pending`. */
+export const MAX_MESH_PENDING_LINKS = 200;
+
 /** Optional device-map facts carried in a node's mesh record. */
 export const meshLinksSchema = Type.Object({
     peers: Type.Array(meshLinksPeerSchema, { maxItems: 100 }),
     phones: Type.Array(meshLinksPhoneSchema, { maxItems: 64 }),
-    pending: Type.Array(meshLinksPendingSchema, { maxItems: 200 }),
+    pending: Type.Array(meshLinksPendingSchema, { maxItems: MAX_MESH_PENDING_LINKS }),
 });
 export type MeshLinks = Static<typeof meshLinksSchema>;
 

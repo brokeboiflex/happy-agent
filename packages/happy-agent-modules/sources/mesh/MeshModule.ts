@@ -444,7 +444,8 @@ export class MeshModule implements AgentModule {
         const localId = this.#peers.nodeId;
         if (nodeId === localId) return answer("self", "A node cannot wake itself.");
         await this.#syncing;
-        const state = this.#states.get(nodeId);
+        const enabled = this.#peers.links().some((link) => link.nodeId === nodeId);
+        const state = enabled ? this.#states.get(nodeId) : undefined;
         if (state === undefined || localId === undefined)
             return answer("unknown_node", `No peer with the node ID ${nodeId} is configured here.`);
         if (state.record === null)
@@ -834,13 +835,26 @@ export class MeshModule implements AgentModule {
         for (const nodeId of disabled) {
             const current = this.#states.get(nodeId);
             if (current === undefined) continue;
-            if (this.#activePeers.has(nodeId) || current.sessionId !== null) changed = true;
-            if (current.sessionId !== null) {
+            if (
+                this.#activePeers.has(nodeId) ||
+                current.sessionId !== null ||
+                current.record !== null ||
+                current.recordedAt !== null
+            ) {
+                changed = true;
+            }
+            if (
+                current.sessionId !== null ||
+                current.record !== null ||
+                current.recordedAt !== null
+            ) {
+                // Disabling a peer clears its cached record (so it cannot be woken or read),
+                // while preserving its `peer_controls_this` flag (`saveMeshNode` never overwrites it).
                 saves.push({
                     nodeId,
-                    record: current.record,
-                    recordedAt: current.recordedAt,
-                    lastOnlineAt: now,
+                    record: null,
+                    recordedAt: null,
+                    lastOnlineAt: current.sessionId !== null ? now : current.lastOnlineAt,
                     peerControlsThis: current.peerControlsThis,
                 });
             }
@@ -875,12 +889,17 @@ export class MeshModule implements AgentModule {
         }
         for (const nodeId of disabled) {
             const live = this.#states.get(nodeId);
-            if (live !== undefined && live.sessionId !== null) {
+            if (
+                live !== undefined &&
+                (live.sessionId !== null || live.record !== null || live.recordedAt !== null)
+            ) {
                 this.#states.set(nodeId, {
                     ...live,
+                    record: null,
+                    recordedAt: null,
                     sessionId: null,
                     onlineSince: null,
-                    lastOnlineAt: now,
+                    lastOnlineAt: live.sessionId !== null ? now : live.lastOnlineAt,
                 });
             }
             this.#announced.delete(nodeId);
@@ -891,6 +910,7 @@ export class MeshModule implements AgentModule {
             await this.#pairing.reconcile(ctx, removed);
             await this.#links.reconcileRemovedPeers(ctx, removed);
         }
+        if (await this.#links.reconcileSatisfied(ctx)) changed = true;
         // Refresh self after `#states` reflects the current peers so `record.links` is up to date
         // in the same pass.
         if (this.#engaged && (await this.#refreshSelf(ctx))) changed = true;
