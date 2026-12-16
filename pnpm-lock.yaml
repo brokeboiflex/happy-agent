@@ -5,6 +5,8 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  '@slopus/happy-agent-base': workspace:*
+  '@slopus/happy-agent-client': workspace:*
   '@slopus/happy-providers': workspace:*
   '@steve.kite/stdlib': 0.0.12
 
@@ -86,11 +88,11 @@ importers:
         specifier: ^0.34.49
         version: 0.34.49
       '@slopus/happy-agent-base':
-        specifier: 0.0.69
-        version: 0.0.69(@opentelemetry/api@1.9.1)(@types/pg@8.15.6)(sql.js@1.14.1)
+        specifier: workspace:*
+        version: link:../happy-agent-base
       '@slopus/happy-agent-client':
-        specifier: 0.0.184
-        version: 0.0.184
+        specifier: workspace:*
+        version: link:../happy-agent-client
       '@slopus/happy-agent-compute':
         specifier: 0.1.30
         version: 0.1.30
@@ -247,11 +249,11 @@ importers:
         specifier: workspace:*
         version: link:../happy-agent
       '@slopus/happy-agent-base':
-        specifier: npm:@slopus/happy-agent-base@0.0.69
-        version: 0.0.69(@opentelemetry/api@1.9.1)(@types/pg@8.15.6)(sql.js@1.14.1)
+        specifier: workspace:*
+        version: link:../happy-agent-base
       '@slopus/happy-agent-client':
-        specifier: 0.0.184
-        version: 0.0.184
+        specifier: workspace:*
+        version: link:../happy-agent-client
       '@slopus/happy-agent-compute':
         specifier: npm:@slopus/happy-agent-compute@0.1.30
         version: 0.1.30
@@ -290,8 +292,8 @@ importers:
         specifier: ^0.34.49
         version: 0.34.49
       '@slopus/happy-agent-client':
-        specifier: 0.0.184
-        version: 0.0.184
+        specifier: workspace:*
+        version: link:../happy-agent-client
       '@slopus/happy-agent-gym':
         specifier: workspace:*
         version: link:../happy-agent-gym
@@ -383,8 +385,8 @@ importers:
         specifier: 0.1.3
         version: 0.1.3
       '@slopus/happy-agent-client':
-        specifier: 0.0.184
-        version: 0.0.184
+        specifier: workspace:*
+        version: link:../happy-agent-client
       '@slopus/happy-agent-compute':
         specifier: npm:@slopus/happy-agent-compute@0.1.30
         version: 0.1.30
@@ -444,8 +446,8 @@ importers:
         version: 13.6.31
     devDependencies:
       '@slopus/happy-agent-base':
-        specifier: npm:@slopus/happy-agent-base@0.0.69
-        version: 0.0.69(@opentelemetry/api@1.9.1)(@types/pg@8.15.6)(sql.js@1.14.1)
+        specifier: workspace:*
+        version: link:../happy-agent-base
       '@types/markdown-it':
         specifier: 14.1.2
         version: 14.1.2
@@ -1967,14 +1969,6 @@ packages:
 
   '@slopus/ghostty-web@0.1.3':
     resolution: {integrity: sha512-z6t+XKBqUWQPM2tjBbOL6EjuKtD12gqtuLKUjMT4Pn74DjuGNHDw5tEdzn5hA0MTvXPW2w1rQTX089QDa892Xw==}
-
-  '@slopus/happy-agent-base@0.0.69':
-    resolution: {integrity: sha512-SbabzPBPTM02U4zndxRqD9bxvCXls17e9o1af3u7KWeY42Fz4lBfIX6jJI+n0modobJUp72QrGG9nQH10Ok+JQ==}
-    engines: {node: '>=22.19.0'}
-
-  '@slopus/happy-agent-client@0.0.184':
-    resolution: {integrity: sha512-2tUBtxfZaY2+fkk0RQ9aR/wv9+6S4F00ai0xfxBxq7UEHAeqDzHJFBx7pNNSro7/hrjBIa+mOCEnv/m3/2KqDQ==}
-    engines: {node: '>=20'}
 
   '@slopus/happy-agent-compute@0.1.30':
     resolution: {integrity: sha512-Ej0cPMpDGhrlx3hgamqpPzxb5qPX1RlYgiefoLoM03b0ZBE2w0JPHGPON7n2FqCOniKPAqo5KRubxYYZSFmFMQ==}
@@ -5264,52 +5258,6 @@ snapshots:
   '@slopus/ghostty-wasm@1.3.6': {}
 
   '@slopus/ghostty-web@0.1.3': {}
-
-  '@slopus/happy-agent-base@0.0.69(@opentelemetry/api@1.9.1)(@types/pg@8.15.6)(sql.js@1.14.1)':
-    dependencies:
-      '@electric-sql/pglite': 0.5.5
-      '@libsql/client': 0.18.0(patch_hash=90434d5ce5f0f99730247b66b6916a4a40d3019cdf938903efa57e36177f75f8)
-      '@paralleldrive/cuid2': 3.3.0
-      '@sinclair/typebox': 0.34.49
-      '@slopus/happy-providers': link:packages/happy-providers
-      '@steve.kite/stdlib': 0.0.12
-      drizzle-orm: 0.45.2(@electric-sql/pglite@0.5.5)(@libsql/client@0.18.0(patch_hash=90434d5ce5f0f99730247b66b6916a4a40d3019cdf938903efa57e36177f75f8))(@opentelemetry/api@1.9.1)(@types/pg@8.15.6)(postgres@3.4.9)(sql.js@1.14.1)
-      postgres: 3.4.9
-    transitivePeerDependencies:
-      - '@aws-sdk/client-rds-data'
-      - '@cloudflare/workers-types'
-      - '@libsql/client-wasm'
-      - '@neondatabase/serverless'
-      - '@op-engineering/op-sqlite'
-      - '@opentelemetry/api'
-      - '@planetscale/database'
-      - '@prisma/client'
-      - '@tidbcloud/serverless'
-      - '@types/better-sqlite3'
-      - '@types/pg'
-      - '@types/sql.js'
-      - '@upstash/redis'
-      - '@vercel/postgres'
-      - '@xata.io/client'
-      - better-sqlite3
-      - bufferutil
-      - bun-types
-      - expo-sqlite
-      - gel
-      - knex
-      - kysely
-      - mysql2
-      - pg
-      - prisma
-      - sql.js
-      - sqlite3
-      - utf-8-validate
-
-  '@slopus/happy-agent-client@0.0.184':
-    dependencies:
-      '@noble/hashes': 1.8.0
-      '@sinclair/typebox': 0.34.49
-      parse5: 8.0.1
 
   '@slopus/happy-agent-compute@0.1.30':
     dependencies:

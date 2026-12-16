@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { agentModuleConfig, agentPermissionMode } from "@slopus/happy-agent-base";
@@ -7,14 +8,27 @@ import {
     foreignAgent,
     type AcpPermissionQuestion,
     type AcpTurnEnvironment,
+    type BaseProvider,
+    type BaseSession,
     type ForeignAgent,
     type ForeignAgentStart,
+    type ForeignAgentTurnEnvironment,
+    type HarnessCallbacks,
+    type HarnessPermissionQuestion,
+    type HarnessPlanUpdate,
+    type HarnessSlashCommand,
+    type HarnessTurnDiffUpdate,
+    type HarnessUserInputRequest,
+    type HarnessUserInputResponse,
     type ProviderUsage,
+    type SessionOptions,
 } from "@slopus/happy-providers";
 import type { Context } from "@steve.kite/stdlib";
 
 import type { HappyAgentConfigValues, HappyAgentConfiguration } from "../ConfigModule.js";
+import type { LiveForeignSession } from "../HarnessCallbacks.js";
 import type { HarnessPermissionDecision } from "../HarnessPermission.js";
+import { CredentialDiagnosticSources } from "./credentialDiagnosticSanitizer.js";
 import {
     harnessAcceptsProvider,
     isAttachedHarness,
@@ -116,13 +130,16 @@ export function happyHarnessAccepts(
 }
 
 /**
- * The foreign agent behind one route.
+ * The foreign agent behind one route: `ClaudeAgentProvider` for Claude Code,
+ * `CodexAppServerProvider` for Codex CLI, and `AcpProvider` for ACP-backed harnesses.
  *
  * The agent runs in the Happy agent's own folder — the one its compute is configured with — under
- * the permission mode the Happy agent is in when each turn starts. Whatever its own permission
- * system asks and that mode leaves open is decided through `askPermission`. Its session
- * records live in a private directory per harness and account, so two accounts never continue
- * each other's foreign sessions.
+ * the permission mode the Happy agent is in when each turn starts. Outbound callbacks (permission
+ * asks, interactive user-input prompts, plans, turn diffs, and native slash command updates) route
+ * through `harnessHooks` and `askPermission`, and live session open/close lifecycle hooks decorate
+ * `provider.session` and `session.destroy` in place without wrapping away provider identity or
+ * `provider.externalSessions`. Its session records live in a private directory per harness and
+ * account, so two accounts never continue each other's foreign sessions.
  */
 export function createForeignAgentProvider(
     route: ForeignAgentRoute,
@@ -130,29 +147,269 @@ export function createForeignAgentProvider(
     onAccountUsage?: (usage: ProviderUsage) => void,
     askPermission?: ForeignAgentPermissionAsker,
     environment?: Readonly<NodeJS.ProcessEnv>,
-): AcpProvider {
+    harnessHooks?: ForeignAgentProviderHooks,
+): BaseProvider {
     const directory = foreignAgentDirectory(agentHome, route);
-    return new AcpProvider({
-        connect: route.agent.connect({
+    const effectiveAskPermission = askPermission ?? harnessHooks?.requestPermission;
+    const provider = route.agent.createProvider({
+        start: {
             ...foreignAgentStart(route, environment),
             // The agent names a reading after its vendor; it belongs to the account it ran on.
             onAccountUsage: (usage) => onAccountUsage?.({ ...usage, providerId: route.providerId }),
-        }),
+        },
         stateDirectory: directory,
-        environment: (ctx) => ({
-            ...foreignAgentTurnEnvironment(ctx, directory),
-            ...(askPermission === undefined
-                ? {}
-                : {
-                      // happy-providers 0.0.66 hands a refusal's reason to the agent; 0.0.65
-                      // types the answer without one and treats a refusal as a plain deny.
-                      askPermission: ((question: AcpPermissionQuestion, signal: AbortSignal) =>
-                          askPermission(ctx, route.harnessId, question, signal)) as NonNullable<
-                          AcpTurnEnvironment["askPermission"]
-                      >,
-                  }),
-        }),
-        profile: route.agent.profile,
+        environment: (ctx): ForeignAgentTurnEnvironment => {
+            const callbacks: HarnessCallbacks = {
+                ...(effectiveAskPermission === undefined
+                    ? {}
+                    : {
+                          requestPermission: (
+                              question: HarnessPermissionQuestion,
+                              signal: AbortSignal,
+                          ) => effectiveAskPermission(ctx, route.harnessId, question, signal),
+                      }),
+                ...(harnessHooks?.requestUserInput === undefined
+                    ? {}
+                    : {
+                          requestUserInput: (
+                              request: HarnessUserInputRequest,
+                              signal: AbortSignal,
+                          ) =>
+                              harnessHooks.requestUserInput!(ctx, route.harnessId, request, signal),
+                      }),
+                ...(harnessHooks?.reportPlan === undefined
+                    ? {}
+                    : {
+                          reportPlan: (plan: HarnessPlanUpdate) => {
+                              harnessHooks.reportPlan!(ctx, route.harnessId, plan);
+                          },
+                      }),
+                ...(harnessHooks?.onDiffUpdated === undefined
+                    ? {}
+                    : {
+                          onDiffUpdated: (diff: HarnessTurnDiffUpdate) => {
+                              harnessHooks.onDiffUpdated!(ctx, route.harnessId, diff);
+                          },
+                      }),
+                ...(harnessHooks?.onCommandsChanged === undefined
+                    ? {}
+                    : {
+                          onCommandsChanged: (commands: readonly HarnessSlashCommand[]) => {
+                              harnessHooks.onCommandsChanged!(ctx, route.harnessId, commands);
+                          },
+                      }),
+            };
+            const hasCallbacks = Object.keys(callbacks).length > 0;
+            return {
+                ...foreignAgentTurnEnvironment(ctx, directory),
+                ...(hasCallbacks ? { callbacks } : {}),
+            };
+        },
+    });
+    if (
+        harnessHooks?.onSessionOpened !== undefined ||
+        harnessHooks?.onSessionClosed !== undefined
+    ) {
+        decorateForeignProviderSessions(provider, route, harnessHooks);
+    }
+    return provider;
+}
+
+const SENSITIVE_HARNESS_ENV_KEY =
+    /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|CREDENTIALS|AUTH|COOKIE|APIKEY|CODEX_HOME|CLAUDE_CONFIG_DIR)$/iu;
+
+const KNOWN_VENDOR_CREDENTIAL_ENV_KEYS = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CONFIG_DIR",
+    "OPENAI_API_KEY",
+    "CODEX_HOME",
+    "GEMINI_API_KEY",
+] as const;
+
+/**
+ * Record every credential value, path, config key, and sensitive environment variable consulted
+ * when constructing a foreign agent provider for `route` into `sources`.
+ */
+export function recordForeignRouteDiagnostics(
+    route: ForeignAgentRoute,
+    sources: CredentialDiagnosticSources,
+    environment?: Readonly<NodeJS.ProcessEnv>,
+): void {
+    const { harness, provider, agent } = route;
+    if (harness.apiKey !== undefined) {
+        sources.add(`harnesses.${route.harnessId}.api_key`);
+        sources.add(harness.apiKey);
+    }
+    let credentialEnv: NodeJS.ProcessEnv = {};
+    if (provider.type === "claude") {
+        sources.configured("oauth_token", provider.oauthToken);
+        sources.configured("api_key", provider.apiKey);
+        sources.configured("auth_token", provider.authToken);
+        sources.configured("config_dir", provider.configDir);
+        sources.path(provider.configDir);
+        sources.configured("base_url", provider.baseUrl);
+        credentialEnv = agent.credentialEnvironment({
+            ...(provider.oauthToken === undefined ? {} : { oauthToken: provider.oauthToken }),
+            ...(provider.apiKey === undefined ? {} : { apiKey: provider.apiKey }),
+            ...(provider.authToken === undefined ? {} : { authToken: provider.authToken }),
+            ...(provider.configDir === undefined ? {} : { configDir: provider.configDir }),
+        });
+    } else if (provider.type === "codex") {
+        sources.configured("api_key", provider.apiKey);
+        sources.configured("auth_file", provider.authFile);
+        sources.path(provider.authFile);
+        if (provider.authFile !== undefined) {
+            const authDir = dirname(provider.authFile);
+            if (authDir !== "." && authDir !== ".." && authDir !== dirname(authDir)) {
+                sources.path(authDir);
+            }
+        }
+        sources.configured("base_url", provider.baseUrl);
+        const configDir =
+            provider.authFile !== undefined && basename(provider.authFile) === "auth.json"
+                ? dirname(provider.authFile)
+                : undefined;
+        credentialEnv = agent.credentialEnvironment({
+            ...(provider.apiKey === undefined ? {} : { apiKey: provider.apiKey }),
+            ...(configDir === undefined ? {} : { configDir }),
+        });
+    } else if (provider.type === "antigravity" || provider.type === "opencode") {
+        sources.configured("api_key", provider.apiKey);
+        credentialEnv = agent.credentialEnvironment(
+            provider.apiKey === undefined ? {} : { apiKey: provider.apiKey },
+        );
+    }
+    for (const [key, value] of Object.entries(credentialEnv)) {
+        sources.environment(key, value);
+    }
+    if (harness.env !== undefined) {
+        for (const [key, value] of Object.entries(harness.env)) {
+            if (SENSITIVE_HARNESS_ENV_KEY.test(key)) {
+                sources.add(`harnesses.${route.harnessId}.env.${key}`);
+                sources.environment(key, value);
+            }
+        }
+    }
+    const readEnv = (key: string): string | undefined =>
+        environment !== undefined && Object.hasOwn(environment, key)
+            ? environment[key]
+            : process.env[key];
+    for (const key of KNOWN_VENDOR_CREDENTIAL_ENV_KEYS) {
+        const value = readEnv(key);
+        sources.environment(key, value);
+        if (key === "CLAUDE_CONFIG_DIR" || key === "CODEX_HOME") {
+            sources.path(value);
+        }
+    }
+    const home = environment?.["HOME"]?.trim() || homedir();
+    if (
+        provider.type === "claude" &&
+        provider.configDir === undefined &&
+        !readEnv("CLAUDE_CONFIG_DIR")?.trim()
+    ) {
+        sources.path(join(home, ".claude"));
+    }
+    if (
+        provider.type === "codex" &&
+        provider.authFile === undefined &&
+        !readEnv("CODEX_HOME")?.trim()
+    ) {
+        sources.path(join(home, ".codex"));
+        sources.path(join(home, ".codex", "auth.json"));
+    }
+}
+
+/**
+ * Construct a foreign agent provider wrapped with `CredentialDiagnosticSanitizer`, redacting its
+ * configured credentials, paths, sensitive env variables, and hostnames from construction errors,
+ * session/run/compact errors, and `externalSessions.list`/`read` errors.
+ */
+export function createProtectedForeignAgentProvider(
+    route: ForeignAgentRoute,
+    agentHome: string,
+    hosts: readonly string[],
+    onAccountUsage?: (usage: ProviderUsage) => void,
+    askPermission?: ForeignAgentPermissionAsker,
+    environment?: Readonly<NodeJS.ProcessEnv>,
+    harnessHooks?: ForeignAgentProviderHooks,
+): BaseProvider {
+    const sources = new CredentialDiagnosticSources(route.providerId, hosts);
+    recordForeignRouteDiagnostics(route, sources, environment);
+    try {
+        const concrete = createForeignAgentProvider(
+            route,
+            agentHome,
+            onAccountUsage,
+            askPermission,
+            environment,
+            harnessHooks,
+        );
+        return sources.snapshot().protect(concrete);
+    } catch (error) {
+        throw sources.snapshot().error(error);
+    }
+}
+
+function decorateForeignProviderSessions(
+    provider: BaseProvider,
+    route: ForeignAgentRoute,
+    harnessHooks: ForeignAgentProviderHooks,
+): void {
+    const openSession = provider.session.bind(provider);
+    const onSessionOpened = harnessHooks.onSessionOpened;
+    const onSessionClosed = harnessHooks.onSessionClosed;
+    const harnessName =
+        route.harness.name ?? (route.agent.type === "acp" ? route.harnessId : route.agent.label);
+    const trackedSessions = new WeakSet<BaseSession>();
+    Object.defineProperty(provider, "session", {
+        configurable: true,
+        writable: true,
+        value: async (sessionId: string, options: SessionOptions): Promise<BaseSession> => {
+            const session = await openSession(sessionId, options);
+            if (!trackedSessions.has(session)) {
+                trackedSessions.add(session);
+                const destroy = session.destroy.bind(session);
+                let closed = false;
+                const markClosed = (): void => {
+                    if (closed) return;
+                    closed = true;
+                    onSessionClosed?.(sessionId, session);
+                };
+                Object.defineProperty(session, "destroy", {
+                    configurable: true,
+                    writable: true,
+                    value: (): void | Promise<void> => {
+                        let result: void | Promise<void>;
+                        try {
+                            result = destroy();
+                        } catch (error) {
+                            markClosed();
+                            throw error;
+                        }
+                        if (
+                            result !== undefined &&
+                            typeof (result as PromiseLike<void>).then === "function"
+                        ) {
+                            return Promise.resolve(result).finally(markClosed);
+                        }
+                        markClosed();
+                        return result;
+                    },
+                });
+            }
+            onSessionOpened?.({
+                agentId: sessionId,
+                harnessId: route.harnessId,
+                harnessType: route.agent.type,
+                harnessName,
+                providerId: route.providerId,
+                provider,
+                session,
+            });
+            return session;
+        },
     });
 }
 
@@ -190,6 +447,46 @@ export type ForeignAgentPermissionAsker = (
     question: AcpPermissionQuestion,
     signal: AbortSignal,
 ) => Promise<HarnessPermissionDecision>;
+
+/** Handles structured mid-turn user-input prompts from a foreign agent. */
+export type ForeignAgentUserInputAsker = (
+    ctx: Context,
+    harnessId: string,
+    request: HarnessUserInputRequest,
+    signal: AbortSignal,
+) => Promise<HarnessUserInputResponse>;
+
+/** Observes plan snapshots emitted by a foreign agent during a turn. */
+export type ForeignAgentPlanListener = (
+    ctx: Context,
+    harnessId: string,
+    plan: HarnessPlanUpdate,
+) => void;
+
+/** Observes unified turn diffs emitted by a foreign agent during a turn. */
+export type ForeignAgentDiffListener = (
+    ctx: Context,
+    harnessId: string,
+    diff: HarnessTurnDiffUpdate,
+) => void;
+
+/** Observes changes to slash commands advertised by a foreign agent. */
+export type ForeignAgentCommandsChangedListener = (
+    ctx: Context,
+    harnessId: string,
+    commands: readonly HarnessSlashCommand[],
+) => void;
+
+/** Outbound harness callbacks and live session lifecycle hooks for a foreign agent provider. */
+export interface ForeignAgentProviderHooks {
+    readonly requestPermission?: ForeignAgentPermissionAsker;
+    readonly requestUserInput?: ForeignAgentUserInputAsker;
+    readonly reportPlan?: ForeignAgentPlanListener;
+    readonly onDiffUpdated?: ForeignAgentDiffListener;
+    readonly onCommandsChanged?: ForeignAgentCommandsChangedListener;
+    readonly onSessionOpened?: (live: LiveForeignSession) => void;
+    readonly onSessionClosed?: (agentId: string, session: BaseSession) => void;
+}
 
 /** The private directory one route keeps its state in. */
 export function foreignAgentDirectory(agentHome: string, route: ForeignAgentRoute): string {

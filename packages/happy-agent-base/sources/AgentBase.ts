@@ -40,9 +40,11 @@ import {
     withAgentKV,
     withAgentPermissionMode,
     withAgentRunKV,
+    type AgentStorageTransactionContext,
 } from "./AgentContexts.js";
 import { agentConfig, ownAgentConfig, withAgentConfig, type AgentConfig } from "./AgentConfig.js";
 import { outsideAgentDatabaseOperation } from "./AgentDatabaseConnection.js";
+import { outsideAgentStorageTransaction } from "./inTx.js";
 import { taskContextBeforeToolCall, withAgentTaskContext } from "./AgentTaskContext.js";
 import { AgentKV } from "./AgentKV.js";
 import {
@@ -70,13 +72,16 @@ import type {
     AgentInstructionsContribution,
     AgentToolsContribution,
 } from "./AgentConfigurationOverride.js";
+import { AgentBusyError } from "./AgentBusyError.js";
 import type { AgentPersistence, AgentRecord } from "./AgentPersistence.js";
 import {
     assistantContextRecord,
     baseContextMessages,
     baseSessionEvent,
+    cloneValidatedContextMessages,
     contextFromRecords,
     providerContextMessages,
+    replaceContextMessages,
     storedContextToolIds,
     toolContextRecord,
 } from "./AgentProviderContext.js";
@@ -155,6 +160,16 @@ const FAILURE_RETRY_MAX_MS = 60_000;
 
 /** How a message queue drains: one message per model response, or every queued message at once. */
 export type AgentBaseQueueMode = "one-at-a-time" | "all";
+
+/** Options controlling how an in-place context replacement handles the live provider session. */
+export interface AgentReplaceContextOptions {
+    /**
+     * Destroy the active provider session so the next turn opens a fresh one from the
+     * replaced messages. Defaults to `false` so callers that already rewound a live
+     * stateful foreign harness session in place keep it warm.
+     */
+    readonly resetSession?: boolean;
+}
 
 /**
  * Inference settings carried by a queued message. Except for `profile`, an omitted field keeps the
@@ -465,6 +480,8 @@ export class AgentBase {
     readonly #persistence: AgentPersistence;
     /** The model in force. Changing it to an incompatible one resets the conversation. */
     #model: string | undefined;
+    /** Whether a turn or initial configuration has bound a provider/model selection to history. */
+    #hasBoundSelection: boolean;
     /** The reasoning effort in force. */
     #effort: SessionReasoningEffort | undefined;
     /** The service tier in force. */
@@ -656,6 +673,10 @@ export class AgentBase {
     readonly #abandonedQueueKeys = new Set<string>();
     /** The run loop while it is running; the field is cleared once it has actually stopped. */
     #runPromise: Promise<void> | undefined;
+    /** True while an in-place context replacement owns the idle transition through commit. */
+    #replacingContext = false;
+    /** True when `#startRun` was requested while `#replacingContext` held the idle transition. */
+    #deferredStart = false;
     /** Sticky for this instance: once requested, no later operation starts another run. */
     #draining = false;
     /** The shared barrier that resolves when the current run reaches a durable edge. */
@@ -832,6 +853,7 @@ export class AgentBase {
             tools: [...(options.initialState?.tools ?? [])],
         };
         this.#model = options.model;
+        this.#hasBoundSelection = options.model !== undefined;
         this.#effort = options.effort;
         this.#serviceTier = options.serviceTier;
         this.#profile = null;
@@ -1222,6 +1244,340 @@ export class AgentBase {
     }
 
     /**
+     * Atomically replace an idle agent's durable conversation history in place.
+     *
+     * Refuses when the agent is closed, draining, running, or has any pending work, queued
+     * messages, or unanswered tool calls in memory or durable storage. Inside a caller's outer
+     * transaction, the replacement joins that transaction and updates in-memory state (and
+     * optionally destroys the provider session) only after the outermost transaction commits.
+     */
+    async replaceContext(
+        ctx: Context,
+        messages: readonly SessionMessage[],
+        options?: AgentReplaceContextOptions,
+    ): Promise<void> {
+        const outerTransaction = agentStorageTransaction(ctx);
+        if (outerTransaction?.lifetime.aborted === true) {
+            throw new Error("The agent storage transaction carried by this context has ended.");
+        }
+        if (
+            outerTransaction !== undefined &&
+            typeof outerTransaction.afterRollback !== "function"
+        ) {
+            throw new Error(
+                "The agent storage transaction carried by this context does not support rollback cleanup.",
+            );
+        }
+        if (this.#closed) throw new Error("The agent has been closed.");
+        if (this.#draining) {
+            throw new AgentBusyError("Cannot replace context while the agent is draining.");
+        }
+        if (insideTurn.get(ctx).includes(this.id) || this.#insideOwnLoop()) {
+            throw new AgentBusyError("Cannot replace context from inside this agent's own loop.");
+        }
+        // Validate and clone caller-owned input synchronously before any await so later
+        // mutations by the caller cannot corrupt the replacement.
+        const cloned = cloneValidatedContextMessages(messages);
+        const resetSession = options?.resetSession === true;
+
+        this.#assertIdleInMemory();
+
+        if (outerTransaction !== undefined) {
+            let settleAdmitted!: () => void;
+            const admitted = new Promise<void>((resolve) => {
+                settleAdmitted = resolve;
+            });
+            this.#admitted.add(admitted);
+            let admittedReleased = false;
+            const releaseAdmitted = (): void => {
+                if (admittedReleased) return;
+                admittedReleased = true;
+                this.#admitted.delete(admitted);
+                settleAdmitted();
+            };
+            let handedOff = false;
+            try {
+                await this.#replaceContextInOuterTransaction(
+                    ctx,
+                    outerTransaction,
+                    cloned,
+                    resetSession,
+                    releaseAdmitted,
+                );
+                handedOff = true;
+            } finally {
+                if (!handedOff) releaseAdmitted();
+            }
+            return;
+        }
+
+        const replacing = this.#replaceContextStandalone(ctx, cloned, resetSession);
+        this.#admitted.add(replacing);
+        try {
+            await replacing;
+        } finally {
+            this.#admitted.delete(replacing);
+        }
+    }
+
+    /** Refuse context replacement whenever in-memory state shows the agent is not idle. */
+    #assertIdleInMemory(allowOwnedReplacement = false): void {
+        if (
+            (!allowOwnedReplacement && this.#replacingContext) ||
+            this.#runPromise !== undefined ||
+            this.#deferredStart ||
+            this.#pending !== undefined ||
+            this.#turnRequested ||
+            this.#compaction !== undefined ||
+            this.#toolsRunning > 0 ||
+            this.#pendingTools.length > 0 ||
+            this.#steering.length > 0 ||
+            this.#sends.length > 0 ||
+            this.#injections.length > 0 ||
+            this.#committedQueueDirty ||
+            this.#noticeAwaitingResponse ||
+            this.#settlement !== undefined ||
+            this.#settleAfterAbort ||
+            this.#reopenedBySettlement
+        ) {
+            throw new AgentBusyError("Cannot replace context while the agent is busy.");
+        }
+    }
+
+    /** Resume a run deferred while a context replacement held the idle transition. */
+    #resumeDeferredStart(): void {
+        const shouldStart =
+            (this.#deferredStart || this.#turnRequested) && !this.#closed && !this.#draining;
+        this.#deferredStart = false;
+        if (shouldStart) this.#startRun();
+    }
+
+    /** Validate durable idle state and stage the context replacement inside `txCtx`. */
+    async #stageContextReplacement(
+        txCtx: Context,
+        clonedMessages: readonly SessionMessage[],
+    ): Promise<{
+        readonly replacement: ReturnType<typeof replaceContextMessages>;
+        readonly deletedRecordIds: readonly string[];
+    }> {
+        if (this.#closed) throw new Error("The agent has been closed.");
+        if (this.#draining) {
+            throw new AgentBusyError("Cannot replace context while the agent is draining.");
+        }
+        this.#assertIdleInMemory(true);
+
+        // Verify durable idle state inside the transaction so a cold-loaded agent
+        // or a concurrent writer that committed ahead of us cannot be corrupted.
+        if ((await agentBasePendingStateOf(txCtx, this.#persistence)) !== undefined) {
+            throw new AgentBusyError("Cannot replace context while the agent owes pending work.");
+        }
+        for (const [prefix, label] of [
+            ["steering.", "queued steering messages"],
+            ["send.", "queued messages"],
+            ["inject.", "pending system injections"],
+            ["tool.", "pending tool calls"],
+        ] as const) {
+            if ((await this.#persistence.readValues(txCtx, prefix)).length > 0) {
+                throw new AgentBusyError(`Cannot replace context while the agent has ${label}.`);
+            }
+        }
+
+        const existingRecords = await this.#persistence.load(txCtx);
+        const existingContext = contextFromRecords(existingRecords);
+        if (this.#unansweredCalls(existingContext.messages).length > 0) {
+            throw new AgentBusyError(
+                "Cannot replace context while the agent has unanswered tool calls.",
+            );
+        }
+
+        const replacement = replaceContextMessages(clonedMessages, existingContext.toolIds);
+        const deletedRecordIds: string[] = [];
+        for (const record of existingRecords) {
+            if (record.type === "user") {
+                await this.#persistence.deleteValue(txCtx, `message.${record.id}`);
+                deletedRecordIds.push(record.id);
+            }
+        }
+        await this.#historyKV.clear(txCtx);
+        await this.#persistence.clearRecords(txCtx);
+        // The replaced conversation is what the token measurement described.
+        await this.#persistence.deleteValue(txCtx, "context");
+        if (replacement.messages.length > 0) {
+            await this.#persistence.append(txCtx, {
+                type: "compaction",
+                contextToolIds: storedContextToolIds(replacement.toolIds),
+                messages: replacement.messages,
+            });
+        }
+        return { replacement, deletedRecordIds };
+    }
+
+    /** Publish committed replacement history to memory and optionally destroy the live session. */
+    async #applyCommittedContextReplacement(
+        replacement: ReturnType<typeof replaceContextMessages>,
+        deletedRecordIds: readonly string[],
+        resetSession: boolean,
+    ): Promise<void> {
+        for (const id of deletedRecordIds) this.#offeredMessageIds.delete(id);
+        this.#rotateHistoryKV();
+        this.#messages = replacement.messages;
+        this.#providerToolIds = replacement.toolIds;
+        this.#lastRecordType = replacement.messages.length > 0 ? "compaction" : undefined;
+        this.#contextTokens = undefined;
+        if (resetSession) {
+            const session = this.#session;
+            this.#session = undefined;
+            this.#sessionConfig = undefined;
+            if (session !== undefined) {
+                await this.#streamsReleased();
+                try {
+                    await session.destroy();
+                } catch {
+                    // The stale session is abandoned either way.
+                }
+            }
+        }
+    }
+
+    /**
+     * Join an enclosing storage transaction and hold replacement ownership until that transaction
+     * commits or rolls back, so concurrent calls or deferred runs never observe an uncommitted
+     * replacement or inherit the enclosing transaction's ALS.
+     */
+    async #replaceContextInOuterTransaction(
+        ctx: Context,
+        outerTransaction: AgentStorageTransactionContext,
+        clonedMessages: readonly SessionMessage[],
+        resetSession: boolean,
+        releaseAdmitted: () => void,
+    ): Promise<void> {
+        // Claim ownership synchronously before the first await so a concurrent `replaceContext`
+        // inside the same `inTx` rejects immediately without racing storage writes.
+        if (this.#closed) throw new Error("The agent has been closed.");
+        if (this.#draining) {
+            throw new AgentBusyError("Cannot replace context while the agent is draining.");
+        }
+        this.#assertIdleInMemory();
+        this.#replacingContext = true;
+        let ownsReplacement = true;
+        const releaseOwnership = (): void => {
+            if (!ownsReplacement) return;
+            ownsReplacement = false;
+            this.#replacingContext = false;
+            try {
+                outsideAgentStorageTransaction(() => {
+                    outsideAgentDatabaseOperation(() => {
+                        this.#resumeDeferredStart();
+                    });
+                });
+            } finally {
+                releaseAdmitted();
+            }
+        };
+
+        try {
+            await this.#runPersistenceStep(ctx, async (lockCtx) => {
+                await this.#persistence.transaction(lockCtx, async (txCtx) => {
+                    const { replacement, deletedRecordIds } = await this.#stageContextReplacement(
+                        txCtx,
+                        clonedMessages,
+                    );
+                    outerTransaction.afterRollback(() => {
+                        releaseOwnership();
+                    });
+                    afterCommit(txCtx, async () => {
+                        try {
+                            await this.#applyCommittedContextReplacement(
+                                replacement,
+                                deletedRecordIds,
+                                resetSession,
+                            );
+                        } finally {
+                            releaseOwnership();
+                        }
+                    });
+                });
+            });
+        } catch (error: unknown) {
+            releaseOwnership();
+            throw error;
+        }
+    }
+
+    /** Execute a standalone durable history replacement in its own transaction boundary. */
+    async #replaceContextStandalone(
+        ctx: Context,
+        clonedMessages: readonly SessionMessage[],
+        resetSession: boolean,
+    ): Promise<void> {
+        await this.#runPersistenceStep(ctx, async (lockCtx) => {
+            let ownsReplacement = false;
+            let deferredResumeAfterRollback = false;
+            const releaseFlag = (): boolean => {
+                if (!ownsReplacement) return false;
+                ownsReplacement = false;
+                this.#replacingContext = false;
+                return true;
+            };
+            const releaseOwnership = (): void => {
+                if (!releaseFlag()) return;
+                outsideAgentStorageTransaction(() => {
+                    outsideAgentDatabaseOperation(() => {
+                        this.#resumeDeferredStart();
+                    });
+                });
+            };
+            try {
+                await this.#persistence.transaction(lockCtx, async (txCtx) => {
+                    if (this.#closed) throw new Error("The agent has been closed.");
+                    if (this.#draining) {
+                        throw new AgentBusyError(
+                            "Cannot replace context while the agent is draining.",
+                        );
+                    }
+                    this.#assertIdleInMemory();
+                    this.#replacingContext = true;
+                    ownsReplacement = true;
+                    const standaloneTransaction = agentStorageTransaction(txCtx);
+                    standaloneTransaction?.afterRollback(() => {
+                        releaseOwnership();
+                    });
+                    try {
+                        const { replacement, deletedRecordIds } =
+                            await this.#stageContextReplacement(txCtx, clonedMessages);
+                        afterCommit(txCtx, async () => {
+                            try {
+                                await this.#applyCommittedContextReplacement(
+                                    replacement,
+                                    deletedRecordIds,
+                                    resetSession,
+                                );
+                            } finally {
+                                releaseOwnership();
+                            }
+                        });
+                    } catch (error: unknown) {
+                        if (standaloneTransaction === undefined) {
+                            if (releaseFlag()) deferredResumeAfterRollback = true;
+                        }
+                        throw error;
+                    }
+                });
+            } finally {
+                if (ownsReplacement) {
+                    releaseOwnership();
+                } else if (deferredResumeAfterRollback && !this.#replacingContext) {
+                    outsideAgentStorageTransaction(() => {
+                        outsideAgentDatabaseOperation(() => {
+                            this.#resumeDeferredStart();
+                        });
+                    });
+                }
+            }
+        });
+    }
+
+    /**
      * Hand one message to a durable queue. The acceptance runs whether or not the caller waits
      * for it — an unwaited failure is still a message that never entered the conversation, and
      * the agent's own close still drains it, so nothing is dropped by not looking.
@@ -1235,6 +1591,14 @@ export class AgentBase {
         const outerTransaction = agentStorageTransaction(ctx);
         if (outerTransaction?.lifetime.aborted === true) {
             throw new Error("The agent storage transaction carried by this context has ended.");
+        }
+        if (
+            outerTransaction !== undefined &&
+            typeof outerTransaction.afterRollback !== "function"
+        ) {
+            throw new Error(
+                "The agent storage transaction carried by this context does not support rollback cleanup.",
+            );
         }
         const {
             id = createId(),
@@ -2001,47 +2365,53 @@ export class AgentBase {
      */
     #startRun(): void {
         if (this.#runPromise !== undefined || this.#draining) return;
+        if (this.#replacingContext) {
+            this.#deferredStart = true;
+            return;
+        }
         // The loop is a lifetime of its own, so it marks itself rather than inheriting whatever
         // happened to start it — a tool of another agent, most often, which will be long gone.
-        this.#runPromise = outsideAgentDatabaseOperation(() =>
-            insideLoops
-                .run([this.id], () => this.#runLoop())
-                .finally(() => {
-                    this.#runPromise = undefined;
-                    const reopened = this.#reopenedBySettlement;
-                    this.#reopenedBySettlement = false;
-                    // A request that arrived while the loop was settling would otherwise be stranded:
-                    // the loop had stopped checking, and the caller's own `#startRun` saw a run still
-                    // in flight. Waiters re-check the field, so they pick this continuation up.
-                    if (this.#turnRequested && !this.#closed && !this.#draining) {
-                        this.#startRun();
-                        return;
-                    }
-                    // A message accepted after this run committed its settlement recorded work
-                    // again, and an abort then dropped the turn it asked for. The queued message
-                    // stays queued, as after any abort, but the store must not keep saying the
-                    // agent is working when nothing is going to run.
-                    if (
-                        this.#abortDroppedTurn &&
-                        this.#pending !== undefined &&
-                        !this.#closed &&
-                        !this.#draining
-                    ) {
-                        this.#settleAfterAbort = true;
-                        this.#startRun();
-                        return;
-                    }
-                    // The settlement reopened the record for input nobody dropped, so that input
-                    // is owed a turn whether or not its own request survived: the store must
-                    // never say the agent is working while nothing in this process will run.
-                    // Drain and close leave it recorded for the next owner instead.
-                    if (reopened && !this.#closed && !this.#draining) {
-                        this.#turnRequested = true;
-                        this.#startRun();
-                        return;
-                    }
-                    this.#announceSettled();
-                }),
+        this.#runPromise = outsideAgentStorageTransaction(() =>
+            outsideAgentDatabaseOperation(() =>
+                insideLoops
+                    .run([this.id], () => this.#runLoop())
+                    .finally(() => {
+                        this.#runPromise = undefined;
+                        const reopened = this.#reopenedBySettlement;
+                        this.#reopenedBySettlement = false;
+                        // A request that arrived while the loop was settling would otherwise be stranded:
+                        // the loop had stopped checking, and the caller's own `#startRun` saw a run still
+                        // in flight. Waiters re-check the field, so they pick this continuation up.
+                        if (this.#turnRequested && !this.#closed && !this.#draining) {
+                            this.#startRun();
+                            return;
+                        }
+                        // A message accepted after this run committed its settlement recorded work
+                        // again, and an abort then dropped the turn it asked for. The queued message
+                        // stays queued, as after any abort, but the store must not keep saying the
+                        // agent is working when nothing is going to run.
+                        if (
+                            this.#abortDroppedTurn &&
+                            this.#pending !== undefined &&
+                            !this.#closed &&
+                            !this.#draining
+                        ) {
+                            this.#settleAfterAbort = true;
+                            this.#startRun();
+                            return;
+                        }
+                        // The settlement reopened the record for input nobody dropped, so that input
+                        // is owed a turn whether or not its own request survived: the store must
+                        // never say the agent is working while nothing in this process will run.
+                        // Drain and close leave it recorded for the next owner instead.
+                        if (reopened && !this.#closed && !this.#draining) {
+                            this.#turnRequested = true;
+                            this.#startRun();
+                            return;
+                        }
+                        this.#announceSettled();
+                    }),
+            ),
         );
     }
 
@@ -3951,6 +4321,14 @@ export class AgentBase {
                                 },
                             );
                     }
+                } else if (
+                    this.#model === undefined &&
+                    model !== undefined &&
+                    !this.#hasBoundSelection
+                ) {
+                    // Adopting a first concrete model on an unbound (or initialContext-seeded)
+                    // agent must not wipe its seeded context.
+                    modelReset = false;
                 } else {
                     // A selection without a model on either side cannot be judged compatible.
                     modelReset = model !== this.#model;
@@ -4077,6 +4455,18 @@ export class AgentBase {
                         profile,
                         permissionMode,
                     });
+                } else if (!this.#hasBoundSelection) {
+                    // Durably bind the first turn's selection even when no field differed from
+                    // the constructor defaults, so a subsequent replaceContext() + reload still
+                    // recognizes that Turn 1 ran without a concrete model while preserving
+                    // constructor-default effort and serviceTier. Omit `permissionMode` so
+                    // constructor defaults stay intact until a turn explicitly changes mode.
+                    await this.#persistence.writeValue(txCtx, "settings", {
+                        provider,
+                        ...(effort === undefined ? {} : { effort }),
+                        ...(serviceTier === undefined ? {} : { serviceTier }),
+                        profile,
+                    });
                 }
                 // Consuming a message is precisely the act that makes an inference owed, so
                 // the two commit as one. A crash cannot land between them and leave a
@@ -4161,6 +4551,7 @@ export class AgentBase {
             // while the turn was already running raised it again, and letting that stand would
             // buy an extra turn with an empty queue and a full set of lifecycle hooks.
             this.#clearTurnRequestIfNoPendingInput();
+            this.#hasBoundSelection = true;
             if (changed) {
                 this.#providerId = provider;
                 this.#model = model;
@@ -4318,6 +4709,7 @@ export class AgentBase {
             // absent field means that setting was effectively unset when it was written.
             const persisted = settings[0]?.value as AgentBaseMessageOptions | undefined;
             if (persisted !== undefined) {
+                this.#hasBoundSelection = true;
                 if (persisted.provider !== undefined) this.#providerId = persisted.provider;
                 this.#model = persisted.model;
                 this.#effort = persisted.effort;
@@ -4331,6 +4723,8 @@ export class AgentBase {
                     this.#permissionMode = persisted.permissionMode;
                 }
                 this.#ctx = this.#deriveCtx();
+            } else if (records.some((record) => record.type !== "compaction")) {
+                this.#hasBoundSelection = true;
             }
             this.#pendingTools = pendingTools.map(({ key, value }) =>
                 this.#restoreToolEntry(key, value),

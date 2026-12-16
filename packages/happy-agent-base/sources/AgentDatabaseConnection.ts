@@ -86,32 +86,40 @@ export class AgentDatabaseConnection<Database extends AgentDatabase = AgentDatab
     }
 
     /**
-     * Hold the root FIFO through commit and its in-process publication. A transaction opened
-     * inside an existing database-owned step reuses that step instead of queuing behind itself.
+     * Hold the root FIFO through commit or rollback and its in-process publication. A transaction
+     * opened inside an existing database-owned step reuses that step instead of queuing behind
+     * itself.
      */
     async transaction<Result>(
         work: (database: AgentDatabaseFacade<Database>) => Promise<Result>,
         committed?: () => Promise<void>,
+        rolledBack?: () => Promise<void>,
     ): Promise<Result> {
         const ambient = activeTransaction.getStore();
         if (ambient?.active === true && ambient.connection === this) {
             throw new Error("Nested Agent Database work must reuse the active transaction facade.");
         }
         const run = async (): Promise<Result> => {
-            const result = await runRootTransaction(this.database, async (database) => {
-                const state: AgentDatabaseTransactionState = {
-                    connection: this,
-                    active: true,
-                };
-                transactions.set(database, state);
-                try {
-                    return await activeTransaction.run(state, async () => {
-                        return await work(database as AgentDatabaseFacade<Database>);
-                    });
-                } finally {
-                    state.active = false;
-                }
-            });
+            let result: Result;
+            try {
+                result = await runRootTransaction(this.database, async (database) => {
+                    const state: AgentDatabaseTransactionState = {
+                        connection: this,
+                        active: true,
+                    };
+                    transactions.set(database, state);
+                    try {
+                        return await activeTransaction.run(state, async () => {
+                            return await work(database as AgentDatabaseFacade<Database>);
+                        });
+                    } finally {
+                        state.active = false;
+                    }
+                });
+            } catch (error: unknown) {
+                await rolledBack?.();
+                throw error;
+            }
             await committed?.();
             return result;
         };
@@ -203,14 +211,25 @@ export async function agentDatabaseTransaction<Result>(
     database: AgentDatabase,
     work: (database: AgentDatabase) => Promise<Result>,
     committed?: () => Promise<void>,
+    rolledBack?: () => Promise<void>,
 ): Promise<Result> {
     const connection = agentDatabaseConnection(database);
     if (connection !== undefined && connection.database === database) {
-        return await connection.transaction(async (transaction) => {
-            return await work(transaction);
-        }, committed);
+        return await connection.transaction(
+            async (transaction) => {
+                return await work(transaction);
+            },
+            committed,
+            rolledBack,
+        );
     }
-    const result = await runRootTransaction(database, work);
+    let result: Result;
+    try {
+        result = await runRootTransaction(database, work);
+    } catch (error: unknown) {
+        await rolledBack?.();
+        throw error;
+    }
     await committed?.();
     return result;
 }
@@ -227,7 +246,7 @@ export async function agentDatabaseOperation<Result>(
 
 /** Start an independent lifetime without inheriting a caller's temporary database ownership. */
 export function outsideAgentDatabaseOperation<Result>(work: () => Result): Result {
-    return activeRootOperation.exit(work);
+    return activeTransaction.exit(() => activeRootOperation.exit(work));
 }
 
 async function runRootTransaction<Result>(

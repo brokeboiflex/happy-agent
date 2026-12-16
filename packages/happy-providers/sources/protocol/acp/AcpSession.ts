@@ -1,13 +1,53 @@
+import { statSync } from "node:fs";
+
 import type * as acp from "@agentclientprotocol/sdk";
 import type { Context } from "@steve.kite/stdlib";
 
 import { BaseSession } from "@/core/BaseSession.js";
+import type {
+    CheckpointPort,
+    CompactionPort,
+    ForkPort,
+    HarnessExternalSessionBindOptions,
+    HarnessForkRequest,
+    HarnessForkResult,
+    HarnessPlanUpdate,
+    HarnessSessionPorts,
+    HarnessSlashCommand,
+    NativeCommandsPort,
+    SteeringPort,
+} from "@/core/HarnessPorts.js";
 import type { SessionCompaction, SessionCompactionOptions } from "@/core/SessionCompaction.js";
-import type { SessionMessage } from "@/core/SessionContext.js";
+import type { SessionInputBlock, SessionMessage } from "@/core/SessionContext.js";
 import type { SessionEvent, SessionStream } from "@/core/SessionEvent.js";
 import type { SessionRunRequest } from "@/core/SessionRunRequest.js";
 import type { SessionTool } from "@/core/SessionTool.js";
 import type { SessionUsage } from "@/core/SessionUsage.js";
+import {
+    ForeignSessionLedger,
+    transcriptFingerprint,
+    type ForeignTurnCheckpointInput,
+} from "@/harness/ForeignSessionLedger.js";
+import {
+    HARNESS_MCP_CALL_TOOL,
+    McpToolBridge,
+    toMcpBridgeResult,
+    type McpBridgeCall,
+} from "@/harness/McpToolBridge.js";
+import { DEFAULT_STOP_GRACE_MS, stopTurnGracefully } from "@/harness/ProcessTreeSupervisor.js";
+import {
+    RATE_LIMIT_RETRY_MS,
+    extractHarnessErrorText,
+    isRateLimitedError,
+    waitForRetryOrSignal,
+} from "@/harness/RateLimitRetryPolicy.js";
+import {
+    ACP_APPROVED_TOOLS_META,
+    ACP_BRIDGED_CALL_META,
+    ACP_REFUSAL_REASON_META,
+    type AcpAgentConnection,
+    type AcpConnection,
+} from "@/protocol/acp/AcpConnection.js";
 import type {
     AcpConfigOptionValue,
     AcpPermissionAnswer,
@@ -16,39 +56,15 @@ import type {
     AcpTurnEnvironment,
 } from "@/protocol/acp/AcpProvider.js";
 import { acpCompactWithAgent } from "@/protocol/acp/impl/acpCompactWithAgent.js";
-import {
-    ACP_APPROVED_TOOLS_META,
-    ACP_BRIDGED_CALL_META,
-    ACP_REFUSAL_REASON_META,
-    type AcpConnection,
-} from "@/protocol/acp/AcpConnection.js";
+import { acpAcceptsConfigValue, acpConfigOptionId } from "@/protocol/acp/impl/acpConfigOptions.js";
 import { acpConnectionSpawn } from "@/protocol/acp/impl/acpConnectionSpawn.js";
 import {
     acpCatchUpPrompt,
     acpPromptFromMessages,
     acpReplayPrompt,
 } from "@/protocol/acp/impl/acpPromptFromMessages.js";
-import {
-    ACP_BRIDGE_NAME,
-    AcpResponseEvents,
-    acpBridgedCallOfAsk,
-} from "@/protocol/acp/impl/acpResponseEvents.js";
-import {
-    acpSessionRecordClear,
-    acpSessionRecordRead,
-    acpSessionRecordWrite,
-    acpTranscriptFingerprint,
-    type AcpSessionRecord,
-} from "@/protocol/acp/impl/acpSessionStore.js";
-import {
-    ACP_BRIDGE_CALL_TOOL,
-    acpBridgeResult,
-    AcpToolBridgeServer,
-    type AcpBridgeCall,
-} from "@/protocol/acp/impl/AcpToolBridgeServer.js";
-import { acpToolGuide } from "@/protocol/acp/impl/acpToolGuide.js";
+import { AcpResponseEvents, acpBridgedCallOfAsk } from "@/protocol/acp/impl/acpResponseEvents.js";
 import { AcpTurnQueue } from "@/protocol/acp/impl/AcpTurnQueue.js";
-import { acpAcceptsConfigValue, acpConfigOptionId } from "@/protocol/acp/impl/acpConfigOptions.js";
 
 export interface AcpSessionOptions extends AcpProviderOptions {
     readonly instructions: string;
@@ -57,13 +73,7 @@ export interface AcpSessionOptions extends AcpProviderOptions {
 
 const PREVIOUS_PROMPT_GRACE_MS = 10_000;
 /** How long a cancelled agent gets to end its prompt and save its session before it is stopped. */
-const CANCEL_GRACE_MS = 2_000;
-/**
- * Waits before sending a prompt the agent's service refused as too many requests again. Agents
- * retry only briefly themselves, and a burst — a restarted agent's first request, or several
- * sessions on one account at once — clears within seconds.
- */
-const RATE_LIMIT_RETRY_MS = [3_000, 10_000, 30_000];
+const CANCEL_GRACE_MS = DEFAULT_STOP_GRACE_MS;
 /** The most of an ask's raw input shown to the person, in characters. */
 const MAX_ACTION_INPUT = 50_000;
 const ABORTED = Symbol("acp_aborted");
@@ -71,7 +81,7 @@ const STEERED = Symbol("acp_steered");
 
 type TurnItem =
     | { readonly kind: "update"; readonly update: acp.SessionUpdate }
-    | { readonly kind: "bridge_call"; readonly call: AcpBridgeCall }
+    | { readonly kind: "bridge_call"; readonly call: McpBridgeCall }
     | { readonly kind: "prompt_end"; readonly response: acp.PromptResponse }
     | { readonly kind: "prompt_error"; readonly error: unknown };
 
@@ -83,7 +93,7 @@ type TurnItem =
 interface LiveTurn {
     readonly items: AcpTurnQueue<TurnItem>;
     /** Bridged calls handed to the caller whose results have not arrived yet. */
-    readonly awaiting: Map<string, AcpBridgeCall>;
+    readonly awaiting: Map<string, McpBridgeCall>;
     /** Input that arrived while the prompt was still open; sent as the next prompt. */
     readonly deferred: SessionMessage[];
     /**
@@ -110,29 +120,40 @@ interface LiveTurn {
 export class AcpSession extends BaseSession {
     readonly #options: AcpSessionOptions;
     readonly #bridgedTools: readonly SessionTool[];
+    readonly #ledger: ForeignSessionLedger;
     #connection: AcpConnection | undefined;
     #connecting: Promise<AcpConnection> | undefined;
     #acpSessionId: string | undefined;
     #cwd: string | undefined;
-    #record: AcpSessionRecord | undefined;
+    /**
+     * In-memory checkpoint for a newly opened session that has not yet answered its first prompt.
+     * Kept off disk until the agent answers so a hung/crashed opening prompt replays cleanly.
+     */
+    #unkeptRecord: ForeignTurnCheckpointInput | undefined;
     #recordLoaded = false;
     /**
      * The foreign session known to keep what it was sent: one that answered a prompt, or one
-     * restored from a stored record. An agent may save a new session only once it ends a prompt,
-     * so a session stopped before answering its first one may come back empty. Until a session is
-     * known here, where it stands is kept in memory only and is dropped when its agent stops.
+     * restored from a stored record or external binding. An agent may save a new session only once
+     * it ends a prompt, so a session stopped before answering its first one may come back empty.
+     * Until a session is known here, where it stands is kept in memory only and is dropped when
+     * its agent stops.
      */
     #keptSessionId: string | undefined;
     #turn: LiveTurn | undefined;
     #previousPrompt: Promise<unknown> = Promise.resolve();
-    /** Settles once a stopped agent process has exited, so its successor never overlaps it. */
+    /** Settles once a stopped turn (warm or terminated) has finished, so successors never overlap. */
     #stopping: Promise<void> = Promise.resolve();
     #replaying = false;
-    /** What the latest run was given: its permission mode and how to reach the person. */
+    #openingNewSession = false;
+    #restoringSessionId: string | undefined;
+    readonly #pendingCommandsBySession = new Map<string, readonly HarnessSlashCommand[]>();
+    #commands: readonly HarnessSlashCommand[] = Object.freeze([]);
+    readonly #commandListeners = new Set<(commands: readonly HarnessSlashCommand[]) => void>();
+    /** What the latest run was given: its permission mode, callbacks, and how to reach the person. */
     #environment: AcpTurnEnvironment | undefined;
     /** Questions put to the person that the agent is still waiting on. */
     readonly #asks = new Set<AbortController>();
-    #bridge: AcpToolBridgeServer | undefined;
+    #bridge: McpToolBridge | undefined;
     readonly #applied = new Map<string, string | boolean>();
     /** The configuration options the foreign session last advertised. */
     #advertised: acp.SessionConfigOption[] | undefined;
@@ -140,11 +161,86 @@ export class AcpSession extends BaseSession {
     #contextUsed = 0;
     #destroyed = false;
 
+    readonly #steeringPort: SteeringPort;
+    readonly #forkPort: ForkPort;
+    readonly #compactionPort: CompactionPort;
+    readonly #commandsPort: NativeCommandsPort;
+    readonly #checkpointsPort: CheckpointPort;
+
     constructor(id: string, options: AcpSessionOptions) {
         super(id);
         this.#options = options;
         // Provider-owned server tools stay with the provider that owns them.
         this.#bridgedTools = options.tools.filter((tool) => tool.server === undefined);
+        this.#ledger = new ForeignSessionLedger(options.stateDirectory, id);
+
+        this.#steeringPort = {
+            steer: async (input: readonly SessionInputBlock[]): Promise<boolean> => {
+                const connection = this.#connection;
+                const sessionId = this.#acpSessionId;
+                const steer = connection?.conn.steer;
+                if (connection === undefined || sessionId === undefined || steer === undefined) {
+                    return false;
+                }
+                const prompt = acpPromptFromMessages(
+                    [{ role: "user", content: input }],
+                    images(connection),
+                );
+                return await steer.call(connection.conn, { sessionId, prompt }).catch(() => false);
+            },
+        };
+
+        this.#forkPort = {
+            fork: async (ctx: Context, request?: HarnessForkRequest): Promise<HarnessForkResult> =>
+                await this.#forkSession(ctx, request),
+        };
+
+        this.#compactionPort = {
+            mode: "handoff",
+            compact: async (
+                ctx: Context,
+                compactionOptions: SessionCompactionOptions,
+            ): Promise<SessionCompaction> => await this.compact(ctx, compactionOptions),
+        };
+
+        this.#commandsPort = {
+            list: () => this.#commands,
+            subscribe: (listener) => {
+                this.#commandListeners.add(listener);
+                return () => {
+                    this.#commandListeners.delete(listener);
+                };
+            },
+        };
+
+        this.#checkpointsPort = {
+            latestCheckpoint: () => this.#ledger.latestCheckpointInfo(),
+            checkpoints: () => this.#ledger.checkpointInfos(),
+            bindExternalSession: async (
+                sessionId: string,
+                cwd: string,
+                consumed: number,
+                fingerprint: string,
+                bindOptions?: HarnessExternalSessionBindOptions,
+            ): Promise<void> => {
+                await this.#bindExternalSession(sessionId, cwd, consumed, fingerprint, bindOptions);
+            },
+        };
+    }
+
+    override get ports(): HarnessSessionPorts {
+        const connection = this.#connection;
+        const canSteer = connection?.conn.steer !== undefined;
+        const canFork =
+            connection?.init.agentCapabilities?.sessionCapabilities?.fork != null &&
+            resolveForkMethod(connection.conn) !== undefined;
+        return {
+            ...(canSteer ? { steering: this.#steeringPort } : {}),
+            ...(canFork ? { fork: this.#forkPort } : {}),
+            compaction: this.#compactionPort,
+            commands: this.#commandsPort,
+            checkpoints: this.#checkpointsPort,
+        };
     }
 
     run(ctx: Context, request: SessionRunRequest): SessionStream {
@@ -176,7 +272,13 @@ export class AcpSession extends BaseSession {
             // The foreign session still holds the long context; the next run opens a new one
             // from the summary instead.
             this.#acpSessionId = undefined;
-            this.#record = undefined;
+            this.#cwd = undefined;
+            this.#keptSessionId = undefined;
+            this.#unkeptRecord = undefined;
+            if (this.#commands.length > 0) {
+                this.#setCommands(Object.freeze([]));
+            }
+            await this.#ledger.clear(ctx);
         } else {
             this.#abandonTurn();
         }
@@ -185,12 +287,19 @@ export class AcpSession extends BaseSession {
 
     destroy(): void {
         this.#destroyed = true;
+        this.#unkeptRecord = undefined;
         this.#abandonTurn();
+        this.#commandListeners.clear();
+        this.#pendingCommandsBySession.clear();
         this.#bridge?.close();
         this.#bridge = undefined;
         const connection = this.#connection;
         this.#connection = undefined;
         this.#connecting = undefined;
+        this.#acpSessionId = undefined;
+        this.#cwd = undefined;
+        this.#applied.clear();
+        this.#advertised = undefined;
         connection?.terminate();
     }
 
@@ -234,18 +343,18 @@ export class AcpSession extends BaseSession {
         }
 
         const events = new AcpResponseEvents(this.#closedCalls);
-        const aborted = abortPromise(signal);
+        const aborted = createAbortWaiter(signal, ABORTED);
         // Steering ends this response so Agent Base can deliver the new input on the next run.
-        const steered = abortPromise(request.steered).then((): typeof STEERED => STEERED);
+        const steered = createAbortWaiter(request.steered, STEERED);
         let finished = false;
         let retries = 0;
-        // Anything the agent reported — text, reasoning, its own tool calls — means it acted on
-        // the prompt, and sending it again could repeat that work.
+        // Anything the agent reported — text, reasoning, plans, its own tool calls — means it
+        // acted on the prompt, and sending it again could repeat that work.
         let reported = false;
         try {
             for (;;) {
                 turn.reading ??= turn.items.next();
-                const item = await Promise.race([turn.reading, aborted, steered]);
+                const item = await Promise.race([turn.reading, aborted.promise, steered.promise]);
                 if (item !== ABORTED && item !== STEERED) turn.reading = undefined;
                 if (item === STEERED) {
                     yield* events.close();
@@ -281,7 +390,9 @@ export class AcpSession extends BaseSession {
                     return;
                 }
                 if (item.kind === "update") {
-                    reported = true;
+                    if (isAgentWorkUpdate(item.update)) {
+                        reported = true;
+                    }
                     yield* events.update(item.update);
                     continue;
                 }
@@ -301,7 +412,7 @@ export class AcpSession extends BaseSession {
                     if (
                         wait !== undefined &&
                         turn.sent !== undefined &&
-                        isRateLimited(item.error) &&
+                        isRateLimitedError(item.error) &&
                         !reported &&
                         turn.awaiting.size === 0 &&
                         this.#connection === connection &&
@@ -309,21 +420,23 @@ export class AcpSession extends BaseSession {
                     ) {
                         // Refused before saying anything: the same prompt, a little later.
                         retries++;
-                        yield { type: "retrying", attempt: retries, reason: errorText(item.error) };
-                        let timer: NodeJS.Timeout | undefined;
-                        const waited = await Promise.race([
-                            new Promise<void>((resolve) => (timer = setTimeout(resolve, wait))),
-                            aborted,
-                            steered,
-                        ]).finally(() => clearTimeout(timer));
-                        if (waited !== ABORTED && waited !== STEERED) {
+                        yield {
+                            type: "retrying",
+                            attempt: retries,
+                            reason: extractHarnessErrorText(item.error),
+                        };
+                        const waited = await waitForRetryOrSignal(wait, {
+                            abort: signal,
+                            steer: request.steered,
+                        });
+                        if (waited === "elapsed") {
                             this.#sendPrompt(connection, turn, turn.sent);
                             continue;
                         }
                         this.#turn = undefined;
                         finished = true;
                         yield { type: "block_stop" };
-                        if (waited === ABORTED) {
+                        if (waited === "aborted") {
                             yield { type: "done", state: "cancelled" };
                             return;
                         }
@@ -374,9 +487,11 @@ export class AcpSession extends BaseSession {
                 return;
             }
         } finally {
+            aborted.dispose();
+            steered.dispose();
             // A consumer that stopped reading mid-turn stopped it: this is how Agent Base aborts.
             if (!finished) {
-                void this.#commit(request.context.messages).catch(() => undefined);
+                await this.#commit(request.context.messages).catch(() => undefined);
                 this.#stopTurn(connection);
             }
         }
@@ -394,11 +509,11 @@ export class AcpSession extends BaseSession {
     ): Promise<void> {
         turn.steering = false;
         const input: SessionMessage[] = [];
-        for (const message of inputMessages(messages).slice(this.#record?.consumed ?? 0)) {
+        for (const message of inputMessages(messages).slice(this.#currentRecord()?.consumed ?? 0)) {
             const call = message.role === "tool" ? turn.awaiting.get(message.callId) : undefined;
             if (call !== undefined && message.role === "tool") {
                 turn.awaiting.delete(message.callId);
-                call.resolve(acpBridgeResult(message));
+                call.resolve(toMcpBridgeResult(message));
             } else {
                 input.push(message);
             }
@@ -423,16 +538,18 @@ export class AcpSession extends BaseSession {
         turn.awaiting.clear();
     }
 
-    async #connect(environment: AcpTurnEnvironment): Promise<AcpConnection> {
+    async #connect(environment: AcpTurnEnvironment, signal?: AbortSignal): Promise<AcpConnection> {
+        if (this.#destroyed) throw new Error("The agent session was closed.");
+        if (signal?.aborted) throw new Error("The agent connection was cancelled.");
+        await raceWithAbort(this.#stopping, signal, "The agent connection was cancelled.");
         if (this.#destroyed) throw new Error("The agent session was closed.");
         if (this.#connection !== undefined) return this.#connection;
-        await this.#stopping;
-        if (this.#connection !== undefined) return this.#connection;
         const { connect, launch } = this.#options;
+        const spawnCwd = isExistingDirectory(environment.cwd) ? environment.cwd : process.cwd();
         this.#connecting ??= (
             connect === undefined
-                ? acpConnectionSpawn(launch!, environment.cwd, this.#client())
-                : connect(environment.cwd, this.#client())
+                ? acpConnectionSpawn(launch!, spawnCwd, this.#client(), signal)
+                : connect(spawnCwd, this.#client(), signal)
         ).then(
             (connection) => {
                 this.#connecting = undefined;
@@ -448,7 +565,9 @@ export class AcpSession extends BaseSession {
                     this.#turn?.items.push({ kind: "prompt_error", error });
                     this.#connection = undefined;
                     this.#acpSessionId = undefined;
+                    this.#cwd = undefined;
                     this.#applied.clear();
+                    this.#advertised = undefined;
                     this.#forgetUnkeptRecord();
                 });
                 return connection;
@@ -458,29 +577,208 @@ export class AcpSession extends BaseSession {
                 throw error;
             },
         );
-        return await this.#connecting;
+        return await raceWithAbort(this.#connecting, signal, "The agent connection was cancelled.");
     }
 
     #client(): acp.Client {
         return {
             requestPermission: async (params) => this.#answerPermission(params),
             sessionUpdate: async (params) => {
+                const { update } = params;
+                if (update.sessionUpdate === "available_commands_update") {
+                    this.#handleCommandsUpdate(params.sessionId, update);
+                    return;
+                }
                 if (this.#replaying || params.sessionId !== this.#acpSessionId) return;
-                if (params.update.sessionUpdate === "config_option_update") {
-                    this.#advertised = params.update.configOptions;
+                if (update.sessionUpdate === "config_option_update") {
+                    this.#advertised = update.configOptions;
                 }
-                if (params.update.sessionUpdate === "usage_update") {
-                    this.#contextUsed = params.update.used;
+                if (update.sessionUpdate === "usage_update") {
+                    this.#contextUsed = update.used;
                 }
-                this.#turn?.items.push({ kind: "update", update: params.update });
+                if (
+                    update.sessionUpdate === "plan" ||
+                    update.sessionUpdate === "plan_update" ||
+                    update.sessionUpdate === "plan_removed"
+                ) {
+                    this.#forwardPlanUpdate(update);
+                }
+                this.#turn?.items.push({ kind: "update", update });
             },
         };
     }
 
+    #handleCommandsUpdate(
+        sessionId: string,
+        update: acp.AvailableCommandsUpdate & { sessionUpdate: "available_commands_update" },
+    ): void {
+        const mapped = mapAvailableCommands(update.availableCommands);
+        if (sessionId === this.#acpSessionId || sessionId === this.#restoringSessionId) {
+            this.#setCommands(mapped);
+            return;
+        }
+        if (this.#openingNewSession) {
+            this.#pendingCommandsBySession.set(sessionId, mapped);
+        }
+    }
+
+    #setCommands(commands: readonly HarnessSlashCommand[]): void {
+        this.#commands = commands;
+        for (const listener of Array.from(this.#commandListeners)) {
+            if (!this.#commandListeners.has(listener)) continue;
+            try {
+                listener(commands);
+            } catch {
+                // Never let a subscriber error break ACP notifications.
+            }
+        }
+        const callback =
+            this.#environment?.callbacks?.onCommandsChanged ??
+            this.#options.callbacks?.onCommandsChanged;
+        if (callback !== undefined) {
+            try {
+                callback(commands);
+            } catch {
+                // Never let a host callback error break ACP notifications.
+            }
+        }
+    }
+
+    #forwardPlanUpdate(
+        update:
+            | (acp.Plan & { sessionUpdate: "plan" })
+            | (acp.PlanUpdate & { sessionUpdate: "plan_update" })
+            | (acp.PlanRemoved & { sessionUpdate: "plan_removed" }),
+    ): void {
+        const reportPlan =
+            this.#environment?.callbacks?.reportPlan ?? this.#options.callbacks?.reportPlan;
+        if (reportPlan === undefined) return;
+        try {
+            reportPlan(mapPlanUpdate(update));
+        } catch {
+            // Never let a host callback error break ACP notifications.
+        }
+    }
+
     async #loadRecord(): Promise<void> {
         if (this.#recordLoaded) return;
-        this.#record = await acpSessionRecordRead(this.#options.stateDirectory, this.id);
+        const loaded = await this.#ledger.load();
+        if (loaded !== undefined) {
+            this.#keptSessionId = loaded.activeSessionId;
+        }
         this.#recordLoaded = true;
+    }
+
+    #currentRecord(): ForeignTurnCheckpointInput | undefined {
+        return this.#unkeptRecord ?? this.#ledger.latest();
+    }
+
+    async #bindExternalSession(
+        sessionId: string,
+        cwd: string,
+        consumed: number,
+        fingerprint: string,
+        options?: HarnessExternalSessionBindOptions,
+    ): Promise<void> {
+        if (this.#destroyed) throw new Error("The agent session was closed.");
+        await this.#stopping;
+        if (this.#destroyed) throw new Error("The agent session was closed.");
+        this.#abandonTurn();
+        this.#acpSessionId = undefined;
+        this.#cwd = undefined;
+        this.#applied.clear();
+        this.#advertised = undefined;
+        this.#unkeptRecord = undefined;
+        await this.#ledger.clear();
+        await this.#ledger.recordTurn(
+            {
+                nativeSessionId: sessionId,
+                cwd,
+                consumed,
+                fingerprint,
+                ...(options?.nativeUserMessageId === undefined
+                    ? {}
+                    : { nativeUserMessageId: options.nativeUserMessageId }),
+                ...(options?.nativeTurnEndId === undefined
+                    ? {}
+                    : { nativeTurnEndId: options.nativeTurnEndId }),
+                ...(options?.forkedFromSessionId === undefined
+                    ? {}
+                    : { forkedFromSessionId: options.forkedFromSessionId }),
+            },
+            { persist: true },
+        );
+        this.#keptSessionId = sessionId;
+        this.#recordLoaded = true;
+        if (this.#commands.length > 0) {
+            this.#setCommands(Object.freeze([]));
+        }
+    }
+
+    async #forkSession(ctx: Context, request?: HarnessForkRequest): Promise<HarnessForkResult> {
+        if (this.#destroyed) throw new Error("The agent session was closed.");
+        if (ctx.lifetime?.aborted) throw new Error("Session fork was cancelled.");
+        if (
+            request?.upToCheckpointId !== undefined ||
+            request?.nativeUpToMessageId !== undefined ||
+            request?.nativeLastTurnId !== undefined
+        ) {
+            throw new Error(
+                "ACP session/fork does not support historical cutoff points; fork at the current tip or use clone and replay.",
+            );
+        }
+        await this.#loadRecord();
+        if (this.#destroyed) throw new Error("The agent session was closed.");
+        if (ctx.lifetime?.aborted) throw new Error("Session fork was cancelled.");
+        const record = this.#currentRecord();
+        const sourceSessionId = this.#acpSessionId ?? record?.nativeSessionId;
+        if (sourceSessionId === undefined) {
+            throw new Error("Cannot fork an ACP session before a native session exists.");
+        }
+        const environment = this.#options.environment(ctx);
+        const cwd = request?.cwd ?? this.#cwd ?? record?.cwd ?? environment.cwd;
+        const connection = await raceWithAbort(
+            this.#connect(environment, ctx.lifetime),
+            ctx.lifetime,
+            "Session fork was cancelled.",
+        );
+        const forkMethod = resolveForkMethod(connection.conn);
+        if (
+            connection.init.agentCapabilities?.sessionCapabilities?.fork == null ||
+            forkMethod === undefined
+        ) {
+            throw new Error("This ACP agent does not support native session forking.");
+        }
+        const mcpServers = await raceWithAbort(
+            this.#mcpServers(connection),
+            ctx.lifetime,
+            "Session fork was cancelled.",
+        );
+        const meta = await raceWithAbort(
+            this.#sessionMeta(this.#options.instructions),
+            ctx.lifetime,
+            "Session fork was cancelled.",
+        );
+        if (this.#destroyed) throw new Error("The agent session was closed.");
+        if (ctx.lifetime?.aborted) throw new Error("Session fork was cancelled.");
+        const params: acp.ForkSessionRequest = {
+            sessionId: sourceSessionId,
+            cwd,
+            mcpServers,
+            _meta: {
+                ...meta,
+                ...(request?.title === undefined ? {} : { title: request.title }),
+            },
+        };
+        const forked = await raceWithAbort(
+            forkMethod(params),
+            ctx.lifetime,
+            "Session fork was cancelled.",
+        );
+        return {
+            nativeSessionId: forked.sessionId,
+            inheritsFileHistory: false,
+        };
     }
 
     /** Open, restore, or keep the foreign session, and return the prompt this run sends. */
@@ -492,15 +790,15 @@ export class AcpSession extends BaseSession {
     ): Promise<acp.ContentBlock[]> {
         const messages = request.context.messages;
         const inputs = inputMessages(messages);
-        const record = this.#record;
+        const record = this.#currentRecord();
         const continues =
             record !== undefined &&
             record.cwd === environment.cwd &&
             record.consumed <= inputs.length &&
-            acpTranscriptFingerprint(inputs.slice(0, record.consumed)) === record.fingerprint;
+            transcriptFingerprint(inputs.slice(0, record.consumed)) === record.fingerprint;
         if (continues) {
             const delta = acpDeltaPrompt(messages, record.consumed, images(connection));
-            if (this.#acpSessionId === record.acpSessionId && this.#cwd === environment.cwd) {
+            if (this.#acpSessionId === record.nativeSessionId && this.#cwd === environment.cwd) {
                 return delta;
             }
             if (
@@ -516,18 +814,33 @@ export class AcpSession extends BaseSession {
         }
 
         const instructions = request.context.instructions;
-        const response = await connection.conn.newSession({
-            cwd: environment.cwd,
-            mcpServers: await this.#mcpServers(connection),
-            _meta: await this.#sessionMeta(instructions),
-        } as acp.NewSessionRequest);
+        this.#openingNewSession = true;
+        let response: acp.NewSessionResponse;
+        let bufferedCommands: readonly HarnessSlashCommand[] | undefined;
+        try {
+            response = await connection.conn.newSession({
+                cwd: environment.cwd,
+                mcpServers: await this.#mcpServers(connection),
+                _meta: await this.#sessionMeta(instructions),
+            } as acp.NewSessionRequest);
+            bufferedCommands = this.#pendingCommandsBySession.get(response.sessionId);
+        } finally {
+            this.#openingNewSession = false;
+            this.#pendingCommandsBySession.clear();
+        }
         this.#acpSessionId = response.sessionId;
+        this.#keptSessionId = undefined;
         this.#advertised = response.configOptions ?? undefined;
         this.#cwd = environment.cwd;
         this.#applied.clear();
-        this.#record = undefined;
+        this.#unkeptRecord = undefined;
+        if (bufferedCommands !== undefined) {
+            this.#setCommands(bufferedCommands);
+        } else if (this.#commands.length > 0) {
+            this.#setCommands(Object.freeze([]));
+        }
         // The replaced session must not be continued by a later process before this one is kept.
-        await acpSessionRecordClear(this.#options.stateDirectory, this.id, ctx);
+        await this.#ledger.clear(ctx);
         let lastResponse = -1;
         messages.forEach((message, index) => {
             if (message.role === "assistant") lastResponse = index;
@@ -543,17 +856,18 @@ export class AcpSession extends BaseSession {
 
     async #restoreSession(
         connection: AcpConnection,
-        record: AcpSessionRecord,
+        record: ForeignTurnCheckpointInput,
         environment: AcpTurnEnvironment,
         instructions: string,
     ): Promise<boolean> {
         const capabilities = connection.init.agentCapabilities;
         const params = {
-            sessionId: record.acpSessionId,
+            sessionId: record.nativeSessionId,
             cwd: environment.cwd,
             mcpServers: await this.#mcpServers(connection),
             _meta: await this.#sessionMeta(instructions),
         };
+        this.#restoringSessionId = record.nativeSessionId;
         try {
             if (capabilities?.sessionCapabilities?.resume != null) {
                 const resumed = await connection.conn.resumeSession(
@@ -576,9 +890,11 @@ export class AcpSession extends BaseSession {
             }
         } catch {
             return false;
+        } finally {
+            this.#restoringSessionId = undefined;
         }
-        this.#acpSessionId = record.acpSessionId;
-        this.#keptSessionId = record.acpSessionId;
+        this.#acpSessionId = record.nativeSessionId;
+        this.#keptSessionId = record.nativeSessionId;
         this.#cwd = environment.cwd;
         this.#applied.clear();
         return true;
@@ -633,9 +949,9 @@ export class AcpSession extends BaseSession {
         return [
             {
                 type: "http",
-                name: ACP_BRIDGE_NAME,
+                name: bridge.serverName,
                 url: bridge.url,
-                headers: Object.entries(bridge.headers).map(([name, value]) => ({ name, value })),
+                headers: bridge.headerEntries().map(({ name, value }) => ({ name, value })),
             },
         ];
     }
@@ -648,30 +964,21 @@ export class AcpSession extends BaseSession {
         const approved = {
             [ACP_APPROVED_TOOLS_META]: this.#bridgedTools
                 .filter((tool) => tool.autoReview === "never")
-                .map((tool) => AcpToolBridgeServer.toolName(tool)),
+                .map((tool) => McpToolBridge.toolName(tool)),
         };
         const systemPromptMeta = this.#options.profile?.systemPromptMeta;
         if (systemPromptMeta === undefined) return approved;
         const bridge = await this.#ensureBridge();
-        const guide =
-            bridge === undefined
-                ? ""
-                : acpToolGuide(
-                      this.#bridgedTools.map((tool) => ({
-                          declaration: bridge.listing.all.get(AcpToolBridgeServer.toolName(tool))!,
-                          defer: tool.defer === true,
-                      })),
-                      bridge.listing,
-                  );
+        const guide = bridge === undefined ? "" : bridge.formatToolGuide();
         const prompt = [instructions.trim(), guide].filter((part) => part.length > 0).join("\n\n");
         return { ...approved, ...systemPromptMeta(prompt) };
     }
 
-    async #ensureBridge(): Promise<AcpToolBridgeServer | undefined> {
+    async #ensureBridge(): Promise<McpToolBridge | undefined> {
         if (this.#bridgedTools.length === 0) return undefined;
-        this.#bridge ??= await AcpToolBridgeServer.start(
-            this.#bridgedTools,
-            (call) => {
+        this.#bridge ??= await McpToolBridge.start({
+            tools: this.#bridgedTools,
+            onCall: (call) => {
                 const turn = this.#turn;
                 if (turn === undefined) {
                     call.resolve({
@@ -682,8 +989,10 @@ export class AcpSession extends BaseSession {
                 }
                 turn.items.push({ kind: "bridge_call", call });
             },
-            this.#options.profile?.toolDeclarationBudget,
-        );
+            ...(this.#options.profile?.toolDeclarationBudget === undefined
+                ? {}
+                : { declarationBudget: this.#options.profile.toolDeclarationBudget }),
+        });
         return this.#bridge;
     }
 
@@ -704,7 +1013,7 @@ export class AcpSession extends BaseSession {
     #sendPrompt(connection: AcpConnection, turn: LiveTurn, prompt: acp.ContentBlock[]): void {
         const sessionId = this.#acpSessionId!;
         turn.sent = prompt;
-        this.#previousPrompt = connection.conn.prompt({ sessionId, prompt }).then(
+        const promptDone = connection.conn.prompt({ sessionId, prompt }).then(
             async (response) => {
                 // An agent that answered a prompt has saved its session, so where this
                 // conversation stands in it may now outlive the agent's process.
@@ -716,12 +1025,20 @@ export class AcpSession extends BaseSession {
                 // over silent loss of opening instructions.
                 //
                 // Prompts that complete with stopReason "cancelled" (via graceful prompt cancellation)
-                // successfully resolve `send()` and therefore count as kept by design: the foreign agent
-                // acknowledged and saved the session state before closing the turn.
+                // successfully resolve `prompt()` and therefore count as kept by design: the foreign
+                // agent acknowledged and saved the session state before closing the turn.
                 if (this.#keptSessionId !== sessionId) {
                     this.#keptSessionId = sessionId;
-                    if (this.#record?.acpSessionId === sessionId) {
-                        await this.#writeRecord(this.#record).catch(() => undefined);
+                    if (
+                        !this.#destroyed &&
+                        this.#turn !== turn &&
+                        this.#unkeptRecord?.nativeSessionId === sessionId
+                    ) {
+                        const unkept = this.#unkeptRecord;
+                        this.#unkeptRecord = undefined;
+                        await this.#ledger
+                            .recordTurn(unkept, { persist: true })
+                            .catch(() => undefined);
                     }
                 }
                 // A prompt that ended waits on nothing it asked.
@@ -731,47 +1048,73 @@ export class AcpSession extends BaseSession {
             (error: unknown) => {
                 if (this.#turn === turn) this.#withdrawAsks();
                 turn.items.push({ kind: "prompt_error", error });
+                throw error;
+            },
+        );
+        promptDone.catch(() => undefined);
+        this.#previousPrompt = promptDone;
+    }
+
+    /**
+     * Warm-stop supervision: cancel the prompt, wait up to `CANCEL_GRACE_MS` for the turn to
+     * settle cleanly, and inspect the process tree. Keep the ACP connection warm only when the
+     * prompt settled cleanly AND zero descendant/orphaned processes remain; otherwise fail closed,
+     * terminate the full process tree, and await exit so the next turn starts cleanly.
+     */
+    #stopTurn(connection: AcpConnection): void {
+        const prompt = this.#previousPrompt;
+        const sessionId = this.#acpSessionId;
+        this.#abandonTurn();
+        this.#stopping = stopTurnGracefully({
+            cancel: () =>
+                sessionId === undefined ? undefined : connection.conn.cancel({ sessionId }),
+            waitPrompt: prompt,
+            getRootPid: () => connection.pid,
+            ...(connection.inspectProcessTree === undefined
+                ? {}
+                : { inspectProcessTree: () => connection.inspectProcessTree!() }),
+            getProcessGroups: () => connection.processGroups(),
+            terminate: (groups) => {
+                if (this.#connection === connection) {
+                    this.#connection = undefined;
+                    this.#acpSessionId = undefined;
+                    this.#cwd = undefined;
+                    this.#applied.clear();
+                    this.#advertised = undefined;
+                }
+                connection.terminate(groups);
+            },
+            waitExit: connection.exited,
+            graceMs: CANCEL_GRACE_MS,
+        }).then(
+            (outcome) => {
+                if (outcome === "kept_warm") {
+                    if (this.#destroyed) {
+                        connection.terminate();
+                    }
+                    return;
+                }
+                // A session stopped before it answered any prompt may never have been saved; the
+                // next run opens a new one and replays the conversation rather than lose its start.
+                this.#forgetUnkeptRecord();
+            },
+            () => {
+                if (this.#connection === connection) {
+                    this.#connection = undefined;
+                    this.#acpSessionId = undefined;
+                    this.#cwd = undefined;
+                    this.#applied.clear();
+                    this.#advertised = undefined;
+                }
+                connection.terminate();
+                this.#forgetUnkeptRecord();
             },
         );
     }
 
-    #cancelTurn(connection: AcpConnection): void {
-        if (this.#turn === undefined) return;
-        if (this.#acpSessionId !== undefined) {
-            void connection.conn.cancel({ sessionId: this.#acpSessionId }).catch(() => undefined);
-        }
-        this.#abandonTurn();
-    }
-
-    /**
-     * Stop means stopped: cancel the prompt, give the agent a moment to end it and save its
-     * session, then end the agent and whatever it was still running. The next run starts a new
-     * agent process and restores the same foreign session from the record.
-     */
-    #stopTurn(connection: AcpConnection): void {
-        const prompt = this.#previousPrompt;
-        // Taken before cancelling: an agent may orphan the command it was running as it cancels.
-        const groups = connection.processGroups();
-        this.#cancelTurn(connection);
-        if (this.#connection === connection) {
-            this.#connection = undefined;
-            this.#acpSessionId = undefined;
-            this.#applied.clear();
-        }
-        this.#stopping = settleWithin(prompt, CANCEL_GRACE_MS).then(async () => {
-            connection.terminate(groups);
-            await settleWithin(connection.exited, CANCEL_GRACE_MS);
-            // A session stopped before it answered any prompt may never have been saved; the next
-            // run opens a new one and replays the conversation rather than lose its start.
-            this.#forgetUnkeptRecord();
-        });
-    }
-
     /** Drop where the conversation stands in a session its agent may not have kept. */
     #forgetUnkeptRecord(): void {
-        if (this.#record !== undefined && this.#record.acpSessionId !== this.#keptSessionId) {
-            this.#record = undefined;
-        }
+        this.#unkeptRecord = undefined;
     }
 
     #withdrawAsks(): void {
@@ -797,20 +1140,19 @@ export class AcpSession extends BaseSession {
     async #commit(messages: readonly SessionMessage[]): Promise<void> {
         if (this.#acpSessionId === undefined || this.#cwd === undefined) return;
         const inputs = inputMessages(messages);
-        this.#record = {
-            acpSessionId: this.#acpSessionId,
+        const checkpoint: ForeignTurnCheckpointInput = {
+            nativeSessionId: this.#acpSessionId,
             cwd: this.#cwd,
             consumed: inputs.length,
-            fingerprint: acpTranscriptFingerprint(inputs),
+            fingerprint: transcriptFingerprint(inputs),
         };
-        // Stored once the agent is known to keep the session; until then it lives only here.
-        if (this.#record.acpSessionId === this.#keptSessionId) {
-            await this.#writeRecord(this.#record);
+        // Stored once the agent is known to keep the session; until then it lives only in memory.
+        if (this.#acpSessionId === this.#keptSessionId) {
+            this.#unkeptRecord = undefined;
+            await this.#ledger.recordTurn(checkpoint, { persist: true });
+        } else {
+            this.#unkeptRecord = checkpoint;
         }
-    }
-
-    async #writeRecord(record: AcpSessionRecord): Promise<void> {
-        await acpSessionRecordWrite(this.#options.stateDirectory, this.id, record);
     }
 
     /**
@@ -818,8 +1160,8 @@ export class AcpSession extends BaseSession {
      * ahead in every mode: Happy runs it under the conversation's own permission mode, sandbox and
      * reviewer when it arrives, as it runs its own loop's calls, so asking first would only ask
      * twice. Otherwise Read only refuses and Full access allows without asking anyone, and in
-     * Workspace write and Auto the ask goes to `askPermission`: in Auto, Happy's own reviewer
-     * first, and otherwise the person.
+     * Workspace write and Auto the ask goes to `callbacks.requestPermission` (or legacy
+     * `askPermission`): in Auto, Happy's own reviewer first, and otherwise the person.
      */
     async #answerPermission(
         params: acp.RequestPermissionRequest,
@@ -833,7 +1175,10 @@ export class AcpSession extends BaseSession {
             const once = params.options.some((option) => option.kind === "allow_once");
             return pick(params, once ? "allow_once" : "allow_for_session");
         }
-        const ask = environment?.askPermission;
+        const ask =
+            environment?.callbacks?.requestPermission ??
+            this.#options.callbacks?.requestPermission ??
+            environment?.askPermission;
         if (ask === undefined) return pick(params, "deny");
         // A stopped or finished turn has nobody to ask on its behalf.
         if (this.#turn === undefined) return pick(params, "cancelled");
@@ -858,10 +1203,6 @@ export class AcpSession extends BaseSession {
     }
 
     /**
-     * Whether the ask is about a call to Happy's bridge. A call naming a tool the bridge does not
-     * serve runs nothing there; it is answered with an error that lists the tools it does.
-     */
-    /**
      * Whether the ask is about a call of one of the bridged tools, whose run Happy decides. The
      * name must be one the bridge serves exactly, so an ask the agent merely titled like a Happy
      * call, such as a command that starts with `Run mcp_happy_`, is answered as its own action.
@@ -872,8 +1213,8 @@ export class AcpSession extends BaseSession {
             params.toolCall._meta?.[ACP_BRIDGED_CALL_META],
         );
         if (call === undefined) return false;
-        if (call === "description" || call.name === ACP_BRIDGE_CALL_TOOL) return true;
-        return this.#bridgedTools.some((tool) => AcpToolBridgeServer.toolName(tool) === call.name);
+        if (call === "description" || call.name === HARNESS_MCP_CALL_TOOL) return true;
+        return this.#bridgedTools.some((tool) => McpToolBridge.toolName(tool) === call.name);
     }
 
     #usage(response: acp.PromptResponse | undefined, outputCharacters: number): SessionUsage {
@@ -888,6 +1229,96 @@ export class AcpSession extends BaseSession {
             totalTokens: input + output,
         };
     }
+}
+
+function isAgentWorkUpdate(update: acp.SessionUpdate): boolean {
+    switch (update.sessionUpdate) {
+        case "agent_message_chunk":
+        case "agent_thought_chunk":
+        case "tool_call":
+        case "tool_call_update":
+        case "plan":
+        case "plan_update":
+        case "plan_removed":
+            return true;
+        default:
+            return false;
+    }
+}
+
+function resolveForkMethod(
+    conn: AcpAgentConnection,
+): ((params: acp.ForkSessionRequest) => Promise<acp.ForkSessionResponse>) | undefined {
+    const fn = conn.forkSession ?? conn.unstable_forkSession;
+    return fn === undefined ? undefined : (params) => fn.call(conn, params);
+}
+
+function mapAvailableCommands(
+    commands: readonly acp.AvailableCommand[],
+): readonly HarnessSlashCommand[] {
+    const mapped: HarnessSlashCommand[] = [];
+    for (const command of commands) {
+        const name = command.name.replace(/^\/+/u, "").trim();
+        if (name.length === 0) continue;
+        const hint = command.input?.hint;
+        mapped.push(
+            Object.freeze({
+                name,
+                description: command.description,
+                ...(hint !== undefined && hint.length > 0 ? { argumentHint: hint } : {}),
+                hasArguments: command.input != null,
+                source: "harness" as const,
+            }),
+        );
+    }
+    return Object.freeze(mapped);
+}
+
+function mapPlanUpdate(
+    update:
+        | (acp.Plan & { sessionUpdate: "plan" })
+        | (acp.PlanUpdate & { sessionUpdate: "plan_update" })
+        | (acp.PlanRemoved & { sessionUpdate: "plan_removed" }),
+): HarnessPlanUpdate {
+    if (update.sessionUpdate === "plan") {
+        return {
+            entries: update.entries.map((entry) => ({
+                content: entry.content,
+                status: entry.status,
+                priority: entry.priority,
+            })),
+        };
+    }
+    if (update.sessionUpdate === "plan_removed") {
+        return {
+            planId: update.planId,
+            removed: true,
+            entries: [],
+        };
+    }
+    const { plan } = update;
+    if (plan.type === "items") {
+        return {
+            planId: plan.planId,
+            entries: plan.entries.map((entry) => ({
+                content: entry.content,
+                status: entry.status,
+                priority: entry.priority,
+            })),
+        };
+    }
+    if (plan.type === "markdown") {
+        return {
+            planId: plan.planId,
+            explanation: plan.content,
+            entries: [],
+        };
+    }
+    return {
+        planId: plan.planId,
+        explanation: plan.uri,
+        entries: [],
+    };
 }
 
 /** Everything the foreign session consumes. Its own responses are never sent back to it. */
@@ -921,30 +1352,8 @@ function images(connection: AcpConnection): boolean {
     return connection.init.agentCapabilities?.promptCapabilities?.image === true;
 }
 
-function errorText(error: unknown): string {
-    if (typeof error !== "object" || error === null || !("message" in error)) return String(error);
-    const message = String((error as { message: unknown }).message);
-    // An ACP agent's own failure arrives as a JSON-RPC internal error carrying its text.
-    const details = (error as { data?: { details?: unknown } }).data?.details;
-    return typeof details === "string" && details.length > 0 ? `${message}: ${details}` : message;
-}
-
-/**
- * The agent's service refused the request as too many, which passes in seconds. A quota or
- * usage limit is often sent with the same status but resets in hours, so it is never retried.
- */
-function isRateLimited(error: unknown): boolean {
-    const text = errorText(error);
-    return (
-        /\b429\b|too many requests|rate[ _-]?limit(?:ed)?\b/iu.test(text) &&
-        !/quota|usage[ _-]?limit|weekly|monthly|daily|session limit|billing|credits?\b|plan limit|resets? (?:at|in|on)\b|try again (?:at|in \d+ ?(?:h|hours?|d|days?)\b)/iu.test(
-            text,
-        )
-    );
-}
-
 function errorDone(error: unknown, stderr: string): SessionEvent {
-    const message = errorText(error);
+    const message = extractHarnessErrorText(error);
     const tail = stderr.trim().split("\n").slice(-5).join("\n");
     return {
         type: "done",
@@ -954,22 +1363,78 @@ function errorDone(error: unknown, stderr: string): SessionEvent {
     };
 }
 
-function abortPromise(signal: AbortSignal | undefined): Promise<typeof ABORTED> {
-    return new Promise((resolve) => {
-        if (signal === undefined) return;
-        if (signal.aborted) {
-            resolve(ABORTED);
-            return;
-        }
-        signal.addEventListener("abort", () => resolve(ABORTED), { once: true });
+function createAbortWaiter<T>(
+    signal: AbortSignal | undefined,
+    sentinel: T,
+): { readonly promise: Promise<T>; readonly dispose: () => void } {
+    if (signal === undefined) {
+        return { promise: new Promise<T>(() => undefined), dispose: () => undefined };
+    }
+    if (signal.aborted) {
+        return { promise: Promise.resolve(sentinel), dispose: () => undefined };
+    }
+    let onAbort: (() => void) | undefined;
+    const promise = new Promise<T>((resolve) => {
+        onAbort = () => resolve(sentinel);
+        signal.addEventListener("abort", onAbort, { once: true });
     });
+    return {
+        promise,
+        dispose: () => {
+            if (onAbort !== undefined) {
+                signal.removeEventListener("abort", onAbort);
+                onAbort = undefined;
+            }
+        },
+    };
+}
+
+function isExistingDirectory(path: string): boolean {
+    if (path.length === 0) return false;
+    try {
+        return statSync(path).isDirectory();
+    } catch {
+        return false;
+    }
+}
+
+async function raceWithAbort<T>(
+    promise: Promise<T>,
+    signal: AbortSignal | undefined,
+    message: string,
+): Promise<T> {
+    if (signal === undefined) return await promise;
+    if (signal.aborted) {
+        void promise.catch(() => undefined);
+        throw new Error(message);
+    }
+    let onAbort: (() => void) | undefined;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<never>((_, reject) => {
+                onAbort = () => reject(new Error(message));
+                signal.addEventListener("abort", onAbort, { once: true });
+            }),
+        ]);
+    } finally {
+        if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+    }
 }
 
 async function settleWithin(promise: Promise<unknown>, ms: number): Promise<void> {
-    await Promise.race([
-        promise.catch(() => undefined),
-        new Promise((resolve) => setTimeout(resolve, ms).unref()),
-    ]);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+        await Promise.race([
+            promise.catch(() => undefined),
+            new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, ms);
+                timer.unref();
+            }),
+        ]);
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+    }
 }
 
 /**

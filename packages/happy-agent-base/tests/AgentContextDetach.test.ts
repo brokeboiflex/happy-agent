@@ -31,7 +31,12 @@ function callerContext(persistence: InMemoryPersistence): {
             withAgentDatabase(createRootContext().named("caller"), persistence.database),
             abort.signal,
         ),
-        { database: facade, root: persistence.database, lifetime: facadeLifetime.signal },
+        {
+            database: facade,
+            root: persistence.database,
+            lifetime: facadeLifetime.signal,
+            afterRollback: () => undefined,
+        },
     );
     return { ctx, abort, facade };
 }

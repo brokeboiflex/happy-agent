@@ -2,6 +2,7 @@ import { Type } from "@sinclair/typebox";
 import { agentRequestProfileSchema, cuid2Schema } from "@slopus/happy-agent-base";
 import {
     clientMetadataSchema,
+    importExternalHarnessSessionRequestSchema,
     messageModeSchema,
     reportEnvironmentRequestSchema,
     toolCallRequestBlockSchema,
@@ -13,7 +14,13 @@ export {
     cloudOrganizationSchema,
     completeCloudAuthorizationRequestSchema,
     createCloudOrganizationRequestSchema,
+    externalSessionIdParamSchema,
+    forkAgentRequestSchema,
+    harnessRouteIdSchema,
     invokeSlashCommandRequestSchema,
+    listExternalHarnessSessionsQuerySchema,
+    redoAgentRequestSchema,
+    rewindAgentRequestSchema,
     startCloudAuthorizationRequestSchema,
 } from "@slopus/happy-agent-client";
 
@@ -368,5 +375,14 @@ export const environmentReportBodySchema = Type.Object(
 /** `POST /v0/mobile-connector/pairing/confirm` and `/cancel`. */
 export const mobilePairingBodySchema = Type.Object(
     { pairingId: cuid2Schema },
+    { additionalProperties: false },
+);
+
+/** `POST /v0/harnesses/:harnessId/external-sessions/:sessionId/import` with strict workspace ID bounds. */
+export const importExternalHarnessSessionBodySchema = Type.Object(
+    {
+        ...importExternalHarnessSessionRequestSchema.properties,
+        workspaceId: Type.Optional(apiIdSchema),
+    },
     { additionalProperties: false },
 );

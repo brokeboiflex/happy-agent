@@ -24,6 +24,7 @@
 // With SCRIPTED_ACP_THOUGHT_LEVELS it offers a thinking level only for the selected model, as agy
 // does: low and high for m1, none for m2-high, where setting one is refused. Selecting a model
 // without the current level resets it to the model's last one.
+import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -49,8 +50,30 @@ const agyLog = flag("--log-file");
 if (agyLog !== undefined) appendFileSync(agyLog, "I0000 started\n");
 const THOUGHT_LEVELS = { m1: ["low", "high"], "m2-high": [] };
 const thoughtLevels = process.env.SCRIPTED_ACP_THOUGHT_LEVELS !== undefined;
+const extraCapabilities =
+    process.env.SCRIPTED_ACP_CAPABILITIES !== undefined
+        ? JSON.parse(process.env.SCRIPTED_ACP_CAPABILITIES)
+        : undefined;
+const initialCommands =
+    process.env.SCRIPTED_ACP_COMMANDS !== undefined
+        ? JSON.parse(process.env.SCRIPTED_ACP_COMMANDS)
+        : undefined;
+const customReplay =
+    process.env.SCRIPTED_ACP_REPLAY !== undefined
+        ? JSON.parse(process.env.SCRIPTED_ACP_REPLAY)
+        : undefined;
+const pageSize =
+    process.env.SCRIPTED_ACP_PAGE_SIZE !== undefined
+        ? Number(process.env.SCRIPTED_ACP_PAGE_SIZE)
+        : undefined;
 const known = () =>
     existsSync(sessionsFile) ? JSON.parse(readFileSync(sessionsFile, "utf8")) : {};
+const hasSession = (id) => Object.prototype.hasOwnProperty.call(known(), id);
+const saveSession = (id, info) => {
+    const all = known();
+    all[id] = info;
+    writeFileSync(sessionsFile, JSON.stringify(all));
+};
 
 class ScriptedAgent {
     #conn;
@@ -64,24 +87,42 @@ class ScriptedAgent {
     }
 
     async initialize() {
+        const base = { loadSession: true, mcpCapabilities: { http: true, sse: false } };
         return {
             protocolVersion: acp.PROTOCOL_VERSION,
-            agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: false } },
+            agentCapabilities:
+                extraCapabilities === undefined ? base : { ...base, ...extraCapabilities },
         };
     }
 
     async newSession(params) {
         const sessionId = `s${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
         this.#servers.set(sessionId, params.mcpServers);
-        writeFileSync(sessionsFile, JSON.stringify({ ...known(), [sessionId]: true }));
+        saveSession(sessionId, {
+            sessionId,
+            cwd: params.cwd,
+            title: `Session ${sessionId}`,
+            updatedAt: new Date().toISOString(),
+            _meta: { createdAt: new Date().toISOString() },
+        });
         this.#openAgent();
         log({
             method: "newSession",
             sessionId,
+            cwd: params.cwd,
             mcpServers: params.mcpServers.length,
             approvedTools: params._meta?.["happy/approvedTools"],
             systemPrompt: params._meta?.antigravity?.systemPrompt?.append,
         });
+        if (initialCommands !== undefined) {
+            await this.#conn.sessionUpdate({
+                sessionId,
+                update: {
+                    sessionUpdate: "available_commands_update",
+                    availableCommands: initialCommands,
+                },
+            });
+        }
         this.#selected.set(sessionId, { model: "m1", thought: "high" });
         if (thoughtLevels) return { sessionId, configOptions: this.#thoughtOptions(sessionId) };
         return {
@@ -113,20 +154,87 @@ class ScriptedAgent {
         if (process.env.SCRIPTED_AGY_FALLBACK !== undefined) {
             appendFileSync(
                 agyLog,
-                `W0000 Agent \"${agyAgent}\" not found, falling back to default\n`,
+                `W0000 Agent "${agyAgent}" not found, falling back to default\n`,
             );
         }
     }
 
     async loadSession(params) {
-        if (known()[params.sessionId] !== true)
+        if (!hasSession(params.sessionId))
             throw acp.RequestError.resourceNotFound(params.sessionId);
         this.#openAgent();
         this.#servers.set(params.sessionId, params.mcpServers);
-        log({ method: "loadSession", sessionId: params.sessionId });
-        // A real agent replays history here; the client must ignore it.
+        log({ method: "loadSession", sessionId: params.sessionId, cwd: params.cwd });
+        if (customReplay !== undefined) {
+            const updates = Array.isArray(customReplay)
+                ? customReplay
+                : (customReplay[params.sessionId] ?? []);
+            for (const update of updates) {
+                await this.#conn.sessionUpdate({ sessionId: params.sessionId, update });
+            }
+            return {};
+        }
+        // A real agent replays history here; the client must ignore it during resume.
         await this.#say(params.sessionId, "REPLAYED-HISTORY");
         return {};
+    }
+
+    async resumeSession(params) {
+        if (!hasSession(params.sessionId))
+            throw acp.RequestError.resourceNotFound(params.sessionId);
+        this.#openAgent();
+        this.#servers.set(params.sessionId, params.mcpServers);
+        log({ method: "resumeSession", sessionId: params.sessionId, cwd: params.cwd });
+        if (initialCommands !== undefined) {
+            await this.#conn.sessionUpdate({
+                sessionId: params.sessionId,
+                update: {
+                    sessionUpdate: "available_commands_update",
+                    availableCommands: initialCommands,
+                },
+            });
+        }
+        return {};
+    }
+
+    async listSessions(params) {
+        log({ method: "listSessions", cwd: params.cwd, cursor: params.cursor });
+        const all = Object.entries(known()).map(([sessionId, value]) =>
+            typeof value === "object" && value !== null
+                ? value
+                : { sessionId, cwd: params.cwd ?? process.cwd(), title: null, updatedAt: null },
+        );
+        const filtered = params.cwd != null ? all.filter((entry) => entry.cwd === params.cwd) : all;
+        const start = params.cursor != null ? Number(params.cursor) : 0;
+        const limit = pageSize !== undefined && pageSize > 0 ? pageSize : filtered.length;
+        const slice = filtered.slice(start, start + limit);
+        const nextIndex = start + slice.length;
+        return {
+            sessions: slice,
+            ...(nextIndex < filtered.length ? { nextCursor: String(nextIndex) } : {}),
+        };
+    }
+
+    async unstable_forkSession(params) {
+        if (!hasSession(params.sessionId))
+            throw acp.RequestError.resourceNotFound(params.sessionId);
+        const sessionId = `fork-${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+        this.#servers.set(sessionId, params.mcpServers ?? []);
+        saveSession(sessionId, {
+            sessionId,
+            cwd: params.cwd,
+            title: params._meta?.title ?? `Fork of ${params.sessionId}`,
+            updatedAt: new Date().toISOString(),
+            _meta: { createdAt: new Date().toISOString(), forkedFrom: params.sessionId },
+        });
+        log({
+            method: "forkSession",
+            sourceSessionId: params.sessionId,
+            sessionId,
+            cwd: params.cwd,
+            title: params._meta?.title,
+        });
+        return { sessionId };
     }
 
     async setSessionConfigOption(params) {
@@ -198,7 +306,104 @@ class ScriptedAgent {
         }
         if (text.includes("throttled") && !text.includes("late") && !this.#throttled) {
             this.#throttled = true;
+            if (text.includes("with commands")) {
+                await this.#conn.sessionUpdate({
+                    sessionId: params.sessionId,
+                    update: {
+                        sessionUpdate: "available_commands_update",
+                        availableCommands: [
+                            { name: "retry_safe", description: "Emitted before 429" },
+                        ],
+                    },
+                });
+            }
             throw new Error("exceeded retry limit, last status: 429 Too Many Requests");
+        }
+        if (text.includes("announce commands")) {
+            await this.#conn.sessionUpdate({
+                sessionId: params.sessionId,
+                update: {
+                    sessionUpdate: "available_commands_update",
+                    availableCommands: [
+                        {
+                            name: "review",
+                            description: "Review recent changes",
+                            input: { hint: "<target>" },
+                        },
+                        {
+                            name: "/compact_plan",
+                            description: "Summarize current plan",
+                        },
+                    ],
+                },
+            });
+            await this.#say(params.sessionId, "commands-announced");
+            return { stopReason: "end_turn" };
+        }
+        if (text.includes("send plan")) {
+            await this.#conn.sessionUpdate({
+                sessionId: params.sessionId,
+                update: {
+                    sessionUpdate: "plan",
+                    entries: [
+                        { content: "Inspect protocol", priority: "high", status: "completed" },
+                        { content: "Implement adapter", priority: "medium", status: "in_progress" },
+                    ],
+                },
+            });
+            await this.#conn.sessionUpdate({
+                sessionId: params.sessionId,
+                update: {
+                    sessionUpdate: "plan_update",
+                    plan: {
+                        type: "items",
+                        planId: "plan-1",
+                        entries: [{ content: "Ship tests", priority: "low", status: "pending" }],
+                    },
+                },
+            });
+            await this.#conn.sessionUpdate({
+                sessionId: params.sessionId,
+                update: {
+                    sessionUpdate: "plan_update",
+                    plan: {
+                        type: "markdown",
+                        planId: "plan-2",
+                        content: "# Detailed markdown plan",
+                    },
+                },
+            });
+            await this.#conn.sessionUpdate({
+                sessionId: params.sessionId,
+                update: {
+                    sessionUpdate: "plan_update",
+                    plan: {
+                        type: "file",
+                        planId: "plan-3",
+                        uri: "file:///tmp/plan.md",
+                    },
+                },
+            });
+            await this.#conn.sessionUpdate({
+                sessionId: params.sessionId,
+                update: {
+                    sessionUpdate: "plan_removed",
+                    planId: "plan-1",
+                },
+            });
+            await this.#say(params.sessionId, "plan-sent");
+            return { stopReason: "end_turn" };
+        }
+        if (text.includes("spawn child")) {
+            // Spawns a lingering child process that survives cancel(), forcing ProcessTreeSupervisor
+            // to terminate the full process tree rather than keeping the agent warm.
+            const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+                stdio: "ignore",
+            });
+            child.unref();
+            log({ method: "spawnChild", childPid: child.pid });
+            await new Promise((resolve) => this.#cancelled.set(params.sessionId, resolve));
+            return { stopReason: "cancelled" };
         }
         await this.#conn.sessionUpdate({
             sessionId: params.sessionId,

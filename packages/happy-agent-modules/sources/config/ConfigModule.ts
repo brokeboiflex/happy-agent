@@ -20,7 +20,7 @@ import {
     stat,
     writeFile,
 } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import {
     delimiter,
     dirname,
@@ -52,7 +52,13 @@ import {
     type AcpProvider,
     type AnthropicBedrockTransport,
     type BaseProvider,
+    type BaseSession,
     type CliMachine,
+    type HarnessPlanUpdate,
+    type HarnessSlashCommand,
+    type HarnessTurnDiffUpdate,
+    type HarnessUserInputRequest,
+    type HarnessUserInputResponse,
     type SessionReasoningEffort,
     type ProviderUsage,
 } from "@slopus/happy-providers";
@@ -72,6 +78,14 @@ import { getManagedProjectsDirectory } from "../impl/managedProjectsDirectory.js
 import { normalizeClaudeSetupToken } from "./ClaudeSetupToken.js";
 import type { ProviderCredentialSource } from "./ProviderCredentialSource.js";
 import type { ProviderLoginChange } from "./ProviderLoginChange.js";
+import type {
+    ForeignSessionChangeListener,
+    HarnessCommandsChangedListener,
+    HarnessDiffListener,
+    HarnessPlanListener,
+    HarnessUserInputAsker,
+    LiveForeignSession,
+} from "./HarnessCallbacks.js";
 import type {
     HarnessPermissionAsker,
     HarnessPermissionDecision,
@@ -103,12 +117,16 @@ import {
     readHarnesses,
     validateHarnesses,
     type Harness,
+    type HarnessType,
 } from "./impl/harnesses.js";
 import {
+    createProtectedForeignAgentProvider,
     createReadOnlyForeignAgentProvider,
     foreignAgentRouteForModel,
     foreignAgentRoutes,
     foreignAgentStart,
+    type ForeignAgentProviderHooks,
+    type ForeignAgentRoute,
 } from "./impl/createForeignAgentProvider.js";
 import {
     describeCredentialRefreshFailure,
@@ -2024,6 +2042,12 @@ export class ConfigModule implements AgentModule {
     readonly #accountUsageListeners = new Set<(usage: ProviderUsage) => void>();
     #harnessAsker: HarnessPermissionAsker | undefined;
     #harnessReviewer: HarnessPermissionReviewer | undefined;
+    #harnessUserInputAsker: HarnessUserInputAsker | undefined;
+    readonly #harnessPlanListeners = new Set<HarnessPlanListener>();
+    readonly #harnessDiffListeners = new Set<HarnessDiffListener>();
+    readonly #harnessCommandsListeners = new Set<HarnessCommandsChangedListener>();
+    readonly #foreignSessionListeners = new Set<ForeignSessionChangeListener>();
+    readonly #liveForeignSessions = new Map<string, LiveForeignSession>();
     #resolvedScripted: ConfigInferenceOverride | undefined;
     #scriptedModelSnapshot: readonly AgentModel[] | undefined;
     #workspacesHome: string | undefined;
@@ -4037,6 +4061,126 @@ export class ConfigModule implements AgentModule {
     }
 
     /**
+     * Put interactive structured user-input prompts raised by a foreign harness to the person with
+     * `asker`, the module that owns asking. Until one is set, prompts resolve as cancelled.
+     * Returns the function that stops it.
+     */
+    onHarnessUserInput(asker: HarnessUserInputAsker): () => void {
+        this.#harnessUserInputAsker = asker;
+        return () => {
+            if (this.#harnessUserInputAsker === asker) this.#harnessUserInputAsker = undefined;
+        };
+    }
+
+    /** Observe plan snapshots emitted by foreign harnesses during a turn. */
+    onHarnessPlan(listener: HarnessPlanListener): () => void {
+        this.#harnessPlanListeners.add(listener);
+        return () => {
+            this.#harnessPlanListeners.delete(listener);
+        };
+    }
+
+    /** Observe unified turn diffs emitted by foreign harnesses during a turn. */
+    onHarnessDiff(listener: HarnessDiffListener): () => void {
+        this.#harnessDiffListeners.add(listener);
+        return () => {
+            this.#harnessDiffListeners.delete(listener);
+        };
+    }
+
+    /** Observe changes to the native slash commands advertised by foreign harnesses. */
+    onHarnessCommandsChanged(listener: HarnessCommandsChangedListener): () => void {
+        this.#harnessCommandsListeners.add(listener);
+        return () => {
+            this.#harnessCommandsListeners.delete(listener);
+        };
+    }
+
+    /** Observe live foreign harness sessions opening and closing. */
+    onForeignSessionChanged(listener: ForeignSessionChangeListener): () => void {
+        this.#foreignSessionListeners.add(listener);
+        return () => {
+            this.#foreignSessionListeners.delete(listener);
+        };
+    }
+
+    /** The currently open live foreign harness session for `agentId`, if any. */
+    liveForeignSession(agentId: string): LiveForeignSession | undefined {
+        return this.#liveForeignSessions.get(agentId);
+    }
+
+    /**
+     * Enabled configured foreign harness routes, deduplicated by harness ID (first enabled
+     * account per harness, matching `createForeignProviderForRoute`) and sorted by ID.
+     */
+    enabledForeignHarnessRoutes(): readonly {
+        readonly id: string;
+        readonly name: string;
+        readonly type: HarnessType;
+        readonly providerId: string;
+    }[] {
+        const seen = new Set<string>();
+        const entries: {
+            readonly id: string;
+            readonly name: string;
+            readonly type: HarnessType;
+            readonly providerId: string;
+        }[] = [];
+        for (const route of foreignAgentRoutes(this.configuration)) {
+            if (seen.has(route.harnessId)) continue;
+            if (!this.isProviderEnabled(route.providerId)) continue;
+            seen.add(route.harnessId);
+            entries.push({
+                id: route.harnessId,
+                name: this.harnessName(route.harnessId),
+                type: route.harness.type,
+                providerId: route.providerId,
+            });
+        }
+        entries.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+        return entries;
+    }
+
+    /**
+     * Construct a fresh, diagnostic-sanitized provider for an enabled foreign harness route using
+     * the current configuration, so callers can access `provider.externalSessions` even before a
+     * live session is open. When `providerId` is omitted, selects only an enabled account and
+     * returns undefined if none is enabled.
+     */
+    createForeignProviderForRoute(
+        harnessId: string,
+        providerId?: string,
+    ): { readonly route: ForeignAgentRoute; readonly provider: BaseProvider } | undefined {
+        const routes = foreignAgentRoutes(this.configuration).filter(
+            (candidate) =>
+                candidate.harnessId === harnessId &&
+                (providerId === undefined || candidate.providerId === providerId),
+        );
+        const route =
+            providerId === undefined
+                ? routes.find((candidate) => this.isProviderEnabled(candidate.providerId))
+                : routes[0];
+        if (route === undefined) return undefined;
+        const hosts =
+            this.configuration.values.node.name === undefined
+                ? [hostname()]
+                : [hostname(), this.configuration.values.node.name];
+        return {
+            route,
+            provider: createProtectedForeignAgentProvider(
+                route,
+                this.configuration.paths.agentHome,
+                hosts,
+                (usage) => this.#reportAccountUsage(usage),
+                (ctx, id, question, signal) =>
+                    this.#askHarnessPermission(ctx, id, question, signal),
+                this.#environment,
+                this.#foreignAgentHooks(),
+            ),
+        };
+    }
+
+    /**
      * Decide a foreign agent's ask: the reviewer first, which approves or refuses it in Auto, then
      * the person for whatever it leaves undecided, including a reviewer that failed.
      */
@@ -4075,6 +4219,95 @@ export class ConfigModule implements AgentModule {
         return await asker(ctx, ask, signal);
     }
 
+    async #askHarnessUserInput(
+        ctx: Context,
+        harnessId: string,
+        request: HarnessUserInputRequest,
+        signal: AbortSignal,
+    ): Promise<HarnessUserInputResponse> {
+        if (signal.aborted) return { cancelled: true, answers: {} };
+        const agent = contextAgentId(ctx);
+        if (agent === undefined) return { cancelled: true, answers: {} };
+        const asker = this.#harnessUserInputAsker;
+        if (asker === undefined) return { cancelled: true, answers: {} };
+        return await asker(
+            ctx,
+            {
+                agentId: agent,
+                harnessId,
+                harnessName: this.harnessName(harnessId),
+                request,
+            },
+            signal,
+        );
+    }
+
+    #reportHarnessPlan(ctx: Context, harnessId: string, plan: HarnessPlanUpdate): void {
+        const agent = contextAgentId(ctx);
+        if (agent === undefined) return;
+        this.#report(this.#harnessPlanListeners, (listener) => listener(agent, harnessId, plan));
+    }
+
+    #reportHarnessDiff(ctx: Context, harnessId: string, diff: HarnessTurnDiffUpdate): void {
+        const agent = contextAgentId(ctx);
+        if (agent === undefined) return;
+        this.#report(this.#harnessDiffListeners, (listener) => listener(agent, harnessId, diff));
+    }
+
+    #reportHarnessCommandsChanged(
+        ctx: Context,
+        harnessId: string,
+        commands: readonly HarnessSlashCommand[],
+    ): void {
+        const agent = contextAgentId(ctx);
+        if (agent === undefined) return;
+        this.#report(this.#harnessCommandsListeners, (listener) =>
+            listener(agent, harnessId, commands),
+        );
+    }
+
+    #onForeignSessionOpened(live: LiveForeignSession): void {
+        this.#liveForeignSessions.set(live.agentId, live);
+        this.#report(this.#foreignSessionListeners, (listener) =>
+            listener({ type: "opened", live }),
+        );
+    }
+
+    #onForeignSessionClosed(agentId: string, session: BaseSession): void {
+        const current = this.#liveForeignSessions.get(agentId);
+        // Verify exact session identity so a late destroy() of an older session cannot evict its
+        // replacement.
+        if (current === undefined || current.session !== session) return;
+        this.#liveForeignSessions.delete(agentId);
+        this.#report(this.#foreignSessionListeners, (listener) =>
+            listener({ type: "closed", agentId, harnessId: current.harnessId }),
+        );
+    }
+
+    #foreignAgentHooks(): ForeignAgentProviderHooks {
+        return {
+            requestPermission: (ctx, harnessId, question, signal) =>
+                this.#askHarnessPermission(ctx, harnessId, question, signal),
+            requestUserInput: (ctx, harnessId, request, signal) =>
+                this.#askHarnessUserInput(ctx, harnessId, request, signal),
+            reportPlan: (ctx, harnessId, plan) => {
+                this.#reportHarnessPlan(ctx, harnessId, plan);
+            },
+            onDiffUpdated: (ctx, harnessId, diff) => {
+                this.#reportHarnessDiff(ctx, harnessId, diff);
+            },
+            onCommandsChanged: (ctx, harnessId, commands) => {
+                this.#reportHarnessCommandsChanged(ctx, harnessId, commands);
+            },
+            onSessionOpened: (live) => {
+                this.#onForeignSessionOpened(live);
+            },
+            onSessionClosed: (agentId, session) => {
+                this.#onForeignSessionClosed(agentId, session);
+            },
+        };
+    }
+
     /** Sign-in state is bookkeeping too; a listener that throws never breaks inference. */
     #reportSignIn(providerId: string, signIn: ProviderSignInObservation): void {
         this.#report(this.#signInListeners, (listener) => listener(providerId, signIn));
@@ -4110,6 +4343,13 @@ export class ConfigModule implements AgentModule {
         }
         this.#providerLifetime.abort(new Error("The Happy Agent runtime is shutting down."));
         this.#serviceTiers.clear();
+        const openSessions = [...this.#liveForeignSessions.values()];
+        this.#liveForeignSessions.clear();
+        for (const live of openSessions) {
+            this.#report(this.#foreignSessionListeners, (listener) =>
+                listener({ type: "closed", agentId: live.agentId, harnessId: live.harnessId }),
+            );
+        }
     }
 
     /** Wait for any in-flight background foreign-agent model discovery to settle on shutdown. */
@@ -4384,6 +4624,7 @@ export class ConfigModule implements AgentModule {
                         this.#askHarnessPermission(ctx, harnessId, question, signal),
                     undefined,
                     this.#environment,
+                    this.#foreignAgentHooks(),
                 ),
             },
             this.configuration,
@@ -4508,6 +4749,7 @@ export class ConfigModule implements AgentModule {
                     this.#askHarnessPermission(ctx, harnessId, question, signal),
                 () => this.configuration,
                 this.#environment,
+                this.#foreignAgentHooks(),
             );
             // A test-owned inference registry is already authenticated. Initialize all its
             // accounts as usable, including canonical IDs whose production defaults are off. This

@@ -97,7 +97,9 @@ export {
     type AgentBaseMessageOptions,
     type AgentBaseOptions,
     type AgentBaseQueueMode,
+    type AgentReplaceContextOptions,
 } from "./AgentBase.js";
+export { AgentBusyError } from "./AgentBusyError.js";
 export {
     agentDatabase,
     agentEffort,

@@ -259,6 +259,12 @@ export const healthResponseSchema = Type.Object({
              * Stripe Checkout; offer payments only then. Happy Agent never reports it.
              */
             payments: Type.Optional(Type.Boolean()),
+            /**
+             * True when the daemon serves agent harness capabilities, checkpoints, rewind, redo,
+             * fork, external harness sessions (standalone mode), and the `agent.checkpoints.updated`,
+             * `agent.plan.updated`, and `agent.diff.updated` events.
+             */
+            harnesses: Type.Optional(Type.Boolean()),
         }),
     ),
     /** Always `true`; a daemon that cannot answer does not answer. */

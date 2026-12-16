@@ -38,8 +38,10 @@ import {
     foreignAgentRoutes,
     happyHarnessAccepts,
     isForeignAgentProvider,
+    recordForeignRouteDiagnostics,
     type ForeignAgentConfiguredProvider,
     type ForeignAgentPermissionAsker,
+    type ForeignAgentProviderHooks,
 } from "./createForeignAgentProvider.js";
 import { foreignAgentModels } from "./foreignAgentModels.js";
 import { CredentialDiagnosticSources } from "./credentialDiagnosticSanitizer.js";
@@ -611,6 +613,7 @@ export function agentProviders(
     askHarnessPermission?: ForeignAgentPermissionAsker,
     readConfiguration: () => HappyAgentConfiguration = () => configuration,
     environment?: Readonly<NodeJS.ProcessEnv>,
+    harnessHooks?: ForeignAgentProviderHooks,
 ): AgentProviders {
     const providers = new AgentProviders();
     const retryLimit = configuration.values.settings.inferenceMaxRetries;
@@ -662,6 +665,9 @@ export function agentProviders(
                     if (foreign === undefined && isForeignAgentProvider(provider)) {
                         throw new Error(`Provider "${id}" does not serve "${selected ?? ""}".`);
                     }
+                    if (foreign !== undefined) {
+                        recordForeignRouteDiagnostics(foreign, sources, environment);
+                    }
                     const concrete =
                         foreign !== undefined
                             ? createForeignAgentProvider(
@@ -670,6 +676,7 @@ export function agentProviders(
                                   onAccountUsage,
                                   askHarnessPermission,
                                   environment,
+                                  harnessHooks,
                               )
                             : await createProvider(
                                   id,

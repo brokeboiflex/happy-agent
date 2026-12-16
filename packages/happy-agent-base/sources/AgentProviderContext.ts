@@ -5,6 +5,7 @@ import type {
     SessionToolResultMessage,
 } from "@slopus/happy-providers";
 import { createId } from "@paralleldrive/cuid2";
+import { Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 
 import type { AgentRecord } from "./AgentPersistence.js";
@@ -157,6 +158,328 @@ export function baseContextMessages(
         }
         return message;
     });
+    return { messages: canonical, toolIds };
+}
+
+const sessionTextBlockSchema = Type.Object(
+    {
+        type: Type.Literal("text"),
+        text: Type.String(),
+    },
+    { additionalProperties: false },
+);
+
+const sessionImageBlockSchema = Type.Object(
+    {
+        type: Type.Literal("image"),
+        data: Type.String(),
+        mimeType: Type.String(),
+    },
+    { additionalProperties: false },
+);
+
+const sessionReasoningBlockSchema = Type.Object(
+    {
+        type: Type.Literal("reasoning"),
+        text: Type.Optional(Type.String()),
+        reasoning: Type.Optional(Type.String()),
+    },
+    { additionalProperties: false },
+);
+
+const sessionOutputBlockSchema = Type.Union([sessionTextBlockSchema, sessionImageBlockSchema]);
+
+const sessionAgentBlockSchema = Type.Union([
+    sessionTextBlockSchema,
+    sessionImageBlockSchema,
+    sessionReasoningBlockSchema,
+]);
+
+const sessionToolCallBlockSchema = Type.Object(
+    {
+        type: Type.Literal("tool_call"),
+        callId: Type.String({ minLength: 1 }),
+        name: Type.String({ minLength: 1 }),
+        namespace: Type.Optional(Type.String()),
+        arguments: Type.String(),
+        incomplete: Type.Optional(Type.Boolean()),
+        vendor: Type.Optional(Type.Unknown()),
+        server: Type.Optional(Type.Literal(true)),
+    },
+    { additionalProperties: false },
+);
+
+const sessionToolResultBlockSchema = Type.Object(
+    {
+        type: Type.Literal("tool_result"),
+        callId: Type.String({ minLength: 1 }),
+        content: Type.Array(sessionOutputBlockSchema),
+        isError: Type.Optional(Type.Boolean()),
+        incomplete: Type.Optional(Type.Boolean()),
+        vendor: Type.Optional(Type.Unknown()),
+    },
+    { additionalProperties: false },
+);
+
+const sessionAssistantBlockSchema = Type.Union([
+    sessionTextBlockSchema,
+    sessionReasoningBlockSchema,
+    sessionToolCallBlockSchema,
+    sessionToolResultBlockSchema,
+]);
+
+const sessionUserMessageSchema = Type.Object(
+    {
+        role: Type.Literal("user"),
+        content: Type.Array(sessionOutputBlockSchema),
+    },
+    { additionalProperties: false },
+);
+
+const sessionSystemMessageSchema = Type.Object(
+    {
+        role: Type.Literal("system"),
+        content: Type.Array(sessionOutputBlockSchema),
+    },
+    { additionalProperties: false },
+);
+
+const sessionAgentMessageSchema = Type.Object(
+    {
+        role: Type.Literal("agent"),
+        author: Type.Object(
+            {
+                id: Type.String({ minLength: 1 }),
+                description: Type.String(),
+            },
+            { additionalProperties: false },
+        ),
+        content: Type.Array(sessionAgentBlockSchema),
+    },
+    { additionalProperties: false },
+);
+
+const sessionAssistantMessageSchema = Type.Object(
+    {
+        role: Type.Literal("assistant"),
+        content: Type.Array(sessionAssistantBlockSchema),
+    },
+    { additionalProperties: false },
+);
+
+const sessionToolResultMessageSchema = Type.Object(
+    {
+        role: Type.Literal("tool"),
+        callId: Type.String({ minLength: 1 }),
+        content: Type.Array(sessionOutputBlockSchema),
+        isError: Type.Optional(Type.Boolean()),
+        vendor: Type.Optional(Type.Unknown()),
+    },
+    { additionalProperties: false },
+);
+
+const sessionCompactionMessageSchema = Type.Object(
+    {
+        role: Type.Literal("compaction"),
+        content: Type.Union([Type.String(), Type.Null()]),
+        encryptedContent: Type.Union([Type.String(), Type.Null()]),
+        vendor: Type.Optional(Type.Unknown()),
+    },
+    { additionalProperties: false },
+);
+
+/** Runtime validation schema for one `SessionMessage` entering persistent context storage. */
+export const sessionMessageSchema = Type.Union([
+    sessionSystemMessageSchema,
+    sessionUserMessageSchema,
+    sessionAgentMessageSchema,
+    sessionAssistantMessageSchema,
+    sessionToolResultMessageSchema,
+    sessionCompactionMessageSchema,
+]);
+
+/** Runtime validation schema for a replacement conversation message list. */
+export const sessionMessagesSchema = Type.Array(sessionMessageSchema);
+
+/**
+ * Defensively clone, JSON-normalize, and validate caller-owned context messages before touching
+ * storage. Rejects malformed payloads, non-JSON-serializable values, unanswered client tool
+ * calls, and orphan or duplicate tool results synchronously.
+ */
+export function cloneValidatedContextMessages(
+    messages: readonly SessionMessage[],
+): SessionMessage[] {
+    if (!Array.isArray(messages)) {
+        throw new Error("The replacement context messages must be an array.");
+    }
+    let cloned: unknown;
+    try {
+        cloned = structuredClone(messages);
+    } catch {
+        throw new Error("The replacement context messages could not be cloned.");
+    }
+    if (!Value.Check(sessionMessagesSchema, cloned)) {
+        throw new Error("The replacement context messages are not valid.");
+    }
+    let serialized: string;
+    try {
+        serialized = JSON.stringify(cloned);
+    } catch {
+        throw new Error("The replacement context messages must be JSON-serializable.");
+    }
+    const normalized = JSON.parse(serialized) as unknown;
+    if (!Value.Check(sessionMessagesSchema, normalized)) {
+        throw new Error("The replacement context messages are not valid.");
+    }
+    const validated = normalized as SessionMessage[];
+    validateClientToolCallPairing(validated);
+    return validated;
+}
+
+/**
+ * Verify that every non-server client `tool_call` has a unique call ID and a matching `role: "tool"`
+ * result later in the transcript, and that no orphan or duplicate `role: "tool"` result exists.
+ */
+function validateClientToolCallPairing(messages: readonly SessionMessage[]): void {
+    const seenClientCallIds = new Set<string>();
+    const pendingClientCallIds = new Set<string>();
+    for (const message of messages) {
+        if (message.role === "assistant") {
+            for (const block of message.content) {
+                if (block.type !== "tool_call" || block.server === true) continue;
+                if (seenClientCallIds.has(block.callId)) {
+                    throw new Error(
+                        `The replacement context contains a duplicate client tool call "${block.callId}".`,
+                    );
+                }
+                seenClientCallIds.add(block.callId);
+                pendingClientCallIds.add(block.callId);
+            }
+            continue;
+        }
+        if (message.role === "tool") {
+            if (!pendingClientCallIds.has(message.callId)) {
+                if (seenClientCallIds.has(message.callId)) {
+                    throw new Error(
+                        `The replacement context contains a duplicate tool result for call "${message.callId}".`,
+                    );
+                }
+                throw new Error(
+                    `The replacement context contains an orphan tool result for unknown call "${message.callId}".`,
+                );
+            }
+            pendingClientCallIds.delete(message.callId);
+        }
+    }
+    if (pendingClientCallIds.size > 0) {
+        throw new Error(
+            `The replacement context contains unanswered client tool calls: ${[...pendingClientCallIds].join(", ")}.`,
+        );
+    }
+}
+
+/**
+ * Accept caller-supplied replacement messages into Base's canonical identity space.
+ *
+ * Existing Base IDs keep their prior provider mapping, existing provider IDs reuse their prior
+ * Base ID, new valid CUID2s remain portable, and any other new call ID receives a fresh CUID2.
+ */
+export function replaceContextMessages(
+    messages: readonly SessionMessage[],
+    previous: ReadonlyMap<string, string> = new Map(),
+) {
+    const callIds = idsByProvider(previous);
+    const resultIds = idsByProvider(previous);
+    // Keep client and server tool pairing completely disjoint so a server tool_call or inline
+    // tool_result sharing a callId with a client tool_call can never pop the wrong identity.
+    const assignedClientCalls = new Map<
+        string,
+        { readonly id: string; readonly providerId: string }[]
+    >();
+    const assignedServerCalls = new Map<
+        string,
+        { readonly id: string; readonly providerId: string }[]
+    >();
+    const toolIds = new Map<string, string>();
+    const remember = (id: string, providerId: string): string => {
+        const current = toolIds.get(id);
+        if (current !== undefined && current !== providerId) {
+            throw new Error(`Base tool identity "${id}" maps to two provider call IDs.`);
+        }
+        toolIds.set(id, providerId);
+        return id;
+    };
+    const freshId = (callId: string): string => {
+        if (Value.Check(cuid2Schema, callId) && !toolIds.has(callId)) {
+            return callId;
+        }
+        let id = createId();
+        while (toolIds.has(id)) id = createId();
+        return id;
+    };
+    const nextReusableId = (pool: Map<string, string[]>, callId: string): string | undefined => {
+        const candidates = pool.get(callId);
+        if (candidates === undefined) return undefined;
+        while (candidates.length > 0) {
+            const candidate = candidates.shift()!;
+            if (!toolIds.has(candidate)) return candidate;
+        }
+        return undefined;
+    };
+    const callIdentity = (callId: string, server: boolean): string => {
+        const existingProviderId = previous.get(callId);
+        let id: string;
+        let providerId: string;
+        if (existingProviderId !== undefined && !toolIds.has(callId)) {
+            id = callId;
+            providerId = existingProviderId;
+        } else {
+            id = nextReusableId(callIds, callId) ?? freshId(callId);
+            providerId = callId;
+        }
+        const target = server ? assignedServerCalls : assignedClientCalls;
+        const assigned = target.get(callId) ?? [];
+        assigned.push({ id, providerId });
+        target.set(callId, assigned);
+        return remember(id, providerId);
+    };
+    const resultIdentity = (callId: string, server: boolean): string => {
+        const target = server ? assignedServerCalls : assignedClientCalls;
+        const paired = target.get(callId)?.shift();
+        if (paired !== undefined) return remember(paired.id, paired.providerId);
+        const existingProviderId = previous.get(callId);
+        if (existingProviderId !== undefined && !toolIds.has(callId)) {
+            return remember(callId, existingProviderId);
+        }
+        const id = nextReusableId(resultIds, callId) ?? freshId(callId);
+        return remember(id, callId);
+    };
+
+    const canonical = messages.map((message): SessionMessage => {
+        if (message.role === "assistant") {
+            return {
+                ...message,
+                content: message.content.map((block): SessionAssistantBlock => {
+                    if (block.type === "tool_call") {
+                        return {
+                            ...block,
+                            callId: callIdentity(block.callId, block.server === true),
+                        };
+                    }
+                    if (block.type === "tool_result") {
+                        return { ...block, callId: resultIdentity(block.callId, true) };
+                    }
+                    return block;
+                }),
+            };
+        }
+        if (message.role === "tool") {
+            return { ...message, callId: resultIdentity(message.callId, false) };
+        }
+        return message;
+    });
+    // Validate that every canonical tool value can cross the provider boundary.
+    providerContextMessages(canonical, toolIds);
     return { messages: canonical, toolIds };
 }
 

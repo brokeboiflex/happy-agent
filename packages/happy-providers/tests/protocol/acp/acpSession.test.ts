@@ -565,7 +565,7 @@ describe("AcpSession", () => {
         expect(new Set(log.map((entry) => entry.pid)).size).toBe(1);
     }, 30_000);
 
-    it("stops the agent process when the consumer stops reading, as Agent Base does on abort", async () => {
+    it("cancels cleanly and keeps the warm agent process when the consumer stops reading with no lingering children", async () => {
         const h = harness();
         const session = await h.session();
         h.user("wait for me");
@@ -586,13 +586,15 @@ describe("AcpSession", () => {
         const log = h.log();
         expect(log.filter((entry) => entry.method === "cancel")).toHaveLength(1);
         expect(log.filter((entry) => entry.method === "newSession")).toHaveLength(1);
-        expect(new Set(log.map((entry) => entry.pid)).size).toBe(2);
+        expect(new Set(log.map((entry) => entry.pid)).size).toBe(
+            process.platform === "win32" ? 2 : 1,
+        );
         expect(log.filter((entry) => entry.method === "prompt").at(-1)).toMatchObject({
             text: "next",
         });
     }, 30_000);
 
-    it("stops the agent process on abort and continues the same session from a new one", async () => {
+    it("keeps the warm agent process on clean abort and continues the same session without reloading", async () => {
         const h = harness();
         const session = await h.session();
         h.user("wait for me");
@@ -602,8 +604,36 @@ describe("AcpSession", () => {
         controller.abort();
         expect(done(await running)).toMatchObject({ state: "cancelled" });
 
-        // The stopped request is not repeated: the new process restores the session and is sent
-        // only what arrived after the stop.
+        // The stopped request is not repeated: on POSIX the clean cancel keeps the process warm,
+        // so the next turn sends only what arrived after the stop on the same process.
+        h.user("next");
+        expect(text(await h.run(session))).toBe("echo:next");
+        const log = h.log();
+        expect(log.filter((entry) => entry.method === "cancel")).toHaveLength(1);
+        expect(log.filter((entry) => entry.method === "newSession")).toHaveLength(1);
+        expect(log.filter((entry) => entry.method === "loadSession")).toHaveLength(
+            process.platform === "win32" ? 1 : 0,
+        );
+        expect(new Set(log.map((entry) => entry.pid)).size).toBe(
+            process.platform === "win32" ? 2 : 1,
+        );
+        expect(log.filter((entry) => entry.method === "prompt").at(-1)).toMatchObject({
+            text: "next",
+        });
+    }, 30_000);
+
+    it("terminates the agent tree on abort when a lingering child survives cancel and continues from a new process", async () => {
+        const h = harness();
+        const session = await h.session();
+        h.user("spawn child");
+        const controller = new AbortController();
+        const running = h.run(session, controller.signal);
+        await h.waitForLog((entry) => entry.method === "spawnChild");
+        controller.abort();
+        expect(done(await running)).toMatchObject({ state: "cancelled" });
+
+        // The lingering child forces termination; the next turn starts a fresh agent process and
+        // loads the saved session without repeating the stopped prompt.
         h.user("next");
         expect(text(await h.run(session))).toBe("echo:next");
         const log = h.log();
@@ -888,7 +918,9 @@ describe("AcpSession", () => {
                 SCRIPTED_ACP_THOUGHT_LEVELS: "1",
             },
         };
-        expect(await acpDiscoverModels(launch, directory, undefined, { effortsPerModel: true })).toEqual([
+        expect(
+            await acpDiscoverModels(launch, directory, undefined, { effortsPerModel: true }),
+        ).toEqual([
             { value: "m1", name: "m1", meta: { efforts: ["low", "high"] } },
             { value: "m2-high", name: "m2-high", meta: { efforts: [] } },
         ]);

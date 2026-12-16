@@ -1,10 +1,12 @@
+import { ClaudeAgentProvider } from "@/vendors/claudeAgent/ClaudeAgentProvider.js";
+import { claudeAgentConnect } from "@/vendors/claudeAgent/claudeAgentConnect.js";
 import {
+    adaptForeignAgentTurnEnvironment,
     foreignAgentModelName,
     foreignModelsWithEfforts,
     type ForeignAgent,
     type ForeignAgentModel,
 } from "@/vendors/foreignAgents/ForeignAgent.js";
-import { claudeAgentConnect } from "@/vendors/claudeAgent/claudeAgentConnect.js";
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
@@ -17,12 +19,32 @@ const models: readonly ForeignAgentModel[] = [
 /**
  * Unmodified Claude Code through the Claude Agent SDK: Claude's own prompt, tools, settings,
  * subagents and compaction, with Happy's tools bridged over MCP, real mid-turn steering, and the
- * models the signed-in account serves. The SDK starts the Claude Code build Happy ships with.
+ * models the signed-in account serves. By default the SDK starts the Claude Code build Happy ships
+ * with; `start.command` overrides `pathToClaudeCodeExecutable`, while non-empty `start.args` is
+ * rejected because the Claude Agent SDK owns Claude Code's CLI arguments.
  */
 export const claudeCodeAgent: ForeignAgent = {
     type: "claude-code",
     modelPrefix: "claude-code",
     label: "Claude Code",
+    createProvider: (options) => {
+        if (options.start.args !== undefined && options.start.args.length > 0) {
+            throw new Error(
+                "Claude Code manages its own CLI arguments via the Claude Agent SDK and does not accept custom start.args.",
+            );
+        }
+        return new ClaudeAgentProvider({
+            env: options.start.env,
+            stateDirectory: options.stateDirectory,
+            environment: (ctx) => adaptForeignAgentTurnEnvironment(options, ctx),
+            ...(options.start.onAccountUsage === undefined
+                ? {}
+                : { onAccountUsage: options.start.onAccountUsage }),
+            ...(options.start.command === undefined
+                ? {}
+                : { pathToClaudeCodeExecutable: options.start.command }),
+        });
+    },
     connect: (start) => claudeAgentConnect(start.env, start.onAccountUsage),
     models,
     modelsFromSelector: (values) =>

@@ -23,12 +23,23 @@ Agent Base ── run(context) ──▶ AcpSession ── ACP over stdio ──
   permission and tool loop, and the next `run` answers the still-open MCP request and keeps
   draining the same foreign prompt.
 - **Session truth.** Happy's history is canonical for people and for every other provider. The
-  foreign session is a cache of it. `acpSessionStore` records, per Happy agent, which ACP session
-  continues the conversation and a fingerprint of the input prefix it has seen. A run whose
-  prefix matches sends only new input, restoring the ACP session with `session/resume` or
-  `session/load` after a restart. Anything else — compaction, a provider switch, an edited
-  history, a lost session — opens a new ACP session and replays Happy's instructions and
-  transcript into its first prompt.
+  foreign session is a cache of it. `ForeignSessionLedger` (in `sources/harness/`) records, per
+  Happy agent, the per-turn checkpoint lineage (native ACP session ID, cwd, consumed input count,
+  and prefix fingerprint), upgrading legacy v1 `acpSessionStore` records transparently on read. A
+  run whose prefix matches sends only new input, restoring the ACP session with `session/resume` or
+  `session/load` after a restart. Anything else — compaction, a provider switch, an edited history,
+  a lost session — opens a new ACP session and replays Happy's instructions and transcript into its
+  first prompt.
+- **Dynamic capabilities & hexagonal ports.** `AcpSession.ports` reflects the live capabilities
+  negotiated during `initialize`: `steering` is exposed only when the active connection implements
+  `steer`, `fork` is exposed only when the agent advertises `sessionCapabilities.fork` and exposes
+  `forkSession`/`unstable_forkSession`, `compaction` declares `"handoff"`, `commands` captures
+  `available_commands_update` notifications (`list()` / `subscribe()` / `callbacks.onCommandsChanged`),
+  and `checkpoints` exposes the `ForeignSessionLedger` plus `bindExternalSession(...)`.
+  `AcpProvider.externalSessions` dynamically probes `sessionCapabilities.list` (`session/list`) and
+  `loadSession` (`session/load` replay captured into canonical `SessionMessage[]`), closing each
+  throwaway connection in `finally`. ACP `plan`, `plan_update`, and `plan_removed` notifications
+  forward to `callbacks.reportPlan`.
 - **Permission.** The agent's own permission is mapped onto its config options by the vendor
   profile, and the agent's own reviewer decides what it does without asking. An ask about a call
   of a bridged Happy tool is allowed in every mode, because Happy decides that call under the
@@ -82,20 +93,19 @@ connection:
 
 Either way the client shows plain steering; there is no separate "stop and steer".
 
-Stop means stopped. Agent Base stops a response by returning its iterator, so `run` returns an
-iterable whose `return` aborts the turn at once, even while the agent is silent inside a long
-command. The session sends `session/cancel`, records that the agent saw the stopped input, waits
-briefly for the prompt to end, then ends every process group in the agent's tree; agents leave a
-cancelled command running, and some run each command in a group of its own. The next run starts
-a new agent process and restores the same foreign session, sending only what is new.
+Stop means stopped, with warm-stop supervision (`ProcessTreeSupervisor.stopTurnGracefully`). Agent
+Base stops a response by returning its iterator, so `run` returns an iterable whose `return` aborts
+the turn at once, even while the agent is silent inside a long command. The session sends
+`session/cancel`, records that the agent saw the stopped input, and waits briefly for the prompt to
+settle. If the prompt settles cleanly AND process-tree inspection proves the agent is alive with
+zero surviving descendant or orphaned process groups, the connection stays warm for the next turn.
+Otherwise — on timeout, error, Windows/uninspectable process tables, or any lingering child process
+— every captured and live process group is terminated cleanly and the next run starts a fresh
+process and restores the session.
 
-A prompt the agent's service refuses as too many requests before the agent says anything is sent
-again after 3, 10 and 30 seconds, with a `retrying` event each time. Agents retry only for a
-moment themselves, and bursts — several sessions on one account, or a restarted agent's first
-request — clear within seconds. Only a prompt the agent has reported nothing on is resent, a
-stop ends the wait as a cancellation, and steering ends it without resending: the agent never took
-the refused prompt, so the next run sends it once, together with the steering. A 429 that names a
-quota, usage, weekly or session limit, or a reset hours away, is not retried.
+Rate-limit retries use the shared `RateLimitRetryPolicy` (`3s`, `10s`, `30s` before any reported
+output, stopping immediately on abort or steering and never retrying quota/usage/billing/long-reset
+limits).
 
 ## Connections and models
 
@@ -115,9 +125,10 @@ that call their model selector something else.
 - `impl/acpConnectionSpawn.ts` — process start and the ACP handshake.
 - `impl/processTree.ts` — ends every process group in an agent's tree on stop.
 - `impl/acpConfigOptions.ts` — reads select config options, including their `_meta`.
-- `impl/AcpToolBridgeServer.ts` — the MCP bridge for Happy's tools.
+- `impl/AcpToolBridgeServer.ts` — the loopback MCP server backing `McpToolBridge`.
 - `impl/acpToolGuide.ts` — Happy's tools written out for an agent's system prompt.
 - `impl/acpResponseEvents.ts` — ACP `session/update` → Happy session events.
 - `impl/acpPromptFromMessages.ts` — Happy messages → ACP prompts, including replay.
-- `impl/acpSessionStore.ts` — the durable join between a Happy agent and its ACP session.
+- `impl/acpSessionStore.ts` — legacy v1 ACP session record helpers (superseded by `ForeignSessionLedger`).
+- `impl/acpExternalSessions.ts` — `ExternalSessionsPort` (`session/list` + `session/load` replay).
 - `impl/acpCompactWithAgent.ts` — summary-based compaction.

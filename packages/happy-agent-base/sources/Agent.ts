@@ -1,8 +1,13 @@
-import type { SessionSystemMessage } from "@slopus/happy-providers";
+import type { SessionMessage, SessionSystemMessage } from "@slopus/happy-providers";
 import type { Context } from "@steve.kite/stdlib";
 
 import { agentConfig } from "./AgentConfig.js";
-import { AgentBase, type AgentBaseMessageOptions, type AgentBaseOptions } from "./AgentBase.js";
+import {
+    AgentBase,
+    type AgentBaseMessageOptions,
+    type AgentBaseOptions,
+    type AgentReplaceContextOptions,
+} from "./AgentBase.js";
 import {
     agentDatabase,
     agentEffort,
@@ -184,6 +189,15 @@ export class Agent<
     /** Shallow-merge fields into this agent's immutable metadata. */
     async updateMetadata(ctx: Context, update: AgentMetadata): Promise<void> {
         await this.#base.updateMetadata(ctx, update);
+    }
+
+    /** Atomically replace an idle agent's durable conversation history in place. */
+    async replaceContext(
+        ctx: Context,
+        messages: readonly SessionMessage[],
+        options?: AgentReplaceContextOptions,
+    ): Promise<void> {
+        await this.#base.replaceContext(ctx, messages, options);
     }
 
     /** Start the loop without a new message, continuing a turn an earlier run left unfinished. */

@@ -1,20 +1,28 @@
 # Foreign agents
 
-The other vendors' agents Happy can drive as a whole, one per harness type. Each is data around
-the shared session in [`protocol/acp`](../../protocol/acp/README.md): how to reach the agent, the
-models assumed before it has been asked, how its model selector becomes Happy models, how a Happy
-model, effort and permission mode become its own options, and how credentials reach it.
+The other vendors' agents Happy can drive as a whole, one per harness type. Each `ForeignAgent`
+constructs its provider through `createProvider(options)` while also keeping `connect(start)` (and
+optional `connectReadOnly(start)`) for ACP model discovery (`acpDiscoverModels`) and read-only
+review sessions: how to reach the agent, the models assumed before it has been asked, how its model
+selector becomes Happy models, how a Happy model, effort and permission mode become its own options,
+and how credentials reach it.
 
-| Type          | Reached through                                                      | Happy tools reach it through                         |
-| ------------- | -------------------------------------------------------------------- | ---------------------------------------------------- |
-| `claude-code` | Claude Agent SDK ([`claudeAgent`](../claudeAgent/README.md))         | SDK `mcpServers` (HTTP)                              |
-| `codex-cli`   | `codex app-server` ([`codexAppServer`](../codexAppServer/README.md)) | `mcp_servers` thread config (HTTP)                   |
-| `antigravity` | ACP, `agy acp` (1.5.15 or newer), as Happy's custom agent            | ACP `mcpServers` (HTTP), named in its agent file     |
-| `opencode`    | ACP, `opencode acp`                                                  | ACP `mcpServers` (HTTP)                              |
-| `acp`         | ACP, to the configured `command`                                     | ACP `mcpServers` (HTTP), when the agent accepts them |
+| Type          | Provider created by `createProvider`                                       | Happy tools reach it through                         |
+| ------------- | -------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `claude-code` | `ClaudeAgentProvider` ([`claudeAgent`](../claudeAgent/README.md))          | SDK `mcpServers` (HTTP)                              |
+| `codex-cli`   | `CodexAppServerProvider` ([`codexAppServer`](../codexAppServer/README.md)) | `mcp_servers` thread config (HTTP)                   |
+| `antigravity` | `AcpProvider`, `agy acp` (1.5.15 or newer), as Happy's custom agent        | ACP `mcpServers` (HTTP), named in its agent file     |
+| `opencode`    | `AcpProvider`, `opencode acp`                                              | ACP `mcpServers` (HTTP)                              |
+| `acp`         | `AcpProvider`, to the configured `command`                                 | ACP `mcpServers` (HTTP), when the agent accepts them |
 
-Claude Code and Codex have typed APIs, so they use first-party drivers that present themselves
-as an ACP connection and take steering mid-turn. ACP is for agents without such an API.
+Claude Code and Codex have typed APIs, so `createProvider` instantiates their first-party
+`ClaudeAgentProvider` and `CodexAppServerProvider` directly with segregated native capability ports
+(and merges provider-level `callbacks`, per-turn `callbacks`, and legacy `askPermission` fallback
+into `callbacks.requestPermission`). For `claude-code`, `start.command` overrides
+`pathToClaudeCodeExecutable`, and non-empty `start.args` is rejected because the Claude Agent SDK
+owns Claude Code's CLI arguments (`args: undefined` or `args: []` is accepted). Their legacy
+`connect(start)` ACP bridges stay intact for `acpDiscoverModels`. Antigravity, OpenCode, and generic
+`acp` harnesses instantiate `AcpProvider` with `connect(options.start)`, `callbacks`, and `profile`.
 
 Model IDs are `<type>/<the agent's model value>`, or `acp/<harness>/<model>` for a configured ACP
 agent. Their family is `foreign`, so they receive no

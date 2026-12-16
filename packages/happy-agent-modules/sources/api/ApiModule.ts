@@ -106,7 +106,7 @@ import {
     updateSecretRequestSchema,
     archiveBotRequestSchema,
     archiveTaskRequestSchema,
-    createArtifactRequestSchema as publishedCreateArtifactRequestSchema,
+    createFileArtifactRequestSchema as publishedCreateArtifactRequestSchema,
     createBotRequestSchema,
     createTaskRequestSchema,
     renameTaskRequestSchema,
@@ -155,8 +155,18 @@ import {
     type UserDeviceEnvironment,
     type ServiceTierOption,
     agentWaitSchema,
+    MAX_HARNESS_DIFF_LENGTH,
+    MAX_HARNESS_NATIVE_ID_LENGTH,
+    MAX_HARNESS_PLAN_ENTRIES,
+    MAX_HARNESS_PLAN_TEXT_LENGTH,
+    type AgentCheckpointsResponse,
+    type HarnessAgentCapabilities,
+    type HarnessPlanUpdate,
+    type HarnessTurnDiffUpdate,
+    type ListExternalHarnessSessionsQuery,
 } from "@slopus/happy-agent-client";
 import {
+    AgentBusyError,
     cuid2Schema,
     currentAgentEnvironment,
     DEFAULT_AGENT_PERMISSION_MODE,
@@ -397,6 +407,12 @@ import {
     type Workspace,
     type WorkspaceEvent,
 } from "../workspaces/index.js";
+import {
+    HarnessError,
+    HarnessesModule,
+    type HarnessCheckpointsUpdateSource,
+    type HarnessImportedAgentConfig,
+} from "../harnesses/index.js";
 import { ApiArtifactData, ARTIFACT_DATA_ROUTE } from "./ApiArtifactData.js";
 import {
     ARTIFACT_FILE_ROUTE,
@@ -454,16 +470,23 @@ import {
     documentBodySchema,
     draftBodySchema,
     emptyMutationBodySchema,
+    externalSessionIdParamSchema,
+    forkAgentRequestSchema,
     gitWatchBodySchema,
+    harnessRouteIdSchema,
+    importExternalHarnessSessionBodySchema,
     invokeSlashCommandRequestSchema,
+    listExternalHarnessSessionsQuerySchema,
     messageSendBodySchema,
     profilePatchBodySchema,
     projectCloneBodySchema,
     projectRegisterBodySchema,
     projectSettingsBodySchema,
     questionAnswerBodySchema,
+    redoAgentRequestSchema,
     renameBodySchema,
     reorderBodySchema,
+    rewindAgentRequestSchema,
     securityDocumentBodySchema,
     startCloudAuthorizationRequestSchema,
     terminalCreateBodySchema,
@@ -720,6 +743,15 @@ interface ApiAdmittedMutation {
     readonly startedAt: number;
 }
 
+/** Atomic checkpoint lineage and capability snapshot emitted on SSE and HTTP responses. */
+interface AgentCheckpointSnapshot {
+    readonly checkpoints: AgentCheckpointsResponse["checkpoints"];
+    readonly activeTurnIndex: number;
+    readonly activeCheckpointId: string | null;
+    readonly canRedo: boolean;
+    readonly capabilities: HarnessAgentCapabilities;
+}
+
 /**
  * The daemon's complete application protocol boundary.
  *
@@ -757,6 +789,13 @@ export class ApiModule implements AgentModule {
     readonly #mesh: MeshModule | undefined;
     readonly #meshTransfers: MeshTransfersModule | undefined;
     readonly #bible: BibleModule | undefined;
+    readonly #harnesses: HarnessesModule | undefined;
+    readonly #checkpointMutationCaptures = new AsyncLocalStorage<{
+        readonly agentId: string;
+        readonly source: Extract<HarnessCheckpointsUpdateSource, "rewind" | "redo">;
+        readonly mutationId: string | undefined;
+        queued?: Promise<AgentCheckpointSnapshot | undefined>;
+    }>();
     readonly #teammates: TeammatesModule | undefined;
     /** The revocation signals each mobile connection already closes on. */
     readonly #mobileConnections = new WeakMap<MobileConnection, Set<AbortSignal>>();
@@ -948,11 +987,13 @@ export class ApiModule implements AgentModule {
         mesh?: MeshModule,
         meshTransfers?: MeshTransfersModule,
         bible?: BibleModule,
+        harnesses?: HarnessesModule,
     ) {
         this.#viewers = viewers;
         this.#mesh = mesh;
         this.#meshTransfers = meshTransfers;
         this.#bible = bible;
+        this.#harnesses = harnesses;
         this.#secretRequests = secretRequests;
         this.#teammates = teammates;
         this.#userEnvironment = userEnvironment;
@@ -1937,6 +1978,13 @@ export class ApiModule implements AgentModule {
                     url.pathname.startsWith("/v0/provider-routes/"))
             ) {
                 await this.#handleProviderRoutes(ctx, request, response, url, this.#providerRoutes);
+                return;
+            }
+            if (
+                this.#harnesses !== undefined &&
+                (url.pathname === "/v0/harnesses" || url.pathname.startsWith("/v0/harnesses/"))
+            ) {
+                await this.#handleHarnesses(ctx, request, response, url, this.#harnesses);
                 return;
             }
             if (request.method === "GET" && url.pathname === "/v0/config/instructions") {
@@ -3509,6 +3557,83 @@ export class ApiModule implements AgentModule {
                               ) {
                                   this.#journal.append("config.updated", {});
                               }
+                          });
+                      }),
+                  ]),
+            ...(this.#harnesses === undefined
+                ? []
+                : [
+                      this.#harnesses.onCheckpointsUpdated((agentId, source) => {
+                          if (this.#closed) return;
+                          const harnesses = this.#harnesses;
+                          if (harnesses === undefined) return;
+                          const capture = this.#checkpointMutationCaptures.getStore();
+                          const matchedCapture =
+                              capture !== undefined &&
+                              capture.agentId === agentId &&
+                              capture.source === source
+                                  ? capture
+                                  : undefined;
+                          const mutationId =
+                              matchedCapture !== undefined
+                                  ? matchedCapture.mutationId
+                                  : this.#agentMutationId(agentId);
+                          let projected: AgentCheckpointSnapshot | undefined;
+                          const queued = this.#queueAgentWork(
+                              ctx,
+                              agentId,
+                              mutationId,
+                              async () => {
+                                  if (this.#closed) return;
+                                  if (
+                                      (await this.#agentSystem().config(ctx, agentId)) === undefined
+                                  ) {
+                                      return;
+                                  }
+                                  if (
+                                      (await this.#workspaceIdForAgent(ctx, agentId)) === undefined
+                                  ) {
+                                      return;
+                                  }
+                                  const snapshot = await this.#agentCheckpointSnapshot(
+                                      ctx,
+                                      agentId,
+                                      harnesses,
+                                  );
+                                  if (this.#closed) return;
+                                  this.#journal.append("agent.checkpoints.updated", {
+                                      agentId,
+                                      ...snapshot,
+                                  });
+                                  projected = snapshot;
+                              },
+                          ).then(() => projected);
+                          if (matchedCapture !== undefined) {
+                              matchedCapture.queued = queued;
+                              // Prevent unhandled rejections if the request errors before awaiting.
+                              void queued.catch(() => undefined);
+                          } else {
+                              void queued.catch((error: unknown) => {
+                                  ctx.log.warn(
+                                      "The API could not project an agent checkpoint update.",
+                                      { agentId, source },
+                                      error,
+                                  );
+                              });
+                          }
+                      }),
+                      this.#harnesses.onPlanUpdated((agentId, plan) => {
+                          if (this.#closed) return;
+                          this.#journal.appendOutsideMutation("agent.plan.updated", {
+                              agentId,
+                              plan: projectHarnessPlanUpdate(plan),
+                          });
+                      }),
+                      this.#harnesses.onDiffUpdated((agentId, diff) => {
+                          if (this.#closed) return;
+                          this.#journal.appendOutsideMutation("agent.diff.updated", {
+                              agentId,
+                              diff: projectHarnessTurnDiffUpdate(diff),
                           });
                       }),
                   ]),
@@ -5602,7 +5727,7 @@ export class ApiModule implements AgentModule {
             return true;
         }
         const action =
-            /^\/v0\/agents\/([a-z][a-z0-9]*)\/(send|actions|messages|question|abort|compact|read|archive|unarchive|reorder|subtask-reorder|draft|usage|mode|bootstrap|activity)$/.exec(
+            /^\/v0\/agents\/([a-z][a-z0-9]*)\/(send|actions|messages|question|abort|compact|capabilities|checkpoints|rewind|redo|fork|read|archive|unarchive|reorder|subtask-reorder|draft|usage|mode|bootstrap|activity)$/.exec(
                 url.pathname,
             );
         if (action !== null) {
@@ -5683,6 +5808,457 @@ export class ApiModule implements AgentModule {
                     ...(await this.#focusedAgentResponse(ctx, agentId)),
                     run: await this.#runResource(ctx, run),
                     message: this.#messageResource(this.#compactions.historyMessage(compaction)),
+                    cursor,
+                });
+                return true;
+            }
+            if (operation === "capabilities" && request.method === "GET") {
+                if (this.#harnesses === undefined) return false;
+                const harnesses = this.#harnesses;
+                await this.#requireAgent(ctx, agentId);
+                const [rawCapabilities, forkable] = await Promise.all([
+                    harnesses.capabilities(ctx, agentId),
+                    this.#canForkAgent(ctx, agentId),
+                ]);
+                const capabilities: HarnessAgentCapabilities = {
+                    ...rawCapabilities,
+                    fork: rawCapabilities.fork && forkable,
+                };
+                const rawPlan = harnesses.latestPlan(agentId);
+                const rawDiff = harnesses.latestDiff(agentId);
+                sendJson(response, 200, {
+                    capabilities,
+                    plan: rawPlan === undefined ? null : projectHarnessPlanUpdate(rawPlan),
+                    diff: rawDiff === undefined ? null : projectHarnessTurnDiffUpdate(rawDiff),
+                });
+                return true;
+            }
+            if (operation === "checkpoints" && request.method === "GET") {
+                if (this.#harnesses === undefined) return false;
+                const harnesses = this.#harnesses;
+                await this.#requireAgent(ctx, agentId);
+                const { checkpoints, branchState, forkable } = await ctx.inTx(async (txCtx) => {
+                    const [summaries, state, canFork] = await Promise.all([
+                        harnesses.checkpointSummaries(txCtx, agentId),
+                        harnesses.branchState(txCtx, agentId),
+                        this.#canForkAgent(txCtx, agentId),
+                    ]);
+                    return { checkpoints: summaries, branchState: state, forkable: canFork };
+                });
+                const activeTurnIndex =
+                    branchState !== undefined
+                        ? branchState.activeTurnIndex
+                        : (checkpoints.at(-1)?.turnIndex ?? -1);
+                const activeCheckpointId =
+                    branchState !== undefined
+                        ? (branchState.activeCheckpointId ?? null)
+                        : (checkpoints.at(-1)?.id ?? null);
+                const canRedo =
+                    branchState !== undefined &&
+                    (branchState.preRewindSnapshotTreeSha !== undefined ||
+                        branchState.redoTargetCheckpointId !== undefined);
+                sendJson(response, 200, {
+                    checkpoints: checkpoints.map((checkpoint) => ({
+                        ...checkpoint,
+                        canFork: checkpoint.canFork && forkable,
+                    })),
+                    activeTurnIndex,
+                    activeCheckpointId,
+                    canRedo,
+                });
+                return true;
+            }
+            if (operation === "rewind" && request.method === "POST") {
+                if (this.#harnesses === undefined) return false;
+                const harnesses = this.#harnesses;
+                await this.#requireAgent(ctx, agentId);
+                await this.#assertUserControlledAgent(ctx, agentId);
+                const body = await bodyAs(request, rewindAgentRequestSchema, "agent rewind");
+                const allCheckpoints = await harnesses.checkpoints(ctx, agentId, {
+                    includeRewound: true,
+                });
+                if (body.checkpointId !== undefined) {
+                    const matched = allCheckpoints.find(
+                        (checkpoint) => checkpoint.checkpointId === body.checkpointId,
+                    );
+                    if (matched === undefined) {
+                        throw notFound("The requested rewind checkpoint was not found.");
+                    }
+                    if (
+                        body.targetTurnIndex !== undefined &&
+                        matched.turnIndex !== body.targetTurnIndex
+                    ) {
+                        throw invalidRequest(
+                            "The target checkpoint ID and turn index do not match.",
+                        );
+                    }
+                } else if (body.targetTurnIndex !== undefined && body.targetTurnIndex >= 0) {
+                    const matched = allCheckpoints.find(
+                        (checkpoint) => checkpoint.turnIndex === body.targetTurnIndex,
+                    );
+                    if (matched === undefined) {
+                        throw notFound("The requested rewind checkpoint was not found.");
+                    }
+                }
+                const cursor = this.#journal.cursor();
+                if (body.dryRun === true) {
+                    const result = await harnesses.rewind(ctx, agentId, {
+                        ...(body.checkpointId === undefined
+                            ? {}
+                            : { targetCheckpointId: body.checkpointId }),
+                        ...(body.targetTurnIndex === undefined
+                            ? {}
+                            : { targetTurnIndex: body.targetTurnIndex }),
+                        scope: body.scope,
+                        dryRun: true,
+                    });
+                    const snapshot = await this.#agentCheckpointSnapshot(ctx, agentId, harnesses);
+                    sendJson(response, 200, { result, ...snapshot, cursor });
+                    return true;
+                }
+                if ((await this.#activeRunId(ctx, agentId)) !== undefined) {
+                    throw new ApiError(
+                        409,
+                        "conflict",
+                        "Cannot rewind while the agent is actively running a turn.",
+                    );
+                }
+                const capture: {
+                    readonly agentId: string;
+                    readonly source: "rewind";
+                    readonly mutationId: string | undefined;
+                    queued?: Promise<AgentCheckpointSnapshot | undefined>;
+                } = {
+                    agentId,
+                    source: "rewind",
+                    mutationId: body.mutationId,
+                };
+                let result;
+                try {
+                    result = await this.#withMutationId(
+                        body.mutationId,
+                        async () =>
+                            await this.#checkpointMutationCaptures.run(
+                                capture,
+                                async () =>
+                                    await harnesses.rewind(ctx, agentId, {
+                                        ...(body.checkpointId === undefined
+                                            ? {}
+                                            : { targetCheckpointId: body.checkpointId }),
+                                        ...(body.targetTurnIndex === undefined
+                                            ? {}
+                                            : { targetTurnIndex: body.targetTurnIndex }),
+                                        scope: body.scope,
+                                        dryRun: false,
+                                    }),
+                            ),
+                    );
+                } catch (error: unknown) {
+                    if (capture.queued !== undefined) {
+                        await capture.queued.catch((projectionError: unknown) => {
+                            ctx.log.warn(
+                                "The API could not project a rewind recovery checkpoint update.",
+                                { agentId },
+                                projectionError,
+                            );
+                        });
+                    }
+                    if (error instanceof AgentBusyError) {
+                        throw new ApiError(409, "conflict", error.message);
+                    }
+                    if (error instanceof HarnessError) {
+                        throw harnessApiError(error);
+                    }
+                    throw error;
+                }
+                if (!result.ok) {
+                    if (capture.queued !== undefined) {
+                        await capture.queued.catch((projectionError: unknown) => {
+                            ctx.log.warn(
+                                "The API could not project a rewind recovery checkpoint update.",
+                                { agentId },
+                                projectionError,
+                            );
+                        });
+                    }
+                    throw new ApiError(
+                        409,
+                        "conflict",
+                        result.error ?? "The agent could not be rewound.",
+                    );
+                }
+                const snapshot = await this.#resolveCapturedCheckpointSnapshot(
+                    ctx,
+                    agentId,
+                    harnesses,
+                    capture,
+                    body.mutationId,
+                );
+                sendJson(response, 200, { result, ...snapshot, cursor });
+                return true;
+            }
+            if (operation === "redo" && request.method === "POST") {
+                if (this.#harnesses === undefined) return false;
+                const harnesses = this.#harnesses;
+                await this.#requireAgent(ctx, agentId);
+                await this.#assertUserControlledAgent(ctx, agentId);
+                const body = await optionalBodyAs(
+                    request,
+                    redoAgentRequestSchema,
+                    "agent redo",
+                    MAX_JSON_BODY_BYTES,
+                );
+                if ((await this.#activeRunId(ctx, agentId)) !== undefined) {
+                    throw new ApiError(
+                        409,
+                        "conflict",
+                        "Cannot redo while the agent is actively running a turn.",
+                    );
+                }
+                const cursor = this.#journal.cursor();
+                const capture: {
+                    readonly agentId: string;
+                    readonly source: "redo";
+                    readonly mutationId: string | undefined;
+                    queued?: Promise<AgentCheckpointSnapshot | undefined>;
+                } = {
+                    agentId,
+                    source: "redo",
+                    mutationId: body.mutationId,
+                };
+                let result;
+                try {
+                    result = await this.#withMutationId(
+                        body.mutationId,
+                        async () =>
+                            await this.#checkpointMutationCaptures.run(
+                                capture,
+                                async () => await harnesses.redo(ctx, agentId),
+                            ),
+                    );
+                } catch (error: unknown) {
+                    if (capture.queued !== undefined) {
+                        await capture.queued.catch((projectionError: unknown) => {
+                            ctx.log.warn(
+                                "The API could not project a redo recovery checkpoint update.",
+                                { agentId },
+                                projectionError,
+                            );
+                        });
+                    }
+                    if (error instanceof AgentBusyError) {
+                        throw new ApiError(409, "conflict", error.message);
+                    }
+                    if (error instanceof HarnessError) {
+                        throw harnessApiError(error);
+                    }
+                    throw error;
+                }
+                if (!result.ok) {
+                    if (capture.queued !== undefined) {
+                        await capture.queued.catch((projectionError: unknown) => {
+                            ctx.log.warn(
+                                "The API could not project a redo recovery checkpoint update.",
+                                { agentId },
+                                projectionError,
+                            );
+                        });
+                    }
+                    throw new ApiError(409, "conflict", result.error ?? "Nothing to redo.");
+                }
+                const snapshot = await this.#resolveCapturedCheckpointSnapshot(
+                    ctx,
+                    agentId,
+                    harnesses,
+                    capture,
+                    body.mutationId,
+                );
+                sendJson(response, 200, { result, ...snapshot, cursor });
+                return true;
+            }
+            if (operation === "fork" && request.method === "POST") {
+                if (this.#harnesses === undefined) return false;
+                const harnesses = this.#harnesses;
+                await this.#requireAgent(ctx, agentId);
+                await this.#assertUserControlledAgent(ctx, agentId);
+                if (
+                    (await this.#bots.forAgent(ctx, agentId)) !== undefined ||
+                    (await this.#tasks?.forAgent(ctx, agentId)) !== undefined ||
+                    (await this.#surfaces?.chatForAgent(ctx, agentId)) !== undefined
+                ) {
+                    throw new ApiError(
+                        409,
+                        "conflict",
+                        "Bot, task, and Surface chat agents cannot be forked.",
+                    );
+                }
+                if ((await this.#agentSystem().parentOf(ctx, agentId)) !== null) {
+                    throw new ApiError(
+                        409,
+                        "conflict",
+                        "Subtasks and child agents cannot be forked.",
+                    );
+                }
+                const body = await optionalBodyAs(
+                    request,
+                    forkAgentRequestSchema,
+                    "agent fork",
+                    MAX_JSON_BODY_BYTES,
+                );
+                if (body.upToCheckpointId !== undefined || body.upToTurnIndex !== undefined) {
+                    const allCheckpoints = await harnesses.checkpoints(ctx, agentId, {
+                        includeRewound: true,
+                    });
+                    if (body.upToCheckpointId !== undefined) {
+                        const matched = allCheckpoints.find(
+                            (checkpoint) => checkpoint.checkpointId === body.upToCheckpointId,
+                        );
+                        if (matched === undefined) {
+                            throw notFound("The requested fork checkpoint was not found.");
+                        }
+                        if (
+                            body.upToTurnIndex !== undefined &&
+                            matched.turnIndex !== body.upToTurnIndex
+                        ) {
+                            throw invalidRequest(
+                                "The fork checkpoint ID and turn index do not match.",
+                            );
+                        }
+                        if (matched.isRewound) {
+                            throw new ApiError(
+                                409,
+                                "conflict",
+                                "The requested fork checkpoint is already rewound.",
+                            );
+                        }
+                    } else if (body.upToTurnIndex !== undefined) {
+                        const matched = allCheckpoints.find(
+                            (checkpoint) => checkpoint.turnIndex === body.upToTurnIndex,
+                        );
+                        if (matched === undefined) {
+                            throw notFound("The requested fork checkpoint was not found.");
+                        }
+                        if (matched.isRewound) {
+                            throw new ApiError(
+                                409,
+                                "conflict",
+                                "The requested fork checkpoint is already rewound.",
+                            );
+                        }
+                    }
+                }
+                const childWorkspaceId = this.#config.configuration.values.features.workspaces
+                    ? await this.#workspaces.workspaceForAgent(ctx, agentId)
+                    : undefined;
+                const project =
+                    childWorkspaceId === undefined
+                        ? await this.#projects.projectForAgent(ctx, agentId)
+                        : undefined;
+                const targetWorkspaceId = childWorkspaceId ?? project?.id;
+                if (targetWorkspaceId === undefined) {
+                    throw new ApiError(409, "conflict", "The workspace is not available.");
+                }
+                const ownership = await this.#resolveWorkspaceScope(ctx, targetWorkspaceId);
+                if (
+                    ownership.botId !== undefined ||
+                    ownership.taskId !== undefined ||
+                    ownership.surfaceId !== undefined
+                ) {
+                    throw new ApiError(
+                        409,
+                        "conflict",
+                        "Bot, task, and Surface chat agents cannot be forked.",
+                    );
+                }
+                let prepared;
+                try {
+                    prepared = await harnesses.prepareFork(ctx, agentId, {
+                        ...(body.upToCheckpointId === undefined
+                            ? {}
+                            : { upToCheckpointId: body.upToCheckpointId }),
+                        ...(body.upToTurnIndex === undefined
+                            ? {}
+                            : { upToTurnIndex: body.upToTurnIndex }),
+                        ...(body.title === undefined ? {} : { title: body.title }),
+                    });
+                } catch (error: unknown) {
+                    if (error instanceof HarnessError) {
+                        throw harnessApiError(error);
+                    }
+                    throw error;
+                }
+                const cursor = this.#journal.cursor();
+                let forked;
+                try {
+                    forked = await this.#withMutationId(
+                        body.mutationId,
+                        async () =>
+                            await ctx.inTx(async (txCtx) => {
+                                const committed = await harnesses.commitFork(txCtx, prepared);
+                                if (ownership.childWorkspaceId === undefined) {
+                                    await this.#projects.attachAgent(
+                                        txCtx,
+                                        ownership.projectId,
+                                        committed.agentId,
+                                    );
+                                } else {
+                                    await this.#workspaces.attachAgent(
+                                        txCtx,
+                                        ownership.childWorkspaceId,
+                                        committed.agentId,
+                                    );
+                                }
+                                return committed;
+                            }),
+                    );
+                } catch (error: unknown) {
+                    if (error instanceof HarnessError) {
+                        throw harnessApiError(error);
+                    }
+                    throw error;
+                }
+                await harnesses
+                    .primeForkLedger(prepared, forked.agentId)
+                    .catch((error: unknown) => {
+                        ctx.log.warn(
+                            "The forked agent's native session ledger could not be written; next turn will replay canonical context.",
+                            { agentId: forked.agentId },
+                            error,
+                        );
+                    });
+                const slashCommands = await this.#withMutationId(
+                    body.mutationId,
+                    async () =>
+                        await this.#slashCommands
+                            .catalog(ctx, forked.agentId)
+                            .catch((error: unknown) => {
+                                ctx.log.warn(
+                                    "The forked agent's slash commands could not be loaded.",
+                                    {},
+                                    error,
+                                );
+                                return [];
+                            }),
+                );
+                await this.#queueAgentWork(ctx, forked.agentId, undefined, async () => undefined);
+                const agent = await this.#requireAgentResource(ctx, forked.agentId);
+                if (!this.#announcedAgentCreations.has(forked.agentId)) {
+                    boundedAdd(
+                        this.#announcedAgentCreations,
+                        forked.agentId,
+                        MAX_ANNOUNCED_AGENT_CREATIONS,
+                    );
+                    await this.#withMutationId(body.mutationId, async () => {
+                        this.#journal.append("agent.created", { agent });
+                    });
+                }
+                sendJson(response, 201, {
+                    agent,
+                    profiles: requestProfilesForAgent(forked.agentId),
+                    slashCommands,
+                    nativeSessionId: forked.nativeSessionId ?? null,
+                    inheritsFileHistory: forked.inheritsFileHistory,
+                    upToCheckpointId: forked.upToCheckpointId ?? null,
                     cursor,
                 });
                 return true;
@@ -10524,6 +11100,509 @@ export class ApiModule implements AgentModule {
         }
     }
 
+    /** The routes under `/v0/harnesses`; see "External harness sessions" in API.md. */
+    async #handleHarnesses(
+        ctx: Context,
+        request: IncomingMessage,
+        response: ServerResponse,
+        url: URL,
+        harnesses: HarnessesModule,
+    ): Promise<void> {
+        if (url.pathname === "/v0/harnesses") {
+            if (request.method !== "GET") {
+                throw new ApiError(405, "method_not_allowed", "Method not allowed.");
+            }
+            const entries = harnesses.listHarnesses();
+            sendJson(response, 200, {
+                harnesses: this.#team.enabled
+                    ? entries.map((entry) => ({ ...entry, externalSessions: false }))
+                    : [...entries],
+            });
+            return;
+        }
+        if (this.#team.enabled) {
+            throw unsupported("External harness sessions are unavailable in team mode.");
+        }
+        const listMatch = /^\/v0\/harnesses\/([^/]+)\/external-sessions$/u.exec(url.pathname);
+        if (listMatch !== null) {
+            if (request.method !== "GET") {
+                throw new ApiError(405, "method_not_allowed", "Method not allowed.");
+            }
+            const harnessId = decodePathSegment(listMatch[1]!, "harness ID");
+            if (!Value.Check(harnessRouteIdSchema, harnessId)) {
+                throw invalidRequest("The harness ID is invalid.");
+            }
+            const query = parseExternalSessionsListQuery(url);
+            let result;
+            try {
+                result = await harnesses.listExternalSessions(ctx, harnessId, query);
+            } catch (error: unknown) {
+                if (error instanceof HarnessError) throw harnessApiError(error);
+                throw error;
+            }
+            sendJson(response, 200, {
+                sessions: [...result.sessions],
+                nextCursor: result.nextCursor ?? null,
+            });
+            return;
+        }
+        const importMatch = /^\/v0\/harnesses\/([^/]+)\/external-sessions\/([^/]+)\/import$/u.exec(
+            url.pathname,
+        );
+        if (importMatch !== null) {
+            if (request.method !== "POST") {
+                throw new ApiError(405, "method_not_allowed", "Method not allowed.");
+            }
+            const harnessId = decodePathSegment(importMatch[1]!, "harness ID");
+            if (!Value.Check(harnessRouteIdSchema, harnessId)) {
+                throw invalidRequest("The harness ID is invalid.");
+            }
+            const sessionId = decodePathSegment(importMatch[2]!, "external session ID");
+            if (!Value.Check(externalSessionIdParamSchema, sessionId)) {
+                throw invalidRequest("The external session ID is invalid.");
+            }
+            const body = await optionalBodyAs(
+                request,
+                importExternalHarnessSessionBodySchema,
+                "external session import",
+                MAX_JSON_BODY_BYTES,
+            );
+            let explicitOwnership:
+                | {
+                      readonly workspaceId: string;
+                      readonly childWorkspaceId?: string;
+                      readonly docker?: { readonly image: string };
+                      readonly projectId: string;
+                      readonly root: string;
+                      readonly runnerId?: string;
+                  }
+                | undefined;
+            if (body.workspaceId !== undefined) {
+                const resolved = await this.#resolveWorkspaceScope(ctx, body.workspaceId);
+                if (
+                    resolved.botId !== undefined ||
+                    resolved.taskId !== undefined ||
+                    resolved.surfaceId !== undefined
+                ) {
+                    throw new ApiError(
+                        409,
+                        "conflict",
+                        "External sessions cannot be imported into a bot, task, or Surface chat workspace.",
+                    );
+                }
+                if (resolved.runnerId !== undefined) {
+                    throw new ApiError(
+                        409,
+                        "conflict",
+                        "External session import requires a local workspace.",
+                    );
+                }
+                explicitOwnership = {
+                    workspaceId: body.workspaceId,
+                    ...(resolved.childWorkspaceId === undefined
+                        ? {}
+                        : { childWorkspaceId: resolved.childWorkspaceId }),
+                    ...(resolved.docker === undefined ? {} : { docker: resolved.docker }),
+                    projectId: resolved.projectId,
+                    root: resolved.root,
+                };
+            }
+            let prepared;
+            try {
+                prepared = await harnesses.prepareExternalSessionImport(ctx, harnessId, sessionId, {
+                    ...(body.providerId === undefined ? {} : { providerId: body.providerId }),
+                    ...(body.cwd === undefined ? {} : { cwd: body.cwd }),
+                    ...(explicitOwnership === undefined
+                        ? {}
+                        : {
+                              allowedRoots: [explicitOwnership.root],
+                              defaultCwd: explicitOwnership.root,
+                          }),
+                    ...(body.model === undefined ? {} : { model: body.model }),
+                    ...(body.title === undefined ? {} : { title: body.title }),
+                });
+            } catch (error: unknown) {
+                if (error instanceof HarnessError) throw harnessApiError(error);
+                throw error;
+            }
+            const cursor = this.#journal.cursor();
+            const target =
+                explicitOwnership ??
+                (await this.#withMutationId(
+                    body.mutationId,
+                    async () =>
+                        await this.#resolveImportTargetOwnership(ctx, prepared.canonicalCwd),
+                ));
+            let initialLastMode: Record<string, unknown> | undefined;
+            if (body.model !== undefined) {
+                const matchedModel = this.#config.models.find(
+                    (model) =>
+                        model.id === body.model &&
+                        (body.providerId === undefined
+                            ? this.#config.harnessOf(model.providerId, model.id) === harnessId
+                            : model.providerId === body.providerId),
+                );
+                if (matchedModel !== undefined) {
+                    initialLastMode = {
+                        providerId: matchedModel.providerId,
+                        modelId: matchedModel.id,
+                        effort: matchedModel.defaultEffort,
+                        serviceTier: null,
+                        permissionMode: this.#config.configuration.values.defaults.permissionMode,
+                    };
+                }
+            }
+            const now = Date.now();
+            const extraConfig: HarnessImportedAgentConfig = {
+                provenance: { createdAt: now },
+                environment:
+                    this.#runners === undefined
+                        ? { ...currentAgentEnvironment(), workingDirectory: prepared.canonicalCwd }
+                        : this.#runners.environment(target.runnerId, prepared.canonicalCwd),
+                compute: {
+                    ...(target.docker === undefined ? {} : { docker: target.docker }),
+                    secretScope: {
+                        projectId: target.projectId,
+                        workspaceId: target.workspaceId,
+                    },
+                },
+                metadata: {
+                    ...(initialLastMode === undefined ? {} : { lastMode: initialLastMode }),
+                    updatedAt: now,
+                    version: 1,
+                },
+            };
+            let imported;
+            try {
+                imported = await this.#withMutationId(
+                    body.mutationId,
+                    async () =>
+                        await ctx.inTx(async (txCtx) => {
+                            const committed = await harnesses.commitExternalSessionImport(
+                                txCtx,
+                                prepared,
+                                extraConfig,
+                            );
+                            if (target.childWorkspaceId === undefined) {
+                                await this.#projects.attachAgent(
+                                    txCtx,
+                                    target.projectId,
+                                    committed.agentId,
+                                );
+                            } else {
+                                await this.#workspaces.attachAgent(
+                                    txCtx,
+                                    target.childWorkspaceId,
+                                    committed.agentId,
+                                );
+                            }
+                            return committed;
+                        }),
+                );
+            } catch (error: unknown) {
+                if (error instanceof HarnessError) throw harnessApiError(error);
+                throw error;
+            }
+            try {
+                await harnesses.primeExternalSessionLedger(prepared, imported.agentId);
+            } catch (error: unknown) {
+                try {
+                    await this.#agentSystem().erase(ctx, imported.agentId);
+                } catch {
+                    // Best-effort cleanup of the newly created agent if ledger priming fails.
+                }
+                throw error;
+            }
+            const slashCommands = await this.#withMutationId(
+                body.mutationId,
+                async () =>
+                    await this.#slashCommands
+                        .catalog(ctx, imported.agentId)
+                        .catch((error: unknown) => {
+                            ctx.log.warn(
+                                "The imported agent's slash commands could not be loaded.",
+                                {},
+                                error,
+                            );
+                            return [];
+                        }),
+            );
+            await this.#queueAgentWork(ctx, imported.agentId, undefined, async () => undefined);
+            const agent = await this.#requireAgentResource(ctx, imported.agentId);
+            if (!this.#announcedAgentCreations.has(imported.agentId)) {
+                boundedAdd(
+                    this.#announcedAgentCreations,
+                    imported.agentId,
+                    MAX_ANNOUNCED_AGENT_CREATIONS,
+                );
+                await this.#withMutationId(body.mutationId, async () => {
+                    this.#journal.append("agent.created", { agent });
+                });
+            }
+            sendJson(response, 201, {
+                agent,
+                profiles: requestProfilesForAgent(imported.agentId),
+                slashCommands,
+                summary: imported.summary,
+                messageCount: imported.messageCount,
+                cursor,
+            });
+            return;
+        }
+        throw notFound("Route not found.");
+    }
+
+    async #resolveImportTargetOwnership(
+        ctx: Context,
+        canonicalCwd: string,
+    ): Promise<{
+        readonly workspaceId: string;
+        readonly childWorkspaceId?: string;
+        readonly docker?: { readonly image: string };
+        readonly projectId: string;
+        readonly root: string;
+        readonly runnerId?: string;
+    }> {
+        if (this.#config.configuration.values.features.workspaces) {
+            const existingWorkspace = await this.#workspaces.getByPath(ctx, canonicalCwd);
+            if (existingWorkspace !== undefined) {
+                const resolved = await this.#resolveWorkspaceScope(ctx, existingWorkspace.id);
+                if (
+                    resolved.botId !== undefined ||
+                    resolved.taskId !== undefined ||
+                    resolved.surfaceId !== undefined
+                ) {
+                    throw new ApiError(
+                        409,
+                        "conflict",
+                        "External sessions cannot be imported into a bot, task, or Surface chat workspace.",
+                    );
+                }
+                if (resolved.runnerId !== undefined) {
+                    throw new ApiError(
+                        409,
+                        "conflict",
+                        "External session import requires a local workspace.",
+                    );
+                }
+                return {
+                    workspaceId: existingWorkspace.id,
+                    ...(resolved.childWorkspaceId === undefined
+                        ? {}
+                        : { childWorkspaceId: resolved.childWorkspaceId }),
+                    ...(resolved.docker === undefined ? {} : { docker: resolved.docker }),
+                    projectId: resolved.projectId,
+                    root: resolved.root,
+                };
+            }
+        }
+        const existingProject = await this.#projects.getByPath(ctx, canonicalCwd);
+        if (existingProject !== undefined) {
+            if (existingProject.status !== "active") {
+                throw new ApiError(
+                    409,
+                    "conflict",
+                    "The project for this working directory is not active.",
+                );
+            }
+            const resolved = await this.#resolveWorkspaceScope(ctx, existingProject.id);
+            if (
+                resolved.botId !== undefined ||
+                resolved.taskId !== undefined ||
+                resolved.surfaceId !== undefined
+            ) {
+                throw new ApiError(
+                    409,
+                    "conflict",
+                    "External sessions cannot be imported into a bot, task, or Surface chat workspace.",
+                );
+            }
+            if (resolved.runnerId !== undefined) {
+                throw new ApiError(
+                    409,
+                    "conflict",
+                    "External session import requires a local workspace.",
+                );
+            }
+            return {
+                workspaceId: existingProject.id,
+                ...(resolved.childWorkspaceId === undefined
+                    ? {}
+                    : { childWorkspaceId: resolved.childWorkspaceId }),
+                ...(resolved.docker === undefined ? {} : { docker: resolved.docker }),
+                projectId: resolved.projectId,
+                root: resolved.root,
+            };
+        }
+        if (this.#runners?.defaultRunnerId !== undefined) {
+            throw new ApiError(
+                409,
+                "conflict",
+                "External session import requires a local workspace.",
+            );
+        }
+        const registered = await this.#projects.register(ctx, { path: canonicalCwd });
+        const resolved = await this.#resolveWorkspaceScope(ctx, registered.id);
+        if (resolved.runnerId !== undefined) {
+            throw new ApiError(
+                409,
+                "conflict",
+                "External session import requires a local workspace.",
+            );
+        }
+        return {
+            workspaceId: registered.id,
+            ...(resolved.childWorkspaceId === undefined
+                ? {}
+                : { childWorkspaceId: resolved.childWorkspaceId }),
+            ...(resolved.docker === undefined ? {} : { docker: resolved.docker }),
+            projectId: resolved.projectId,
+            root: resolved.root,
+        };
+    }
+
+    async #resolveCapturedCheckpointSnapshot(
+        ctx: Context,
+        agentId: string,
+        harnesses: HarnessesModule,
+        capture: { readonly queued?: Promise<AgentCheckpointSnapshot | undefined> },
+        mutationId: string | undefined,
+    ): Promise<AgentCheckpointSnapshot> {
+        if (capture.queued !== undefined) {
+            const snapshot = await capture.queued;
+            if (snapshot !== undefined) return snapshot;
+            if (this.#closed) {
+                throw new ApiError(503, "draining", "Happy Agent is shutting down.");
+            }
+            if ((await this.#agentSystem().config(ctx, agentId)) === undefined) {
+                throw notFound("The agent was not found.");
+            }
+            throw new ApiError(409, "conflict", "The workspace is not available.");
+        }
+        if (this.#closed) {
+            throw new ApiError(503, "draining", "Happy Agent is shutting down.");
+        }
+        let snapshot: AgentCheckpointSnapshot | undefined;
+        await this.#queueAgentWork(ctx, agentId, mutationId, async () => {
+            if (this.#closed) return;
+            if ((await this.#agentSystem().config(ctx, agentId)) === undefined) {
+                return;
+            }
+            if ((await this.#workspaceIdForAgent(ctx, agentId)) === undefined) {
+                return;
+            }
+            const projected = await this.#agentCheckpointSnapshot(ctx, agentId, harnesses);
+            if (this.#closed) return;
+            this.#journal.append("agent.checkpoints.updated", {
+                agentId,
+                ...projected,
+            });
+            snapshot = projected;
+        });
+        if (snapshot !== undefined) return snapshot;
+        if (this.#closed) {
+            throw new ApiError(503, "draining", "Happy Agent is shutting down.");
+        }
+        if ((await this.#agentSystem().config(ctx, agentId)) === undefined) {
+            throw notFound("The agent was not found.");
+        }
+        throw new ApiError(409, "conflict", "The workspace is not available.");
+    }
+
+    /** Whether `POST /v0/agents/:agentId/fork` would accept `agentId` under current state. */
+    async #canForkAgent(ctx: Context, agentId: string): Promise<boolean> {
+        const agents = this.#agentSystem();
+        const config = await agents.config(ctx, agentId);
+        if (config === undefined || typeof config.metadata?.["archivedAt"] === "number") {
+            return false;
+        }
+        if ((await agents.parentOf(ctx, agentId)) !== null) {
+            return false;
+        }
+        if (
+            (await this.#bots.forAgent(ctx, agentId)) !== undefined ||
+            (await this.#tasks?.forAgent(ctx, agentId)) !== undefined ||
+            (await this.#surfaces?.chatForAgent(ctx, agentId)) !== undefined
+        ) {
+            return false;
+        }
+        const childWorkspaceId = this.#config.configuration.values.features.workspaces
+            ? await this.#workspaces.workspaceForAgent(ctx, agentId)
+            : undefined;
+        const project =
+            childWorkspaceId === undefined
+                ? await this.#projects.projectForAgent(ctx, agentId)
+                : undefined;
+        const targetWorkspaceId = childWorkspaceId ?? project?.id;
+        if (targetWorkspaceId === undefined) {
+            return false;
+        }
+        try {
+            const ownership = await this.#resolveWorkspaceScope(ctx, targetWorkspaceId);
+            if (
+                ownership.botId !== undefined ||
+                ownership.taskId !== undefined ||
+                ownership.surfaceId !== undefined
+            ) {
+                return false;
+            }
+        } catch (error: unknown) {
+            if (error instanceof ApiError && (error.status === 404 || error.status === 409)) {
+                return false;
+            }
+            throw error;
+        }
+        return true;
+    }
+
+    async #agentCheckpointSnapshot(
+        ctx: Context,
+        agentId: string,
+        harnesses: HarnessesModule,
+    ): Promise<AgentCheckpointSnapshot> {
+        const { checkpoints, branchState, capabilities, forkable } = await ctx.inTx(
+            async (txCtx) => {
+                const [summaries, state, caps, canFork] = await Promise.all([
+                    harnesses.checkpointSummaries(txCtx, agentId),
+                    harnesses.branchState(txCtx, agentId),
+                    harnesses.capabilities(txCtx, agentId),
+                    this.#canForkAgent(txCtx, agentId),
+                ]);
+                return {
+                    checkpoints: summaries,
+                    branchState: state,
+                    capabilities: caps,
+                    forkable: canFork,
+                };
+            },
+        );
+        const activeTurnIndex =
+            branchState !== undefined
+                ? branchState.activeTurnIndex
+                : (checkpoints.at(-1)?.turnIndex ?? -1);
+        const activeCheckpointId =
+            branchState !== undefined
+                ? (branchState.activeCheckpointId ?? null)
+                : (checkpoints.at(-1)?.id ?? null);
+        const canRedo =
+            branchState !== undefined &&
+            (branchState.preRewindSnapshotTreeSha !== undefined ||
+                branchState.redoTargetCheckpointId !== undefined);
+        return {
+            checkpoints: checkpoints.map((checkpoint) => ({
+                ...checkpoint,
+                canFork: checkpoint.canFork && forkable,
+            })),
+            activeTurnIndex,
+            activeCheckpointId,
+            canRedo,
+            capabilities: {
+                ...capabilities,
+                fork: capabilities.fork && forkable,
+            },
+        };
+    }
+
     async #withMutationId<Value>(
         mutationId: string | undefined,
         operation: () => Promise<Value>,
@@ -11647,6 +12726,7 @@ export class ApiModule implements AgentModule {
                     ? {}
                     : { meshTransfers: true }),
                 ...(this.#bible === undefined || this.#team.enabled ? {} : { bible: true }),
+                ...(this.#harnesses === undefined ? {} : { harnesses: true }),
                 dailyUsage: true,
             },
             version: {
@@ -13252,3 +14332,93 @@ function isGitPath(path: string): boolean {
     return first === ".git";
 }
 // --- bible: end ---
+
+function harnessApiError(error: HarnessError): ApiError {
+    if (error.code === "not_found") return notFound(error.message);
+    if (error.code === "unsupported") return unsupported(error.message);
+    if (error.code === "forbidden") return new ApiError(403, "forbidden", error.message);
+    if (error.code === "conflict") return new ApiError(409, "conflict", error.message);
+    return invalidRequest(error.message);
+}
+
+function parseExternalSessionsListQuery(url: URL): ListExternalHarnessSessionsQuery {
+    const allowed = new Set(["cwd", "cursor", "limit", "providerId"]);
+    const raw: Record<string, unknown> = {};
+    for (const key of new Set(url.searchParams.keys())) {
+        const values = url.searchParams.getAll(key);
+        if (!allowed.has(key) || values.length > 1) {
+            throw invalidRequest("The external sessions query is invalid.");
+        }
+        const value = values[0]!;
+        if (key === "limit") {
+            if (!/^[1-9][0-9]{0,3}$/.test(value)) {
+                throw invalidRequest("The external sessions limit must be a positive integer.");
+            }
+            raw["limit"] = Number(value);
+        } else {
+            raw[key] = value;
+        }
+    }
+    if (!Value.Check(listExternalHarnessSessionsQuerySchema, raw)) {
+        throw invalidRequest("The external sessions query is invalid.");
+    }
+    return raw;
+}
+
+function projectHarnessPlanUpdate(plan: {
+    readonly planId?: string | undefined;
+    readonly turnId?: string | undefined;
+    readonly explanation?: string | undefined;
+    readonly removed?: boolean | undefined;
+    readonly entries: ReadonlyArray<{
+        readonly id?: string | undefined;
+        readonly content: string;
+        readonly status: "pending" | "in_progress" | "completed";
+        readonly priority?: "low" | "medium" | "high" | undefined;
+    }>;
+}): HarnessPlanUpdate {
+    const planId =
+        typeof plan.planId === "string" && plan.planId.length > 0
+            ? plan.planId.slice(0, MAX_HARNESS_NATIVE_ID_LENGTH)
+            : undefined;
+    const turnId =
+        typeof plan.turnId === "string" && plan.turnId.length > 0
+            ? plan.turnId.slice(0, MAX_HARNESS_NATIVE_ID_LENGTH)
+            : undefined;
+    const explanation =
+        typeof plan.explanation === "string"
+            ? plan.explanation.slice(0, MAX_HARNESS_PLAN_TEXT_LENGTH)
+            : undefined;
+    return {
+        ...(planId === undefined ? {} : { planId }),
+        ...(turnId === undefined ? {} : { turnId }),
+        ...(explanation === undefined ? {} : { explanation }),
+        ...(plan.removed === undefined ? {} : { removed: plan.removed }),
+        entries: plan.entries.slice(0, MAX_HARNESS_PLAN_ENTRIES).map((entry) => {
+            const id =
+                typeof entry.id === "string" && entry.id.length > 0
+                    ? entry.id.slice(0, MAX_HARNESS_NATIVE_ID_LENGTH)
+                    : undefined;
+            return {
+                ...(id === undefined ? {} : { id }),
+                content: entry.content.slice(0, MAX_HARNESS_PLAN_TEXT_LENGTH),
+                status: entry.status,
+                ...(entry.priority === undefined ? {} : { priority: entry.priority }),
+            };
+        }),
+    };
+}
+
+function projectHarnessTurnDiffUpdate(diff: {
+    readonly turnId?: string | undefined;
+    readonly diff: string;
+}): HarnessTurnDiffUpdate {
+    const turnId =
+        typeof diff.turnId === "string" && diff.turnId.length > 0
+            ? diff.turnId.slice(0, MAX_HARNESS_NATIVE_ID_LENGTH)
+            : undefined;
+    return {
+        ...(turnId === undefined ? {} : { turnId }),
+        diff: diff.diff.slice(0, MAX_HARNESS_DIFF_LENGTH),
+    };
+}

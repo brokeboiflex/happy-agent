@@ -218,6 +218,78 @@ describe("Agent Database SQLite concurrency", () => {
         }
     });
 
+    it("keeps the database slot through deterministic post-rollback cleanup and keeps committed/rolledBack mutually exclusive", async () => {
+        const directory = await createTestDirectory();
+        const opened = await openAgentSQLiteDatabase(join(directory, "agent.sqlite"));
+        const rolledBack = deferred<void>();
+        const releaseRollback = deferred<void>();
+        let rootStarted = false;
+        let committedCalled = false;
+        let rolledBackCalled = false;
+        try {
+            const transaction = opened.transaction(
+                async () => {
+                    throw new Error("rollback probe");
+                },
+                async () => {
+                    committedCalled = true;
+                },
+                async () => {
+                    rolledBackCalled = true;
+                    rolledBack.resolve();
+                    await releaseRollback.promise;
+                },
+            );
+            await rolledBack.promise;
+            const root = opened.operation(opened.database, async () => {
+                rootStarted = true;
+            });
+
+            expect(rootStarted).toBe(false);
+            releaseRollback.resolve();
+            await expect(transaction).rejects.toThrow("rollback probe");
+            await root;
+            expect(rootStarted).toBe(true);
+            expect(rolledBackCalled).toBe(true);
+            expect(committedCalled).toBe(false);
+
+            // On commit, committed runs and rolledBack does not.
+            committedCalled = false;
+            rolledBackCalled = false;
+            await expect(
+                opened.transaction(
+                    async () => "ok",
+                    async () => {
+                        committedCalled = true;
+                    },
+                    async () => {
+                        rolledBackCalled = true;
+                    },
+                ),
+            ).resolves.toBe("ok");
+            expect(committedCalled).toBe(true);
+            expect(rolledBackCalled).toBe(false);
+
+            // Even if committed itself throws after DB commit, rolledBack never runs.
+            rolledBackCalled = false;
+            await expect(
+                opened.transaction(
+                    async () => "ok",
+                    async () => {
+                        throw new Error("post-commit failure");
+                    },
+                    async () => {
+                        rolledBackCalled = true;
+                    },
+                ),
+            ).rejects.toThrow("post-commit failure");
+            expect(rolledBackCalled).toBe(false);
+        } finally {
+            releaseRollback.resolve();
+            await opened.close();
+        }
+    });
+
     it("does not lend a database slot to an independent child lifetime", async () => {
         const directory = await createTestDirectory();
         const opened = await openAgentSQLiteDatabase(join(directory, "agent.sqlite"));
@@ -240,6 +312,42 @@ describe("Agent Database SQLite concurrency", () => {
             expect(childStarted).toBe(true);
         } finally {
             releaseParent.resolve();
+            await opened.close();
+        }
+    });
+
+    it("queues independent operations and transactions started via outsideAgentDatabaseOperation inside an active transaction", async () => {
+        const directory = await createTestDirectory();
+        const opened = await openAgentSQLiteDatabase(join(directory, "agent.sqlite"));
+        const releaseTx = deferred<void>();
+        let childOpStarted = false;
+        let childTxStarted = false;
+        let childOpPromise!: Promise<void>;
+        let childTxPromise!: Promise<void>;
+        try {
+            const parent = opened.transaction(async () => {
+                childOpPromise = outsideAgentDatabaseOperation(() =>
+                    opened.operation(opened.database, async () => {
+                        childOpStarted = true;
+                    }),
+                );
+                childTxPromise = outsideAgentDatabaseOperation(() =>
+                    opened.transaction(async () => {
+                        childTxStarted = true;
+                    }),
+                );
+                await Promise.resolve();
+                await Promise.resolve();
+                expect(childOpStarted).toBe(false);
+                expect(childTxStarted).toBe(false);
+                releaseTx.resolve();
+            });
+            await parent;
+            await expect(Promise.all([childOpPromise, childTxPromise])).resolves.toBeDefined();
+            expect(childOpStarted).toBe(true);
+            expect(childTxStarted).toBe(true);
+        } finally {
+            releaseTx.resolve();
             await opened.close();
         }
     });

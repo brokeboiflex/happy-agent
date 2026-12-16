@@ -9,6 +9,7 @@ import {
     type BaseSession,
     sessionProviderErrorDiagnosticsSchema,
     type BaseProvider,
+    type ExternalSessionsPort,
     type SessionEvent,
     type SessionProviderErrorDiagnostics,
 } from "@slopus/happy-providers";
@@ -291,6 +292,33 @@ export class CredentialDiagnosticSanitizer {
                 throw this.error(error);
             }
         };
+        const externalSessions = provider.externalSessions;
+        if (externalSessions !== undefined) {
+            const list = externalSessions.list.bind(externalSessions);
+            const read = externalSessions.read.bind(externalSessions);
+            const protectedExternalSessions: ExternalSessionsPort = {
+                list: async (...args) => {
+                    try {
+                        return await list(...args);
+                    } catch (error) {
+                        throw this.error(error);
+                    }
+                },
+                read: async (...args) => {
+                    try {
+                        return await read(...args);
+                    } catch (error) {
+                        throw this.error(error);
+                    }
+                },
+            };
+            Object.defineProperty(provider, "externalSessions", {
+                configurable: true,
+                enumerable: false,
+                value: protectedExternalSessions,
+                writable: true,
+            });
+        }
         return provider;
     }
 

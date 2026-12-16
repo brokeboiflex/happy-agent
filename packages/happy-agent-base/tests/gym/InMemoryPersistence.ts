@@ -75,6 +75,7 @@ export class InMemoryPersistence implements AgentPersistence {
                     key !== "context" &&
                     key !== "owed" &&
                     key !== "agentConfig" &&
+                    key !== "settings" &&
                     !key.startsWith("message."),
             ),
         );

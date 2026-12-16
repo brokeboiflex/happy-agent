@@ -1,13 +1,17 @@
+import type { AcpAgentLaunch } from "@/protocol/acp/AcpProvider.js";
+import { getCodexModelProperties } from "@/vendors/codex/impl/getCodexModelProperties.js";
+import { CodexAppServerProvider } from "@/vendors/codexAppServer/CodexAppServerProvider.js";
+import { codexAppServerConnect } from "@/vendors/codexAppServer/codexAppServerConnect.js";
+import { codexAppServerLaunch } from "@/vendors/codexAppServer/resolveCodexExecutable.js";
 import {
+    adaptForeignAgentTurnEnvironment,
     foreignAgentLaunch,
     foreignAgentModelName,
     foreignModelsWithEfforts,
     type ForeignAgent,
     type ForeignAgentModel,
+    type ForeignAgentStart,
 } from "@/vendors/foreignAgents/ForeignAgent.js";
-import { codexAppServerConnect } from "@/vendors/codexAppServer/codexAppServerConnect.js";
-import { codexAppServerLaunch } from "@/vendors/codexAppServer/resolveCodexExecutable.js";
-import { getCodexModelProperties } from "@/vendors/codex/impl/getCodexModelProperties.js";
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
@@ -31,13 +35,16 @@ export const codexCliAgent: ForeignAgent = {
     type: "codex-cli",
     modelPrefix: "codex-cli",
     label: "Codex CLI",
-    connect: (start) =>
-        codexAppServerConnect(
-            start.command === undefined
-                ? codexAppServerLaunch(start.env)
-                : foreignAgentLaunch(start, undefined),
-            start.onAccountUsage,
-        ),
+    createProvider: (options) =>
+        new CodexAppServerProvider({
+            launch: codexLaunch(options.start),
+            stateDirectory: options.stateDirectory,
+            environment: (ctx) => adaptForeignAgentTurnEnvironment(options, ctx),
+            ...(options.start.onAccountUsage === undefined
+                ? {}
+                : { onAccountUsage: options.start.onAccountUsage }),
+        }),
+    connect: (start) => codexAppServerConnect(codexLaunch(start), start.onAccountUsage),
     models,
     modelsFromSelector: (values) =>
         foreignModelsWithEfforts("codex-cli", values, (value, name) => ({
@@ -76,6 +83,12 @@ export const codexCliAgent: ForeignAgent = {
         ...(credentials.configDir === undefined ? {} : { CODEX_HOME: credentials.configDir }),
     }),
 };
+
+function codexLaunch(start: ForeignAgentStart): AcpAgentLaunch {
+    return start.command === undefined
+        ? codexAppServerLaunch(start.env)
+        : foreignAgentLaunch(start, undefined);
+}
 
 function model(
     name: string,

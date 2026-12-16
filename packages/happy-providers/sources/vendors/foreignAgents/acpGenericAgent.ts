@@ -1,5 +1,6 @@
 import {
     acpSpawnConnect,
+    createAcpForeignAgentProvider,
     foreignAgentLaunch,
     foreignAgentModelName,
     foreignModelsWithEfforts,
@@ -16,10 +17,11 @@ import {
  */
 export function acpGenericAgent(harness: string): ForeignAgent {
     const modelPrefix = `acp/${harness}`;
-    return {
+    const agent: ForeignAgent = {
         type: "acp",
         label: "ACP agent",
         modelPrefix,
+        createProvider: (options) => createAcpForeignAgentProvider(agent, options),
         connect: (start) => acpSpawnConnect(foreignAgentLaunch(start, undefined)),
         models: [],
         modelsFromSelector: (values) =>
@@ -37,4 +39,5 @@ export function acpGenericAgent(harness: string): ForeignAgent {
         },
         credentialEnvironment: () => ({}),
     };
+    return agent;
 }

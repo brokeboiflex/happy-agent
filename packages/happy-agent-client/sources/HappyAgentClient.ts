@@ -101,6 +101,21 @@ import type {
     SetArtifactImageRequest,
     UpdateArtifactRequest,
 } from "./protocol/artifacts.js";
+import type {
+    AgentCapabilitiesResponse,
+    AgentCheckpointsResponse,
+    ForkAgentRequest,
+    ForkAgentResponse,
+    HarnessListResponse,
+    ImportExternalHarnessSessionRequest,
+    ImportExternalHarnessSessionResponse,
+    ListExternalHarnessSessionsQuery,
+    ListExternalHarnessSessionsResponse,
+    RedoAgentRequest,
+    RedoAgentResponse,
+    RewindAgentRequest,
+    RewindAgentResponse,
+} from "./protocol/harnesses.js";
 import type { AgentBootstrapResponse, DesktopBootstrapResponse } from "./protocol/bootstrap.js";
 import type {
     ArchiveBotRequest,
@@ -5023,6 +5038,118 @@ export class HappyAgentClient {
         return await this.#json({
             method: "POST",
             path: `v0/agents/${encodeURIComponent(agentId)}/compact`,
+            json: request,
+            signal: options.signal,
+        });
+    }
+
+    /** `GET /v0/agents/:agentId/capabilities` — derived harness capabilities, latest plan, and diff. */
+    async getAgentCapabilities(
+        agentId: Cuid2,
+        options: RequestOptions = {},
+    ): Promise<AgentCapabilitiesResponse> {
+        return await this.#json({
+            method: "GET",
+            path: `v0/agents/${encodeURIComponent(agentId)}/capabilities`,
+            signal: options.signal,
+        });
+    }
+
+    /** `GET /v0/agents/:agentId/checkpoints` — active turn checkpoint summaries and redo state. */
+    async getAgentCheckpoints(
+        agentId: Cuid2,
+        options: RequestOptions = {},
+    ): Promise<AgentCheckpointsResponse> {
+        return await this.#json({
+            method: "GET",
+            path: `v0/agents/${encodeURIComponent(agentId)}/checkpoints`,
+            signal: options.signal,
+        });
+    }
+
+    /** `POST /v0/agents/:agentId/rewind` — previews or executes conversation and/or file rewind. */
+    async rewindAgent(
+        agentId: Cuid2,
+        request: RewindAgentRequest,
+        options: RequestOptions = {},
+    ): Promise<RewindAgentResponse> {
+        return await this.#json({
+            method: "POST",
+            path: `v0/agents/${encodeURIComponent(agentId)}/rewind`,
+            json: request,
+            signal: options.signal,
+        });
+    }
+
+    /** `POST /v0/agents/:agentId/redo` — undoes the latest soft rewind for an idle agent. */
+    async redoAgent(
+        agentId: Cuid2,
+        request: RedoAgentRequest = {},
+        options: RequestOptions = {},
+    ): Promise<RedoAgentResponse> {
+        return await this.#json({
+            method: "POST",
+            path: `v0/agents/${encodeURIComponent(agentId)}/redo`,
+            json: request,
+            signal: options.signal,
+        });
+    }
+
+    /** `POST /v0/agents/:agentId/fork` — forks an agent at its active head or an earlier checkpoint. */
+    async forkAgent(
+        agentId: Cuid2,
+        request: ForkAgentRequest = {},
+        options: RequestOptions = {},
+    ): Promise<ForkAgentResponse> {
+        return await this.#json({
+            method: "POST",
+            path: `v0/agents/${encodeURIComponent(agentId)}/fork`,
+            json: request,
+            signal: options.signal,
+        });
+    }
+
+    /** `GET /v0/harnesses` — lists enabled configured foreign harnesses and their capabilities. */
+    async listHarnesses(options: RequestOptions = {}): Promise<HarnessListResponse> {
+        return await this.#json({
+            method: "GET",
+            path: "v0/harnesses",
+            signal: options.signal,
+        });
+    }
+
+    /** `GET /v0/harnesses/:harnessId/external-sessions` — lists discoverable native harness sessions. */
+    async listExternalHarnessSessions(
+        harnessId: string,
+        query: ListExternalHarnessSessionsQuery = {},
+        options: RequestOptions = {},
+    ): Promise<ListExternalHarnessSessionsResponse> {
+        return await this.#json({
+            method: "GET",
+            path: `v0/harnesses/${encodeURIComponent(harnessId)}/external-sessions`,
+            query: {
+                cwd: query.cwd,
+                cursor: query.cursor,
+                limit: query.limit,
+                providerId: query.providerId,
+            },
+            signal: options.signal,
+        });
+    }
+
+    /**
+     * `POST /v0/harnesses/:harnessId/external-sessions/:sessionId/import` — imports an external
+     * harness session into a new Happy agent.
+     */
+    async importExternalHarnessSession(
+        harnessId: string,
+        sessionId: string,
+        request: ImportExternalHarnessSessionRequest = {},
+        options: RequestOptions = {},
+    ): Promise<ImportExternalHarnessSessionResponse> {
+        return await this.#json({
+            method: "POST",
+            path: `v0/harnesses/${encodeURIComponent(harnessId)}/external-sessions/${encodeURIComponent(sessionId)}/import`,
             json: request,
             signal: options.signal,
         });

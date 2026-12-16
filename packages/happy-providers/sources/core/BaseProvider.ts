@@ -1,5 +1,6 @@
-import type { ProviderModality } from "@/core/ProviderModality.js";
 import type { BaseSession } from "@/core/BaseSession.js";
+import type { ExternalSessionsPort } from "@/core/HarnessPorts.js";
+import type { ProviderModality } from "@/core/ProviderModality.js";
 import type { SessionOptions } from "@/core/SessionOptions.js";
 
 export abstract class BaseProvider {
@@ -17,6 +18,10 @@ export abstract class BaseProvider {
 
     get outputTypes(): readonly ProviderModality[] {
         return (this.constructor as typeof BaseProvider).outputTypes;
+    }
+
+    get externalSessions(): ExternalSessionsPort | undefined {
+        return undefined;
     }
 
     abstract session(id: string, options: SessionOptions): Promise<BaseSession>;

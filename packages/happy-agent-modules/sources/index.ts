@@ -641,7 +641,8 @@ export * from "./feed/index.js";
 // Observation: what the agent records about itself — logs, traces, and a readable history dump.
 export * from "./observation/index.js";
 
-// Integration modules: Happy clients, MCP servers, and skills.
+// Integration modules: Happy clients, MCP servers, harnesses, and skills.
+export * from "./harnesses/index.js";
 export * from "./mcp/index.js";
 export * from "./slashCommands/index.js";
 export * from "./skills/index.js";

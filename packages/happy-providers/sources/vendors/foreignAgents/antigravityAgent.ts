@@ -15,6 +15,7 @@ import type { AcpSelectValue } from "@/protocol/acp/impl/acpConfigOptions.js";
 import { antigravityHappyOnly } from "@/vendors/foreignAgents/antigravityHappyOnly.js";
 import {
     acpSpawnConnect,
+    createAcpForeignAgentProvider,
     foreignAgentLaunch,
     foreignAgentModelName,
     type ForeignAgent,
@@ -69,6 +70,7 @@ export const antigravityAgent: ForeignAgent = {
     type: "antigravity",
     modelPrefix: "antigravity",
     label: "Antigravity",
+    createProvider: (options) => createAcpForeignAgentProvider(antigravityAgent, options),
     connect: (start) => {
         const launch = defaultAntigravityLaunch(start);
         // A configured command may be any adapter, run as it is; only Happy's own launch is known

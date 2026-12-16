@@ -63,6 +63,8 @@ export interface AgentStorageTransactionContext {
     readonly database: AgentDatabase;
     readonly root: AgentDatabase;
     readonly lifetime: AbortSignal;
+    /** Register cleanup to run outside the transaction scope if this transaction rolls back. */
+    readonly afterRollback: (work: () => void | Promise<void>) => void;
 }
 
 interface AgentDatabaseContextState {

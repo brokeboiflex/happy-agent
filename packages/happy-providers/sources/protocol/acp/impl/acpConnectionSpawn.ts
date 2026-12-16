@@ -6,7 +6,11 @@ import * as acp from "@agentclientprotocol/sdk";
 
 import type { AcpAgentLaunch } from "@/protocol/acp/AcpProvider.js";
 import type { AcpConnection } from "@/protocol/acp/AcpConnection.js";
-import { processTreeGroups, terminateProcessTree } from "@/protocol/acp/impl/processTree.js";
+import {
+    inspectProcessTree,
+    processTreeGroups,
+    terminateProcessTree,
+} from "@/harness/ProcessTreeSupervisor.js";
 
 const INITIALIZE_TIMEOUT_MS = 60_000;
 
@@ -97,7 +101,17 @@ export async function acpConnectionSpawn(
                 initTimer.unref();
             }),
         ]);
-        return { conn, init, exited, stderr: () => stderr, processGroups, terminate };
+        const pid = child.pid;
+        return {
+            conn,
+            init,
+            exited,
+            ...(pid === undefined ? {} : { pid }),
+            inspectProcessTree: () => inspectProcessTree(child.pid),
+            stderr: () => stderr,
+            processGroups,
+            terminate,
+        };
     } catch (error) {
         terminate();
         const tail = stderr.trim();

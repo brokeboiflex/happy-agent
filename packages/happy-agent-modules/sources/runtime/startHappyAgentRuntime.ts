@@ -73,6 +73,7 @@ import { GoalModule } from "../goal/index.js";
 import { HooksModule } from "../hooks/index.js";
 import { HappyModule } from "../happy/index.js";
 import { HappyTeamsModule } from "../happyTeams/index.js";
+import { HarnessesModule } from "../harnesses/index.js";
 import { HistoryModule } from "../history/index.js";
 import { ImageGenerationModule } from "../imageGeneration/index.js";
 import { MenuBarModule } from "../menuBar/index.js";
@@ -208,6 +209,7 @@ export interface HappyAgentRuntimeModules {
     readonly hooks: HooksModule;
     readonly happy: HappyModule;
     readonly happyTeams: HappyTeamsModule;
+    readonly harnesses: HarnessesModule;
     readonly history: HistoryModule;
     readonly imageGeneration: ImageGenerationModule;
     readonly installation: InstallationModule;
@@ -264,6 +266,7 @@ export interface HappyAgentRuntime {
     readonly system: AgentSystemLocal<LibSQLDatabase>;
     readonly modules: HappyAgentRuntimeModules;
     readonly git: GitModule;
+    readonly harnesses: HarnessesModule;
     readonly installation: {
         readonly epoch: string;
         readonly schemaVersion: number;
@@ -427,6 +430,7 @@ export async function startHappyAgentRuntime(
                 "happy",
                 "projects-and-workspaces",
                 "slash-commands",
+                "harnesses",
                 "terminals",
                 "titles",
             ]);
@@ -790,7 +794,29 @@ export async function startHappyAgentRuntime(
         const search = new SearchModule(config);
         const usage = new UsageModule(events);
         const compactions = new CompactionsModule(events, usage, history);
-        const slashCommands = new SlashCommandsModule(events, compactions, compute.skillsModule);
+        const harnesses = new HarnessesModule(
+            config,
+            events,
+            history,
+            workspaces,
+            compactions,
+            compute.skillsModule,
+        );
+        const slashCommands = new SlashCommandsModule(
+            events,
+            compactions,
+            compute.skillsModule,
+            harnesses,
+        );
+        const stopHarnessCommandSync = harnesses.onCommandsUpdated((agentId) => {
+            background("harness-slash-commands-refresh", async (workerCtx) => {
+                await slashCommands.refresh(workerCtx, agentId);
+            });
+        });
+        registerShutdown("harnesses", async () => {
+            stopHarnessCommandSync();
+            await harnesses.close();
+        });
         const contextWindow = new ContextWindowModule(config);
         const workflows = new WorkflowsModule(
             config,
@@ -900,6 +926,7 @@ export async function startHappyAgentRuntime(
             mesh,
             meshTransfers,
             bible,
+            harnesses,
         );
         api = apiModule;
 
@@ -941,6 +968,7 @@ export async function startHappyAgentRuntime(
             goal,
             happy,
             happyTeams,
+            harnesses,
             hooks,
             history,
             imageGeneration,
@@ -1012,6 +1040,7 @@ export async function startHappyAgentRuntime(
             providerUsage,
             events,
             compactions,
+            harnesses,
             slashCommands,
             contextWindow,
             // Team stores exported bots' guests in both modes; standalone adds its one profile.
@@ -1220,6 +1249,7 @@ export async function startHappyAgentRuntime(
             database: main.database,
             drain,
             git,
+            harnesses,
             installation: {
                 epoch: installation.epoch,
                 schemaVersion: installation.schemaVersion,

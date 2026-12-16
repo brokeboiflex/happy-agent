@@ -1,5 +1,7 @@
 import type * as acp from "@agentclientprotocol/sdk";
 
+import type { ProcessTreeSnapshot } from "@/harness/ProcessTreeSupervisor.js";
+
 /**
  * The agent side of ACP that {@link AcpSession} drives. An ACP server process provides it over
  * stdio; a first-party driver provides it in process over the agent vendor's own typed API.
@@ -13,6 +15,15 @@ export interface AcpAgentConnection {
     ): Promise<acp.SetSessionConfigOptionResponse>;
     prompt(params: acp.PromptRequest): Promise<acp.PromptResponse>;
     cancel(params: acp.CancelNotification): Promise<void>;
+    /** Native ACP `session/list` when advertised via `sessionCapabilities.list`. */
+    listSessions?(params: acp.ListSessionsRequest): Promise<acp.ListSessionsResponse>;
+    /**
+     * Native ACP `session/fork` as exposed by `@agentclientprotocol/sdk` v1.9
+     * (`ClientSideConnection.unstable_forkSession`).
+     */
+    unstable_forkSession?(params: acp.ForkSessionRequest): Promise<acp.ForkSessionResponse>;
+    /** Native ACP `session/fork` alias for custom drivers or future stable SDK versions. */
+    forkSession?(params: acp.ForkSessionRequest): Promise<acp.ForkSessionResponse>;
     /**
      * Hand a message to the turn running in a session, which takes it at its next step. Resolves
      * false when no turn can take it any more. Only agents whose own loop accepts input mid-turn
@@ -30,6 +41,10 @@ export interface AcpConnection {
     readonly init: acp.InitializeResponse;
     /** Settles with the reason once the agent has stopped for good. */
     readonly exited: Promise<Error>;
+    /** Process ID of the spawned ACP agent process, when process-backed. */
+    readonly pid?: number;
+    /** Optional process-tree snapshot provider used by warm-stop supervision. */
+    inspectProcessTree?(): ProcessTreeSnapshot;
     /** The last few kilobytes the agent wrote to stderr, for error reports. */
     stderr(): string;
     /** The process groups the agent and everything it started run in right now. */

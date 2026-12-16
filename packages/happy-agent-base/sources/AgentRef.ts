@@ -1,7 +1,8 @@
+import type { SessionMessage } from "@slopus/happy-providers";
 import type { Context } from "@steve.kite/stdlib";
 
 import type { Agent } from "./Agent.js";
-import type { AgentBaseMessageOptions } from "./AgentBase.js";
+import type { AgentBaseMessageOptions, AgentReplaceContextOptions } from "./AgentBase.js";
 import type { AgentDatabase } from "./AgentDatabase.js";
 import type { AgentMetadata } from "./AgentMetadata.js";
 import type { AgentMessageAcceptance } from "./AgentMessageAcceptance.js";
@@ -60,6 +61,15 @@ export class AgentRef<Database extends AgentDatabase = AgentDatabase> {
     /** Shallow-merge fields into this agent's immutable metadata. */
     async updateMetadata(ctx: Context, update: AgentMetadata): Promise<void> {
         await this.#agent.updateMetadata(ctx, update);
+    }
+
+    /** Atomically replace an idle agent's durable conversation history in place. */
+    async replaceContext(
+        ctx: Context,
+        messages: readonly SessionMessage[],
+        options?: AgentReplaceContextOptions,
+    ): Promise<void> {
+        await this.#agent.replaceContext(ctx, messages, options);
     }
 
     /** Ask the agent to compact at its next safe inference boundary. */

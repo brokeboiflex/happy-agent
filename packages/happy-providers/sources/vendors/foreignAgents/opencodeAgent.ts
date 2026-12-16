@@ -1,6 +1,7 @@
 import { defaultCliMachine, resolveOpencodeExecutable } from "@/core/cliExecutables.js";
 import {
     acpSpawnConnect,
+    createAcpForeignAgentProvider,
     foreignAgentLaunch,
     foreignAgentModelName,
     foreignModelsWithEfforts,
@@ -16,6 +17,7 @@ export const opencodeAgent: ForeignAgent = {
     type: "opencode",
     label: "OpenCode",
     modelPrefix: "opencode",
+    createProvider: (options) => createAcpForeignAgentProvider(opencodeAgent, options),
     connect: (start) =>
         acpSpawnConnect(
             foreignAgentLaunch(start, {

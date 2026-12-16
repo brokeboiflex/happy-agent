@@ -12,7 +12,11 @@ import {
 } from "@steve.kite/stdlib";
 
 import { Agent } from "./Agent.js";
-import { type AgentBaseMessageOptions, type AgentBaseQueueMode } from "./AgentBase.js";
+import {
+    type AgentBaseMessageOptions,
+    type AgentBaseQueueMode,
+    type AgentReplaceContextOptions,
+} from "./AgentBase.js";
 import { agentBaseAgentsOwingWork } from "./AgentBasePending.js";
 import {
     agentDatabase,
@@ -26,7 +30,11 @@ import type { AgentDatabase } from "./AgentDatabase.js";
 import { outsideAgentDatabaseOperation } from "./AgentDatabaseConnection.js";
 import type { AgentKV } from "./AgentKV.js";
 import type { AgentPersistence } from "./AgentPersistence.js";
-import { baseContextMessages, storedContextToolIds } from "./AgentProviderContext.js";
+import {
+    baseContextMessages,
+    cloneValidatedContextMessages,
+    storedContextToolIds,
+} from "./AgentProviderContext.js";
 import { isAgentConfig, ownAgentConfig, withAgentConfig, type AgentConfig } from "./AgentConfig.js";
 import type {
     AgentModule,
@@ -703,6 +711,22 @@ export class AgentSystemLocal<
         await this.#admit(async () => {
             const agent = await this.#resolve(ctx, agentId);
             await agent.updateMetadata(ctx, update);
+        });
+    }
+
+    /** Atomically replace an idle agent's durable conversation history in place. */
+    async replaceContext(
+        ctx: Context,
+        agentId: string,
+        messages: readonly SessionMessage[],
+        options?: AgentReplaceContextOptions,
+    ): Promise<void> {
+        await this.#admit(async () => {
+            // Validate and clone synchronously before any await so caller mutations after the
+            // call cannot corrupt history and malformed input never triggers cold restoration.
+            const cloned = cloneValidatedContextMessages(messages);
+            const agent = await this.#resolve(ctx, agentId);
+            await agent.replaceContext(ctx, cloned, options);
         });
     }
 

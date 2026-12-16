@@ -65,6 +65,11 @@ export function insideAgentStorageTransaction(): boolean {
     return ambient !== undefined && !ambient.lifetime.aborted;
 }
 
+/** Start an independent lifetime without inheriting an enclosing storage transaction scope. */
+export function outsideAgentStorageTransaction<Result>(work: () => Result): Result {
+    return activeTransactions.exit(work);
+}
+
 /**
  * Run work inside the database transaction carried by `ctx`, or open the one outer transaction
  * for its root database. Nested calls reuse the current transaction. Independent transaction
@@ -95,7 +100,8 @@ export async function inTx<Result>(
     }
 
     let runAfterCommit!: () => Promise<void>;
-    const result = await agentDatabaseTransaction(
+    const rollbackCallbacks: (() => void | Promise<void>)[] = [];
+    return await agentDatabaseTransaction(
         root,
         async (database) => {
             const [afterCommitCtx, drain] = withAfterCommit(ctx);
@@ -105,6 +111,14 @@ export async function inTx<Result>(
                 database,
                 root,
                 lifetime: lifetime.signal,
+                afterRollback: (callback) => {
+                    if (lifetime.signal.aborted) {
+                        throw new Error(
+                            "The agent storage transaction carried by this context has ended.",
+                        );
+                    }
+                    rollbackCallbacks.push(callback);
+                },
             };
             const txCtx = withAgentStorageTransaction(afterCommitCtx, state);
             try {
@@ -120,6 +134,17 @@ export async function inTx<Result>(
                 ctx.log.warn("Agent storage committed, but post-commit work failed.", error);
             }
         },
+        async () => {
+            for (const callback of rollbackCallbacks) {
+                try {
+                    await outsideAgentStorageTransaction(() => callback());
+                } catch (rollbackError: unknown) {
+                    ctx.log.warn(
+                        "Agent storage rolled back, but post-rollback work failed.",
+                        rollbackError,
+                    );
+                }
+            }
+        },
     );
-    return result;
 }

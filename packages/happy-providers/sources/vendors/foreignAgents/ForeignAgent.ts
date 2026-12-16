@@ -1,9 +1,19 @@
+import type { Context } from "@steve.kite/stdlib";
+
+import type { BaseProvider } from "@/core/BaseProvider.js";
+import type { HarnessCallbacks } from "@/core/HarnessPorts.js";
 import type { ProviderUsage } from "@/core/ProviderUsage.js";
-import type { AcpConnect } from "@/protocol/acp/AcpConnection.js";
-import type { AcpAgentLaunch, AcpAgentProfile } from "@/protocol/acp/AcpProvider.js";
-import { acpConnectionSpawn } from "@/protocol/acp/impl/acpConnectionSpawn.js";
 import type { SessionReasoningEffort } from "@/core/SessionRunRequest.js";
+import type { AcpConnect } from "@/protocol/acp/AcpConnection.js";
+import {
+    AcpProvider,
+    type AcpAgentLaunch,
+    type AcpAgentProfile,
+    type AcpPermissionMode,
+    type AcpTurnEnvironment,
+} from "@/protocol/acp/AcpProvider.js";
 import type { AcpSelectValue } from "@/protocol/acp/impl/acpConfigOptions.js";
+import { acpConnectionSpawn } from "@/protocol/acp/impl/acpConnectionSpawn.js";
 
 /**
  * The foreign agents Happy can drive, by harness type: Claude Code and Codex through their own
@@ -42,8 +52,15 @@ export interface ForeignAgentCredentials {
 
 /** What configuration says about starting one account's agent. */
 export interface ForeignAgentStart {
-    /** The program to start instead of the agent's default, when the agent starts one. */
+    /**
+     * The program to start instead of the agent's default, when the agent starts one. For
+     * `claude-code`, this overrides the Claude Agent SDK's `pathToClaudeCodeExecutable`.
+     */
     readonly command?: string;
+    /**
+     * Arguments for a configured `command`. Rejected when non-empty on `claude-code`, because
+     * the Claude Agent SDK owns Claude Code's CLI arguments.
+     */
     readonly args?: readonly string[];
     /** The credentials' environment and any configured extra variables. */
     readonly env: NodeJS.ProcessEnv;
@@ -51,12 +68,34 @@ export interface ForeignAgentStart {
     readonly onAccountUsage?: (usage: ProviderUsage) => void;
 }
 
-/** Everything that differs between foreign agents, around one shared session implementation. */
+/** Per-turn runtime environment resolved for any foreign agent provider. */
+export interface ForeignAgentTurnEnvironment {
+    readonly cwd: string;
+    readonly permissionMode?: AcpPermissionMode;
+    readonly callbacks?: HarnessCallbacks;
+    /** Legacy permission callback; used when `callbacks.requestPermission` is absent. */
+    readonly askPermission?: NonNullable<AcpTurnEnvironment["askPermission"]>;
+}
+
+/** Options accepted by `ForeignAgent.createProvider`. */
+export interface ForeignAgentProviderOptions {
+    readonly start: ForeignAgentStart;
+    readonly stateDirectory: string;
+    readonly environment: (ctx: Context) => ForeignAgentTurnEnvironment;
+    readonly callbacks?: HarnessCallbacks;
+}
+
+/** Everything that differs between foreign agents, across native and ACP provider implementations. */
 export interface ForeignAgent {
     readonly type: ForeignAgentType;
     readonly label: string;
     /** The model ID prefix, without its trailing slash. */
     readonly modelPrefix: string;
+    /**
+     * Construct the provider for this foreign agent: `ClaudeAgentProvider` for Claude Code,
+     * `CodexAppServerProvider` for Codex CLI, and `AcpProvider` for ACP-backed agents.
+     */
+    createProvider(options: ForeignAgentProviderOptions): BaseProvider;
     /**
      * How to reach the agent: a first-party driver over the vendor's own typed API, which takes
      * steering mid-turn, or an ACP adapter process. `start` carries the configured overrides.
@@ -147,4 +186,74 @@ export function foreignAgentLaunch(
 /** Speak ACP to an adapter process. */
 export function acpSpawnConnect(launch: AcpAgentLaunch): AcpConnect {
     return (cwd, client, signal) => acpConnectionSpawn(launch, cwd, client, signal);
+}
+
+/**
+ * Merge provider-level default callbacks with per-turn callbacks and bridge legacy `askPermission`
+ * into `callbacks.requestPermission` when no explicit `requestPermission` callback is provided.
+ */
+export function resolveForeignAgentCallbacks(
+    turn: ForeignAgentTurnEnvironment,
+    defaults?: HarnessCallbacks,
+): HarnessCallbacks | undefined {
+    const requestPermission =
+        turn.callbacks?.requestPermission ?? defaults?.requestPermission ?? turn.askPermission;
+    const requestUserInput = turn.callbacks?.requestUserInput ?? defaults?.requestUserInput;
+    const reportPlan = turn.callbacks?.reportPlan ?? defaults?.reportPlan;
+    const onDiffUpdated = turn.callbacks?.onDiffUpdated ?? defaults?.onDiffUpdated;
+    const onCommandsChanged = turn.callbacks?.onCommandsChanged ?? defaults?.onCommandsChanged;
+
+    if (
+        requestPermission === undefined &&
+        requestUserInput === undefined &&
+        reportPlan === undefined &&
+        onDiffUpdated === undefined &&
+        onCommandsChanged === undefined
+    ) {
+        return undefined;
+    }
+
+    return {
+        ...(requestPermission === undefined ? {} : { requestPermission }),
+        ...(requestUserInput === undefined ? {} : { requestUserInput }),
+        ...(reportPlan === undefined ? {} : { reportPlan }),
+        ...(onDiffUpdated === undefined ? {} : { onDiffUpdated }),
+        ...(onCommandsChanged === undefined ? {} : { onCommandsChanged }),
+    };
+}
+
+/**
+ * Resolve one turn's normalized `{ cwd, permissionMode?, callbacks? }` for first-party providers
+ * (`ClaudeAgentProvider`, `CodexAppServerProvider`), merging provider-level default callbacks and
+ * bridging legacy `askPermission` into `callbacks.requestPermission`.
+ */
+export function adaptForeignAgentTurnEnvironment(
+    options: Pick<ForeignAgentProviderOptions, "environment" | "callbacks">,
+    ctx: Context,
+): {
+    readonly cwd: string;
+    readonly permissionMode?: AcpPermissionMode;
+    readonly callbacks?: HarnessCallbacks;
+} {
+    const turn = options.environment(ctx);
+    const callbacks = resolveForeignAgentCallbacks(turn, options.callbacks);
+    return {
+        cwd: turn.cwd,
+        ...(turn.permissionMode === undefined ? {} : { permissionMode: turn.permissionMode }),
+        ...(callbacks === undefined ? {} : { callbacks }),
+    };
+}
+
+/** Construct an `AcpProvider` from an ACP-backed `ForeignAgent`'s `connect` and `profile`. */
+export function createAcpForeignAgentProvider(
+    agent: Pick<ForeignAgent, "connect" | "profile">,
+    options: ForeignAgentProviderOptions,
+): AcpProvider {
+    return new AcpProvider({
+        connect: agent.connect(options.start),
+        stateDirectory: options.stateDirectory,
+        environment: options.environment,
+        ...(options.callbacks === undefined ? {} : { callbacks: options.callbacks }),
+        profile: agent.profile,
+    });
 }

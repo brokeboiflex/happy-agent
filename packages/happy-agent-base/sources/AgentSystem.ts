@@ -2,7 +2,7 @@ import type { SessionMessage } from "@slopus/happy-providers";
 import type { Context } from "@steve.kite/stdlib";
 
 import type { Agent } from "./Agent.js";
-import type { AgentBaseMessageOptions } from "./AgentBase.js";
+import type { AgentBaseMessageOptions, AgentReplaceContextOptions } from "./AgentBase.js";
 import type { AgentConfig } from "./AgentConfig.js";
 import type { AgentDatabase } from "./AgentDatabase.js";
 import type { AgentMetadata } from "./AgentMetadata.js";
@@ -103,6 +103,14 @@ export interface AgentSystem<Database extends AgentDatabase = AgentDatabase> {
 
     /** Shallow-merge fields into an agent's immutable metadata. */
     updateMetadata(ctx: Context, agentId: string, update: AgentMetadata): Promise<void>;
+
+    /** Atomically replace an idle agent's durable conversation history in place. */
+    replaceContext(
+        ctx: Context,
+        agentId: string,
+        messages: readonly SessionMessage[],
+        options?: AgentReplaceContextOptions,
+    ): Promise<void>;
 
     /** The direct children of an agent, in durable key order. */
     childOf(ctx: Context, agentId: string): Promise<readonly string[]>;

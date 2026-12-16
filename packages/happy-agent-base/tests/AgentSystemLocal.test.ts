@@ -1383,6 +1383,7 @@ describe("AgentSystemLocal shared modules", () => {
             "erase",
             "models",
             "parentOf",
+            "replaceContext",
             "resolve",
             "send",
             "steer",

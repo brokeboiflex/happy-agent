@@ -18,6 +18,17 @@ export {
     type TailcatExposurePaths,
 } from "./ConfigModule.js";
 export type {
+    ForeignSessionChangeEvent,
+    ForeignSessionChangeListener,
+    HarnessCommandsChangedListener,
+    HarnessDiffListener,
+    HarnessPlanListener,
+    HarnessUserInputAsk,
+    HarnessUserInputAsker,
+    LiveForeignSession,
+} from "./HarnessCallbacks.js";
+export type { ForeignAgentRoute } from "./impl/createForeignAgentProvider.js";
+export type {
     HarnessPermissionAsk,
     HarnessPermissionAsker,
     HarnessPermissionDecision,

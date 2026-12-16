@@ -855,6 +855,15 @@ registration carrying `create` with `400 invalid_request`, because the registrat
 closed. A client detects both with `GET /v0/folders` without `path`: `200` means they are
 available.
 
+Native harness capabilities, checkpoints, rewind, redo, fork, and external harness sessions are
+additive and do not increment the protocol version. A daemon that serves them reports
+`capabilities.harnesses: true` from health, serves `GET /v0/harnesses`, the agent harness routes
+under `/v0/agents/:agentId` (`capabilities`, `checkpoints`, `rewind`, `redo`, `fork`), and (in
+standalone mode) the external harness session routes under
+`/v0/harnesses/:harnessId/external-sessions`, and emits `agent.checkpoints.updated`,
+`agent.plan.updated`, and `agent.diff.updated`. Older compatible daemons omit the capability and
+answer those routes with `404`.
+
 ### Requests and responses
 
 - Request and response bodies are JSON, `content-type: application/json; charset=utf-8`.
@@ -1737,6 +1746,11 @@ Fields:
   `meshTransfers: true` advertises the routes under `/v0/mesh/transfers` and the
   `mesh.transfer.updated` event, described under Mesh file transfers. It does not move the
   protocol number either. A team deployment never reports it.
+  `harnesses: true` advertises `GET /v0/harnesses`, the agent harness routes (`capabilities`,
+  `checkpoints`, `rewind`, `redo`, and `fork`), the `agent.checkpoints.updated`,
+  `agent.plan.updated`, and `agent.diff.updated` events, and (in standalone mode) the external
+  harness session routes under `/v0/harnesses/:harnessId/external-sessions`. It does not move the
+  protocol number.
 - `instanceId` — optional; this installation's identity, used by instance links under Happy links.
   It is a CUID2 of exactly 24 characters matching `^[a-z][a-z0-9]{23}$`, generated once and
   persisted with the installation's data, so it survives restarts and upgrades. It is reported
@@ -4452,6 +4466,185 @@ and restart. The change emits `config.updated`.
 
 - An unknown route returns `404`.
 - `409` with code `conflict` and the current `route` when its `use` is `null`.
+
+## External harness sessions
+
+Foreign harnesses installed on the daemon's machine (such as Claude Code, Codex CLI, OpenCode, or
+ACP agents) keep their own native session histories on disk. External harness session routes let a
+client discover those sessions and import one into a new Happy agent, hydrating its canonical
+initial context and priming its native session ledger so the next turn resumes natively.
+
+External sessions read files belonging to the daemon's machine and its operating-system user, so
+external-session listing and import routes are unavailable in team mode: those routes return `501`
+with code `unsupported` before parsing a query or request body, and `GET /v0/harnesses` reports
+`externalSessions: false` on every harness entry in team mode. A daemon that serves them reports
+`capabilities.harnesses: true` from health; older daemons omit it and answer these routes with `404`.
+
+### `GET /v0/harnesses`
+
+Lists enabled configured foreign harnesses and their authoritative capabilities without spawning
+any harness subprocesses.
+
+Response — `200`:
+
+```json
+{
+    "harnesses": [
+        {
+            "id": "claude_code",
+            "name": "Claude Code",
+            "type": "claude-code",
+            "providerId": "claude",
+            "externalSessions": true
+        },
+        {
+            "id": "codex_cli",
+            "name": "Codex CLI",
+            "type": "codex-cli",
+            "providerId": "codex",
+            "externalSessions": true
+        }
+    ]
+}
+```
+
+Fields:
+
+- `harnesses` — enabled configured foreign harnesses, deduplicated by harness `id` (selecting the
+  first enabled provider account for each harness) and sorted by `id`:
+  - `id` — configured harness identifier (used as `:harnessId` on external-session routes).
+  - `name` — human-readable harness display name.
+  - `type` — harness adapter type (`"claude-code"`, `"codex-cli"`, `"antigravity"`, `"opencode"`,
+    `"acp"`, etc.).
+  - `providerId` — enabled provider route identifier backing this harness.
+  - `externalSessions` — `true` when external session discovery and import are supported for this
+    harness in standalone mode; always `false` in team mode.
+
+Errors:
+
+- `404` when the daemon does not have `HarnessesModule` wired (`capabilities.harnesses` omitted).
+- `405` with code `method_not_allowed` for methods other than `GET`.
+
+### `GET /v0/harnesses/:harnessId/external-sessions`
+
+Lists external sessions discovered by a configured foreign harness.
+
+Path parameters:
+
+- `harnessId` — URL-encoded configured harness identifier (non-empty, up to 256 characters, no path
+  separators, `..`, or control characters).
+
+Query parameters (all optional; unknown or duplicate parameters return `400 invalid_request`):
+
+- `cwd` — optional absolute directory path filter.
+- `cursor` — optional opaque pagination cursor returned by a previous page (1–1,024 characters).
+- `limit` — optional positive integer page size (`1`–`1000`).
+- `providerId` — optional provider route identifier when a harness is bound to a specific provider.
+
+Response — `200`:
+
+```json
+{
+    "sessions": [
+        {
+            "id": "550e8400-e29b-41d4-a716-446655440000",
+            "cwd": "/Users/ada/work/app",
+            "title": "Refactor auth middleware",
+            "updatedAt": 1755400000000,
+            "createdAt": 1755399000000,
+            "messageCount": 14
+        }
+    ],
+    "nextCursor": null
+}
+```
+
+Fields:
+
+- `sessions` — ordered summaries of discovered external sessions. Each summary carries `id`,
+  nullable `cwd`, nullable `title`, nullable `updatedAt` and `createdAt` timestamps, and optional
+  non-negative `messageCount`. Returns an empty array when the harness has no external-session
+  discovery support or no matching sessions.
+- `nextCursor` — opaque cursor for the next page, or `null` when no more pages exist.
+
+Errors:
+
+- `400` with code `invalid_request` when `:harnessId`, any query parameter, or a harness-specific
+  pagination `cursor` is invalid.
+- `501` with code `unsupported` in team mode.
+
+### `POST /v0/harnesses/:harnessId/external-sessions/:sessionId/import`
+
+Imports one external harness session into a new parentless Happy agent attached to a workspace or
+project, and announces `agent.created`.
+
+Path parameters:
+
+- `harnessId` — URL-encoded configured harness identifier.
+- `sessionId` — URL-encoded external session identifier (1–512 characters, no path separators,
+  `..`, or control characters).
+
+Request body (optional; empty body is treated as `{}`):
+
+```json
+{
+    "mutationId": "optional-client-value",
+    "workspaceId": "tz4a98xxat96iws9zmbrgj3a",
+    "cwd": "/Users/ada/work/app",
+    "providerId": "claude",
+    "model": "claude-sonnet-4-6",
+    "title": "Imported auth refactor"
+}
+```
+
+- `mutationId` — optional mutation echo carried on `agent.created`.
+- `workspaceId` — optional active local project or workspace ID to attach the imported agent to.
+  When supplied, its folder is enforced as the canonical `allowedRoots` boundary, and acts as the
+  fallback `cwd` only when both `cwd` and the external session's own recorded `cwd` are absent (if
+  the external session's recorded `cwd` escapes `workspaceId`'s root, import fails with `403`). Bot,
+  task, Surface chat, and remote runner workspaces are rejected with `409`. When omitted, the daemon
+  attaches the imported agent to the existing local workspace or active project matching the
+  resolved canonical `cwd` (failing with `409` if that workspace is not ready or the project is not
+  active), registering that existing directory as a project when none exists yet.
+- `cwd` — optional absolute working directory override; must exist on disk and stay within
+  `workspaceId`'s root when `workspaceId` is given.
+- `providerId` — optional provider route identifier.
+- `model` — optional model identifier to record for the imported agent; when it matches a
+  configured model in the catalog, the daemon records that model as the agent's initial mode at
+  creation time (so `agent.created` already carries it with no preceding `agent.updated`).
+- `title` — optional title override (1–512 characters); defaults to the external session's title.
+
+Response — `201`:
+
+```json
+{
+    "agent": { "...": "full focused agent object" },
+    "profiles": [ ... ],
+    "slashCommands": [ ... ],
+    "summary": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "cwd": "/Users/ada/work/app",
+        "title": "Refactor auth middleware",
+        "updatedAt": 1755400000000,
+        "createdAt": 1755399000000,
+        "messageCount": 14
+    },
+    "messageCount": 14,
+    "cursor": "01991f3a-5c1e-7000-8000-2f9a1b3c4d5e"
+}
+```
+
+`cursor` is captured before the agent is created, so streaming from it includes `agent.created`.
+
+Errors:
+
+- `400` with code `invalid_request` when parameters, body, or working directory are invalid.
+- `403` with code `forbidden` when the resolved working directory escapes `workspaceId`'s root.
+- `404` with code `not_found` when the harness, external session, or `workspaceId` does not exist.
+- `409` with code `conflict` (or `not_initialized`) when the target workspace or project is
+  unavailable, not ready, owned by a bot, task, or Surface chat, or located on a remote runner.
+- `501` with code `unsupported` in team mode or when the harness does not support external session
+  import.
 
 ## Cloud
 
@@ -10803,6 +10996,257 @@ Cancellation and provider failure update the message to `"failed"` with a reason
 startup, every durable compaction message still marked `"running"` is updated to `"failed"` with
 an interruption reason before the daemon becomes ready. A client can therefore never reconnect to
 a stale indefinitely-running block.
+
+### `GET /v0/agents/:agentId/capabilities`
+
+Returns the derived harness capabilities, latest execution plan, and latest unified turn diff for
+one agent. Capabilities are computed purely from the active session's optional ports, workspace
+snapshot availability, and durable redo state.
+
+Response — `200`:
+
+```json
+{
+    "capabilities": {
+        "steering": "live",
+        "compaction": "native",
+        "rewind": {
+            "conversation": true,
+            "files": true,
+            "fileCoverage": "harness_tracked_tools",
+            "dryRun": true
+        },
+        "fork": true,
+        "redo": false,
+        "nativeCommands": true,
+        "externalSessions": true
+    },
+    "plan": {
+        "entries": [
+            { "content": "Update API contract", "status": "completed", "priority": "high" },
+            { "content": "Wire routes", "status": "in_progress" }
+        ]
+    },
+    "diff": {
+        "turnId": "turn_1",
+        "diff": "diff --git a/src/app.ts b/src/app.ts\n..."
+    }
+}
+```
+
+Fields:
+
+- `capabilities` — closed capability summary:
+  - `steering` — `"live"` (mid-turn steering) or `"interrupt"`.
+  - `compaction` — `"native"`, `"handoff"`, or `"none"`.
+  - `rewind` — `{ conversation, files, fileCoverage, dryRun }`, where `fileCoverage` is
+    `"harness_tracked_tools"`, `"workspace_snapshot"`, or `"none"`.
+  - `fork`, `redo`, `nativeCommands`, `externalSessions` — booleans.
+- `plan` — the latest execution plan object (`entries`, plus optional `planId`, `turnId`,
+  `explanation`, `removed`), or `null` when no active plan is present.
+- `diff` — the latest unified turn diff object (`diff`, plus optional `turnId`), or `null` when no
+  turn diff has been reported.
+
+Returns `404` when the agent does not exist.
+
+### `GET /v0/agents/:agentId/checkpoints`
+
+Returns the active turn checkpoint summaries and current lineage head / redo state for one agent.
+
+Response — `200`:
+
+```json
+{
+    "checkpoints": [
+        {
+            "id": "cp1a2b3c4d5e6f7g8h9j0k1m",
+            "turnIndex": 0,
+            "canRewindConversation": true,
+            "canRewindFiles": true,
+            "fileCoverage": "workspace_snapshot",
+            "canFork": true
+        }
+    ],
+    "activeTurnIndex": 0,
+    "activeCheckpointId": "cp1a2b3c4d5e6f7g8h9j0k1m",
+    "canRedo": false
+}
+```
+
+Fields:
+
+- `checkpoints` — ordered active per-turn checkpoint summaries. Targeting checkpoint `i` keeps
+  turns `0..i` and drops turns `i+1..tip`, so the active tip reports `canRewindConversation: false`,
+  `canRewindFiles: false`, and `fileCoverage: "none"`.
+- `activeTurnIndex` — active turn index (`-1` before turn `0` or when rewound before turn `0`).
+- `activeCheckpointId` — active tip checkpoint ID, or `null` when `activeTurnIndex` is `-1`.
+- `canRedo` — `true` when a soft rewind can be undone via `POST /v0/agents/:agentId/redo`.
+
+Returns `404` when the agent does not exist.
+
+### `POST /v0/agents/:agentId/rewind`
+
+Previews (`dryRun: true`) or executes (`dryRun: false` / omitted) a native-first file and/or
+in-place conversation rewind to an earlier turn checkpoint.
+
+Request:
+
+```json
+{
+    "mutationId": "optional-client-value",
+    "checkpointId": "cp1a2b3c4d5e6f7g8h9j0k1m",
+    "scope": "both",
+    "dryRun": false
+}
+```
+
+- `mutationId` — optional mutation echo carried on `agent.checkpoints.updated`.
+- `checkpointId` — optional target checkpoint ID to keep (maps to `targetCheckpointId` internally).
+- `targetTurnIndex` — optional target turn index (`-1` rewinds before turn `0`). At least one of
+  `checkpointId` or `targetTurnIndex` must be provided; supplying both requires them to refer to
+  the same checkpoint.
+- `scope` — `"conversation"`, `"files"`, or `"both"`.
+- `dryRun` — optional boolean; `true` previews file changes and replay requirements with zero
+  filesystem or database mutations and emits no events.
+
+Response — `200`:
+
+```json
+{
+    "result": {
+        "ok": true,
+        "canRewind": true,
+        "dryRun": false,
+        "targetCheckpointId": "cp1a2b3c4d5e6f7g8h9j0k1m",
+        "activeTurnIndex": 0,
+        "filesChanged": ["src/app.ts"],
+        "insertions": 4,
+        "deletions": 2,
+        "skippedLinks": 0,
+        "fileCoverage": "workspace_snapshot",
+        "conversationRewound": true,
+        "filesRewound": true,
+        "canRedo": true,
+        "requiresReplay": false
+    },
+    "checkpoints": [ ... ],
+    "activeTurnIndex": 0,
+    "activeCheckpointId": "cp1a2b3c4d5e6f7g8h9j0k1m",
+    "canRedo": true,
+    "capabilities": { ... },
+    "cursor": "01991f3a-5c1e-7000-8000-2f9a1b3c4d5e"
+}
+```
+
+When `dryRun` is `true`, a valid request targeting a known checkpoint (or `targetTurnIndex: -1`)
+always answers `200` with `result` populated even when `result.canRewind` is `false` so clients can
+inspect `result.error` and diff coverage. When `dryRun` is `false` or omitted, a successful rewind
+commits atomically and appends `agent.checkpoints.updated` before returning `200`; `cursor` is
+captured before the transition.
+
+Errors:
+
+- `400` with code `invalid_request` on malformed input, missing target, or mismatched
+  `checkpointId` and `targetTurnIndex`.
+- `404` with code `not_found` when the agent or requested checkpoint does not exist.
+- `409` with code `conflict` when the agent is archived or managed by another agent, when a
+  non-dry-run rewind is attempted while the agent is actively running a turn, or when a non-dry-run
+  rewind cannot be applied (for example, already at tip, already rewound, or missing file
+  checkpoint).
+
+### `POST /v0/agents/:agentId/redo`
+
+Undoes the latest soft rewind for an idle agent, restoring pre-rewind workspace files and/or
+conversation context paired with the latest rewind's scope.
+
+Request body (optional; empty body is treated as `{}`):
+
+```json
+{ "mutationId": "optional-client-value" }
+```
+
+Response — `200`:
+
+```json
+{
+    "result": {
+        "ok": true,
+        "restoredCheckpointId": "cp2b3c4d5e6f7g8h9j0k1m2n",
+        "activeTurnIndex": 1,
+        "filesChanged": ["src/app.ts"],
+        "insertions": 2,
+        "deletions": 4,
+        "skippedLinks": 0,
+        "conversationRestored": true,
+        "filesRestored": true
+    },
+    "checkpoints": [ ... ],
+    "activeTurnIndex": 1,
+    "activeCheckpointId": "cp2b3c4d5e6f7g8h9j0k1m2n",
+    "canRedo": false,
+    "capabilities": { ... },
+    "cursor": "01991f3a-5c1e-7000-8000-2f9a1b3c4d5e"
+}
+```
+
+Appends `agent.checkpoints.updated` before returning `200`; `cursor` is captured before the
+transition.
+
+Errors:
+
+- `400` with code `invalid_request` on an invalid request body.
+- `404` with code `not_found` when the agent does not exist.
+- `409` with code `conflict` when the agent is archived, managed by another agent, actively running
+  a turn, has nothing to redo, or redo cannot be restored.
+
+### `POST /v0/agents/:agentId/fork`
+
+Forks an agent's conversation at its current active head or an earlier checkpoint into a new agent
+attached to the same project or workspace, and announces `agent.created`.
+
+Request body (optional; empty body is treated as `{}`):
+
+```json
+{
+    "mutationId": "optional-client-value",
+    "upToCheckpointId": "cp1a2b3c4d5e6f7g8h9j0k1m",
+    "upToTurnIndex": 0,
+    "title": "Explore alternative approach"
+}
+```
+
+- `mutationId` — optional mutation echo carried on `agent.created`.
+- `upToCheckpointId` — optional active checkpoint ID cutoff (inclusive).
+- `upToTurnIndex` — optional active turn index cutoff (inclusive). Supplying both requires them to
+  refer to the same active checkpoint.
+- `title` — optional human-readable title for the forked agent (1–512 characters).
+
+Response — `201`:
+
+```json
+{
+    "agent": { "...": "full focused agent object" },
+    "profiles": [ ... ],
+    "slashCommands": [ ... ],
+    "nativeSessionId": "native-fork-session-id",
+    "inheritsFileHistory": false,
+    "upToCheckpointId": "cp1a2b3c4d5e6f7g8h9j0k1m",
+    "cursor": "01991f3a-5c1e-7000-8000-2f9a1b3c4d5e"
+}
+```
+
+`cursor` is captured before the forked agent is created, so streaming from it includes
+`agent.created`. `nativeSessionId` is `null` when the fork fell back to canonical history replay.
+
+Errors:
+
+- `400` with code `invalid_request` on invalid input or mismatched `upToCheckpointId` and
+  `upToTurnIndex`.
+- `404` with code `not_found` when the agent or cutoff checkpoint does not exist.
+- `409` with code `conflict` (or `not_initialized`) when the agent is archived, is a subtask or
+  child agent (`parentAgentId !== null`), is managed by another agent, belongs to an unavailable
+  workspace or project or a bot, task, or Surface chat workspace, or the cutoff checkpoint is
+  already rewound.
 
 ### `POST /v0/agents/:agentId/read`
 
@@ -18089,6 +18533,25 @@ version rules. Snapshot-to-stream cursor and version-gap recovery rules remain u
   chain; replace the prior list whole.
     - `agentId` (ID string).
     - `slashCommands` — the complete ordered command catalog from the focused agent response.
+- `agent.checkpoints.updated` — a turn committed a new checkpoint, or a rewind or redo changed the
+  agent's active checkpoint lineage or redo availability. It is current state and has no resource
+  version chain; replace the prior checkpoint snapshot and capabilities whole.
+    - `agentId` (ID string).
+    - `checkpoints` — the complete ordered array of active `HarnessCheckpointSummary` objects.
+    - `activeTurnIndex` — active turn index (`-1` when before turn `0`).
+    - `activeCheckpointId` — active checkpoint ID, or `null`.
+    - `canRedo` — whether redo is currently available.
+    - `capabilities` — the agent's current `HarnessAgentCapabilities` object.
+    - `mutationId` — optional echo when caused by a tagged mutation.
+- `agent.plan.updated` — a foreign harness reported or removed an execution plan snapshot for the
+  agent. It is live current state and has no resource version chain; replace the prior plan whole
+  (or clear it when `plan.removed` is `true`).
+    - `agentId` (ID string).
+    - `plan` — `{ entries: [{ id?, content, status, priority? }], planId?, turnId?, explanation?, removed? }`.
+- `agent.diff.updated` — a foreign harness emitted a unified turn diff snapshot for the agent. It
+  is live current state and has no resource version chain; replace the prior diff whole.
+    - `agentId` (ID string).
+    - `diff` — `{ diff, turnId? }`.
 
 **Background processes**
 

@@ -1,6 +1,8 @@
+import type { SessionMessage } from "@slopus/happy-providers";
 import type { Context } from "@steve.kite/stdlib";
 
-import type { AgentBaseMessageOptions } from "./AgentBase.js";
+import type { AgentBaseMessageOptions, AgentReplaceContextOptions } from "./AgentBase.js";
+import { AgentBusyError } from "./AgentBusyError.js";
 import type { AgentConfig } from "./AgentConfig.js";
 import type { AgentDatabase } from "./AgentDatabase.js";
 import type { AgentMetadata } from "./AgentMetadata.js";
@@ -82,6 +84,22 @@ export class AgentSystemRef<Database extends AgentDatabase = AgentDatabase> {
     async updateMetadata(ctx: Context, agentId: string, update: AgentMetadata): Promise<void> {
         this.#assertNotLifecycleTarget(agentId);
         await this.#system.updateMetadata(ctx, agentId, update);
+    }
+
+    /** Atomically replace another idle agent's durable conversation history in place. */
+    async replaceContext(
+        ctx: Context,
+        agentId: string,
+        messages: readonly SessionMessage[],
+        options?: AgentReplaceContextOptions,
+    ): Promise<void> {
+        this.#assertNotLifecycleTarget(agentId);
+        if (this.agentId === agentId) {
+            throw new AgentBusyError(
+                `Agent "${agentId}" cannot replace its own context from inside its own loop.`,
+            );
+        }
+        await this.#system.replaceContext(ctx, agentId, messages, options);
     }
 
     /** The direct children of an agent, in durable key order. */

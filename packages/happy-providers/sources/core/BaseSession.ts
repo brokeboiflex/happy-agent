@@ -1,3 +1,4 @@
+import type { HarnessSessionPorts } from "@/core/HarnessPorts.js";
 import type { SessionContext } from "@/core/SessionContext.js";
 import type { SessionCompaction, SessionCompactionOptions } from "@/core/SessionCompaction.js";
 import type { SessionEvent, SessionStream } from "@/core/SessionEvent.js";
@@ -10,6 +11,10 @@ export abstract class BaseSession {
         this.id = id;
     }
 
+    get ports(): HarnessSessionPorts | undefined {
+        return undefined;
+    }
+
     abstract run(ctx: Context, request: SessionRunRequest): SessionStream;
 
     abstract compact(ctx: Context, options: SessionCompactionOptions): Promise<SessionCompaction>;
@@ -17,4 +22,11 @@ export abstract class BaseSession {
     abstract destroy(): void | Promise<void>;
 }
 
-export type { SessionCompaction, SessionContext, SessionEvent, SessionRunRequest, SessionStream };
+export type {
+    HarnessSessionPorts,
+    SessionCompaction,
+    SessionContext,
+    SessionEvent,
+    SessionRunRequest,
+    SessionStream,
+};

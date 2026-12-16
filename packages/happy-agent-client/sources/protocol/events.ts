@@ -97,6 +97,11 @@ import { userDeviceEnvironmentSchema } from "./userEnvironment.js";
 import { storedUserSettingSchema } from "./userSettings.js";
 import { mobileConnectorSchema } from "./mobileConnector.js";
 import type { SlashCommand } from "./slashCommands.js";
+import type {
+    AgentCheckpointsUpdatedPayload,
+    AgentDiffUpdatedPayload,
+    AgentPlanUpdatedPayload,
+} from "./harnesses.js";
 import { connectionListResponseSchema } from "./connections.js";
 import { meshNodeListResponseSchema, meshTransferSchema } from "./mesh.js";
 import { runnerListResponseSchema } from "./runners.js";
@@ -890,6 +895,9 @@ export type HappyAgentEvent =
     | EventEnvelope<"agent.draft.updated", AgentDraftUpdatedPayload>
     | EventEnvelope<"agent.profiles.updated", AgentProfilesUpdatedPayload>
     | EventEnvelope<"agent.slash_commands.updated", AgentSlashCommandsUpdatedPayload>
+    | EventEnvelope<"agent.checkpoints.updated", AgentCheckpointsUpdatedPayload>
+    | EventEnvelope<"agent.plan.updated", AgentPlanUpdatedPayload>
+    | EventEnvelope<"agent.diff.updated", AgentDiffUpdatedPayload>
     | EventEnvelope<"process.started", ProcessStartedPayload>
     | EventEnvelope<"process.updated", ProcessUpdatedPayload>
     | EventEnvelope<"process.exited", ProcessUpdatedPayload>

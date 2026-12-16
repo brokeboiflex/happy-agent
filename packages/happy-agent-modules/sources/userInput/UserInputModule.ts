@@ -9,9 +9,14 @@ import { Type, type Static, type TSchema } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import { afterCommit, type Context } from "@steve.kite/stdlib";
 
-import type { AcpPermissionAnswer } from "@slopus/happy-providers";
+import type {
+    AcpPermissionAnswer,
+    HarnessUserInputOption,
+    HarnessUserInputQuestion,
+    HarnessUserInputResponse,
+} from "@slopus/happy-providers";
 
-import type { ConfigModule, HarnessPermissionAsk } from "../config/index.js";
+import type { ConfigModule, HarnessPermissionAsk, HarnessUserInputAsk } from "../config/index.js";
 import { PresenceModule } from "../presence/index.js";
 
 import {
@@ -31,6 +36,7 @@ import {
     MAX_USER_INPUT_OPTION_LABEL_CHARACTERS,
     MAX_USER_INPUT_PERMISSION_SERVER_CHARACTERS,
     MAX_USER_INPUT_QUESTION_CHARACTERS,
+    MAX_USER_INPUT_QUESTION_ID_LENGTH,
     MAX_USER_INPUT_TIMESTAMP,
     userInputAgentIdSchema,
     userInputAnswerInputUnionSchema,
@@ -59,6 +65,7 @@ import {
     type UserInputRequest,
     type UserInputBatchQuestion,
     type UserInputBatchQuestionInput,
+    type UserInputChoice,
     type UserInputPresenceState,
     type UserInputOptions,
     type UserInputToolInput,
@@ -163,6 +170,9 @@ export class UserInputModule implements AgentModule {
             // For the module's whole life; one runtime starts it once.
             this.#config.onHarnessPermission((ctx, ask, signal) =>
                 this.askHarnessPermission(ctx, ask, signal),
+            );
+            this.#config.onHarnessUserInput((ctx, ask, signal) =>
+                this.askHarnessUserInput(ctx, ask, signal),
             );
             this.#asksForHarnesses = true;
         }
@@ -317,6 +327,109 @@ export class UserInputModule implements AgentModule {
         if (chosen.includes(ALLOW_ONCE)) return "allow_once";
         if (chosen.includes(ALLOW_FOR_SESSION)) return "allow_for_session";
         return "deny";
+    }
+
+    /**
+     * Puts interactive structured questions raised mid-turn by a foreign harness to the person as
+     * an ordinary user-input question on the asking agent. Replying in chat cancels it cleanly via
+     * `cancelForMessage`, secret prompts fail closed because storage is plaintext, and aborting
+     * `signal` withdraws the pending request and returns `{ cancelled: true, answers: {} }`.
+     */
+    async askHarnessUserInput(
+        ctx: Context,
+        ask: HarnessUserInputAsk,
+        signal: AbortSignal,
+    ): Promise<HarnessUserInputResponse> {
+        if (signal.aborted || ask.request.questions.length === 0) {
+            return { cancelled: true, answers: {} };
+        }
+        const trimmedName = ask.harnessName.trim() || ask.harnessId.trim() || "The assistant";
+        const name = trimmedName.slice(0, MAX_USER_INPUT_PERMISSION_SERVER_CHARACTERS);
+        // User input storage and SSE events are plaintext; fail closed rather than persisting secrets.
+        if (ask.request.questions.some((question) => question.isSecret === true)) {
+            ctx.log.warn(
+                `Refused secret user-input prompt from ${name}; user input storage is plaintext.`,
+                {
+                    agentId: ask.agentId,
+                    harnessId: ask.harnessId,
+                    requestId: ask.request.requestId,
+                },
+            );
+            return { cancelled: true, answers: {} };
+        }
+        const entries = normalizeHarnessUserInputQuestions(ask.request.questions);
+        const pending = await this.ask(ctx, ask.agentId, {
+            context: `${name} asked for your input.`,
+            questions: entries.map((entry) => entry.input),
+        });
+        let withdrawPromise: Promise<void> | undefined;
+        const withdraw = (): Promise<void> => {
+            withdrawPromise ??= this.cancel(ctx, ask.agentId, {
+                requestId: pending.id,
+                reason: `${name} no longer needs an answer.`.slice(
+                    0,
+                    MAX_USER_INPUT_CANCEL_REASON_CHARACTERS,
+                ),
+            })
+                .then(() => undefined)
+                .catch((error: unknown) => {
+                    ctx.log.warn(`Could not withdraw the question from ${name}: ${String(error)}`);
+                });
+            return withdrawPromise;
+        };
+        if (signal.aborted) {
+            await withdraw();
+            return { cancelled: true, answers: {} };
+        }
+        const ABORTED = Symbol("harness_user_input_aborted");
+        let onAbort: (() => void) | undefined;
+        const abortPromise = new Promise<typeof ABORTED>((resolve) => {
+            onAbort = (): void => {
+                void withdraw();
+                resolve(ABORTED);
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+        });
+        const waitPromise = this.wait(ctx, ask.agentId, pending.id);
+        let settled: UserInputRequest | typeof ABORTED;
+        try {
+            settled = await Promise.race([waitPromise, abortPromise]);
+        } catch (error) {
+            // Nobody can answer a question whose wait failed; it must not stay open.
+            await withdraw();
+            throw error;
+        } finally {
+            if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+        }
+        if (settled === ABORTED) {
+            // Silence any trailing rejection if `this.wait(...)` rejects after abort won.
+            waitPromise.catch(() => undefined);
+            await withdraw();
+            return { cancelled: true, answers: {} };
+        }
+        if (signal.aborted || settled.status !== "answered") {
+            return { cancelled: true, answers: {} };
+        }
+        const answers: Record<string, readonly string[]> = {};
+        for (const entry of entries) {
+            const rawAnswer =
+                settled.answers !== undefined && Object.hasOwn(settled.answers, entry.normalizedId)
+                    ? settled.answers[entry.normalizedId]
+                    : entries.length === 1
+                      ? settled.answer
+                      : undefined;
+            const values = harnessUserInputAnswerValues(rawAnswer);
+            const existing = Object.hasOwn(answers, entry.originalId)
+                ? answers[entry.originalId]
+                : undefined;
+            Object.defineProperty(answers, entry.originalId, {
+                value: existing === undefined ? values : [...existing, ...values],
+                enumerable: true,
+                writable: true,
+                configurable: true,
+            });
+        }
+        return { cancelled: false, answers };
     }
 
     async wait(
@@ -1556,4 +1669,109 @@ function now(): number {
 /** Fresh opaque identity for a request or an event. */
 function newIdentity(): string {
     return globalThis.crypto.randomUUID().replaceAll("-", "");
+}
+
+interface NormalizedHarnessQuestion {
+    readonly originalId: string;
+    readonly normalizedId: string;
+    readonly input: UserInputBatchQuestionInput;
+}
+
+function normalizeHarnessUserInputQuestions(
+    questions: readonly HarnessUserInputQuestion[],
+): readonly NormalizedHarnessQuestion[] {
+    const bounded = questions.slice(0, MAX_USER_INPUT_BATCH_QUESTION_COUNT);
+    const usedIds = new Set<string>();
+    return bounded.map((raw, index) => {
+        const originalId = raw.id;
+        const normalizedId = allocateUniqueQuestionId(originalId, index, usedIds);
+        const trimmedHeader = raw.header.trim();
+        const header = (
+            trimmedHeader.length > 0
+                ? trimmedHeader
+                : bounded.length === 1
+                  ? "Question"
+                  : `Question ${String(index + 1)}`
+        ).slice(0, MAX_USER_INPUT_HEADER_CHARACTERS);
+        const trimmedQuestion = raw.question.trim();
+        const question = (
+            trimmedQuestion.length > 0
+                ? trimmedQuestion
+                : trimmedHeader.length > 0
+                  ? trimmedHeader
+                  : `Question ${String(index + 1)}`
+        ).slice(0, MAX_USER_INPUT_QUESTION_CHARACTERS);
+        const choices = normalizeHarnessChoices(raw.options);
+        const input: UserInputBatchQuestionInput = {
+            id: normalizedId,
+            header,
+            question,
+            ...(choices === undefined
+                ? {}
+                : {
+                      options: {
+                          choices,
+                          multiSelect: raw.multiSelect === true,
+                      },
+                  }),
+        };
+        return { originalId, normalizedId, input };
+    });
+}
+
+function isUnsafeObjectPropertyName(key: string): boolean {
+    return (
+        key === "__proto__" ||
+        key === "prototype" ||
+        key === "constructor" ||
+        key in Object.prototype
+    );
+}
+
+function allocateUniqueQuestionId(rawId: string, index: number, usedIds: Set<string>): string {
+    const trimmed = rawId.trim();
+    const safeBase =
+        trimmed.length > 0 && !isUnsafeObjectPropertyName(trimmed)
+            ? trimmed
+            : `question_${String(index + 1)}`;
+    const base = safeBase.slice(0, MAX_USER_INPUT_QUESTION_ID_LENGTH);
+    if (!usedIds.has(base)) {
+        usedIds.add(base);
+        return base;
+    }
+    for (let suffix = 2; ; suffix += 1) {
+        const tag = `_${String(suffix)}`;
+        const candidate = `${base.slice(0, MAX_USER_INPUT_QUESTION_ID_LENGTH - tag.length)}${tag}`;
+        if (!usedIds.has(candidate)) {
+            usedIds.add(candidate);
+            return candidate;
+        }
+    }
+}
+
+function normalizeHarnessChoices(
+    options: readonly HarnessUserInputOption[] | undefined,
+): UserInputChoice[] | undefined {
+    if (options === undefined || options.length === 0) return undefined;
+    const choices: UserInputChoice[] = [];
+    const seenLabels = new Set<string>();
+    for (const option of options) {
+        if (choices.length >= MAX_USER_INPUT_OPTION_COUNT) break;
+        const label = option.label.trim().slice(0, MAX_USER_INPUT_OPTION_LABEL_CHARACTERS);
+        if (label.length === 0 || seenLabels.has(label)) continue;
+        seenLabels.add(label);
+        const rawDescription = option.description?.trim() ?? "";
+        const description = (rawDescription.length > 0 ? rawDescription : label).slice(
+            0,
+            MAX_USER_INPUT_OPTION_DESCRIPTION_CHARACTERS,
+        );
+        choices.push({ label, description });
+    }
+    return choices.length === 0 ? undefined : choices;
+}
+
+function harnessUserInputAnswerValues(answer: UserInputAnswer | undefined): readonly string[] {
+    if (answer === undefined) return [];
+    if (typeof answer === "string") return [answer];
+    return [...(answer.selectedOptions ?? []), ...(answer.text === undefined ? [] : [answer.text])];
 }

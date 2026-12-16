@@ -1,11 +1,13 @@
 import type { Context } from "@steve.kite/stdlib";
 
 import { BaseProvider } from "@/core/BaseProvider.js";
+import type { ExternalSessionsPort, HarnessCallbacks } from "@/core/HarnessPorts.js";
 import type { ProviderModality } from "@/core/ProviderModality.js";
 import type { SessionOptions } from "@/core/SessionOptions.js";
 import type { SessionReasoningEffort } from "@/core/SessionRunRequest.js";
 import type { AcpConnect } from "@/protocol/acp/AcpConnection.js";
 import { AcpSession } from "@/protocol/acp/AcpSession.js";
+import { createAcpExternalSessionsPort } from "@/protocol/acp/impl/acpExternalSessions.js";
 
 /** How to start the foreign agent: an ACP server speaking NDJSON JSON-RPC over stdio. */
 export interface AcpAgentLaunch {
@@ -51,6 +53,12 @@ export interface AcpTurnEnvironment {
         question: AcpPermissionQuestion,
         signal: AbortSignal,
     ) => Promise<AcpPermissionAnswer | AcpPermissionRefusal>;
+    /**
+     * Outbound harness callbacks for this turn (`requestPermission`, `reportPlan`,
+     * `onCommandsChanged`, etc.). When `callbacks.requestPermission` is provided it takes
+     * precedence over `askPermission`.
+     */
+    readonly callbacks?: HarnessCallbacks;
 }
 
 /** One ACP session configuration option to set before a prompt. */
@@ -99,6 +107,8 @@ export interface AcpProviderOptions {
     /** The cwd and permission a turn runs under, read from the agent's context. */
     readonly environment: (ctx: Context) => AcpTurnEnvironment;
     readonly profile?: AcpAgentProfile;
+    /** Default outbound harness callbacks when not overridden by `environment(ctx).callbacks`. */
+    readonly callbacks?: HarnessCallbacks;
 }
 
 /**
@@ -114,10 +124,19 @@ export class AcpProvider extends BaseProvider {
     static override readonly outputTypes: readonly ProviderModality[] = ["text"];
 
     readonly options: AcpProviderOptions;
+    #externalSessions: ExternalSessionsPort | undefined;
 
     constructor(options: AcpProviderOptions) {
         super();
         this.options = options;
+    }
+
+    override get externalSessions(): ExternalSessionsPort | undefined {
+        if (this.options.connect === undefined && this.options.launch === undefined) {
+            return undefined;
+        }
+        this.#externalSessions ??= createAcpExternalSessionsPort(this.options);
+        return this.#externalSessions;
     }
 
     override async session(id: string, options: SessionOptions): Promise<AcpSession> {
