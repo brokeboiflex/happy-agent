@@ -20,6 +20,10 @@
 // Started as Antigravity is, with --agent, --add-dir and --log-file, it logs the agent file it
 // finds when a session opens and writes a log, where SCRIPTED_AGY_FALLBACK makes it report that
 // the agent was not found, as agy does before falling back to its default agent.
+//
+// With SCRIPTED_ACP_THOUGHT_LEVELS it offers a thinking level only for the selected model, as agy
+// does: low and high for m1, none for m2-high, where setting one is refused. Selecting a model
+// without the current level resets it to the model's last one.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -43,6 +47,8 @@ const flag = (name) => {
 const agyAgent = flag("--agent");
 const agyLog = flag("--log-file");
 if (agyLog !== undefined) appendFileSync(agyLog, "I0000 started\n");
+const THOUGHT_LEVELS = { m1: ["low", "high"], "m2-high": [] };
+const thoughtLevels = process.env.SCRIPTED_ACP_THOUGHT_LEVELS !== undefined;
 const known = () =>
     existsSync(sessionsFile) ? JSON.parse(readFileSync(sessionsFile, "utf8")) : {};
 
@@ -51,6 +57,7 @@ class ScriptedAgent {
     #servers = new Map();
     #cancelled = new Map();
     #throttled = false;
+    #selected = new Map();
 
     constructor(conn) {
         this.#conn = conn;
@@ -75,6 +82,8 @@ class ScriptedAgent {
             approvedTools: params._meta?.["happy/approvedTools"],
             systemPrompt: params._meta?.antigravity?.systemPrompt?.append,
         });
+        this.#selected.set(sessionId, { model: "m1", thought: "high" });
+        if (thoughtLevels) return { sessionId, configOptions: this.#thoughtOptions(sessionId) };
         return {
             sessionId,
             configOptions: [
@@ -122,7 +131,46 @@ class ScriptedAgent {
 
     async setSessionConfigOption(params) {
         log({ method: "setSessionConfigOption", configId: params.configId, value: params.value });
-        return { configOptions: [] };
+        if (!thoughtLevels) return { configOptions: [] };
+        const selected = this.#selected.get(params.sessionId);
+        if (params.configId === "model") {
+            selected.model = params.value;
+            const levels = THOUGHT_LEVELS[params.value] ?? [];
+            if (!levels.includes(selected.thought)) selected.thought = levels.at(-1);
+        } else if (params.configId === "thought_level") {
+            if (!(THOUGHT_LEVELS[selected.model] ?? []).includes(params.value)) {
+                throw acp.RequestError.invalidParams(undefined, "Thinking level not offered");
+            }
+            selected.thought = params.value;
+        }
+        return { configOptions: this.#thoughtOptions(params.sessionId) };
+    }
+
+    #thoughtOptions(sessionId) {
+        const selected = this.#selected.get(sessionId);
+        const levels = THOUGHT_LEVELS[selected.model] ?? [];
+        return [
+            {
+                id: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: selected.model,
+                options: Object.keys(THOUGHT_LEVELS).map((value) => ({ value, name: value })),
+            },
+            ...(levels.length === 0
+                ? []
+                : [
+                      {
+                          id: "thought_level",
+                          name: "Thinking",
+                          category: "thought_level",
+                          type: "select",
+                          currentValue: selected.thought,
+                          options: levels.map((value) => ({ value, name: value })),
+                      },
+                  ]),
+        ];
     }
 
     async authenticate() {

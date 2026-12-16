@@ -100,6 +100,10 @@ harness once per account in the background, opens an empty session without promp
 the models and efforts the agent offers, and keeps the answer. Model IDs are
 `<harness type>/<the agent's own model value>`, such as `claude-code/opus`,
 `codex-cli/gpt-6.1-sol`, `opencode/openai/gpt-5.5`, or `acp/goose/<model>` for a generic agent.
+Antigravity reports thinking levels only for the selected model, so the daemon selects each of
+its models in turn in that same session, still without prompting, to read their efforts. A model
+it offers no thinking level for, such as an Orchestrator, is listed at medium alone and is never
+sent one.
 
 The picker lists each account's models from every harness on it: Happy's models and, beside them,
 `Claude Code · Opus` and the rest. Until an agent has answered once, Claude Code, Codex CLI, and

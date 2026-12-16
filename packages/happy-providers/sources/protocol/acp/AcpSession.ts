@@ -599,7 +599,18 @@ export class AcpSession extends BaseSession {
         for (const option of wanted) {
             const configId = acpConfigOptionId(this.#advertised, option);
             if (configId === undefined) continue;
-            if (this.#applied.get(configId) === option.value) continue;
+            // What was last set is set again when the agent reports another current value:
+            // changing one option can reset another, as agy resets the thinking level after a
+            // model without one.
+            const current = this.#advertised?.find(
+                (candidate) => candidate.id === configId,
+            )?.currentValue;
+            if (
+                this.#applied.get(configId) === option.value &&
+                (current === undefined || current === option.value)
+            ) {
+                continue;
+            }
             // A value the agent does not offer, such as a model it no longer serves, would fail
             // the whole turn; the agent keeps its current choice instead.
             if (!acpAcceptsConfigValue(this.#advertised, configId, option.value)) continue;

@@ -293,7 +293,10 @@ export {
     type AcpTurnEnvironment,
 } from "@/protocol/acp/AcpProvider.js";
 export { AcpSession, type AcpSessionOptions } from "@/protocol/acp/AcpSession.js";
-export { acpDiscoverModels } from "@/protocol/acp/acpDiscoverModels.js";
+export {
+    acpDiscoverModels,
+    type AcpDiscoverModelsOptions,
+} from "@/protocol/acp/acpDiscoverModels.js";
 export type { AcpSelectValue } from "@/protocol/acp/impl/acpConfigOptions.js";
 export {
     FOREIGN_AGENT_TYPES,

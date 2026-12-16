@@ -88,6 +88,7 @@ export async function refreshForeignAgentModels(
         route.agent.connect(foreignAgentStart(route, environment)),
         cwd,
         signal,
+        { effortsPerModel: route.agent.effortsPerModel === true },
     );
     const models = route.agent.modelsFromSelector(values);
     if (models.length === 0) return false;

@@ -71,6 +71,11 @@ export interface ForeignAgent {
     connectReadOnly?(start: ForeignAgentStart): AcpConnect;
     /** The models assumed until the agent has been asked which it serves. */
     readonly models: readonly ForeignAgentModel[];
+    /**
+     * Whether the agent reports thinking levels only for the selected model, so discovery selects
+     * each model in turn to learn its efforts.
+     */
+    readonly effortsPerModel?: boolean;
     /** Turn the values of the agent's own model selector into Happy models. */
     readonly modelsFromSelector: (
         values: readonly AcpSelectValue[],

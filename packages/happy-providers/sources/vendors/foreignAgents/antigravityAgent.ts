@@ -86,6 +86,7 @@ export const antigravityAgent: ForeignAgent = {
         return happyAgyConnect(defaultAntigravityLaunch(start), true);
     },
     models,
+    effortsPerModel: true,
     modelsFromSelector,
     profile: {
         modelOptions: (selected, effort) => {
@@ -95,11 +96,12 @@ export const antigravityAgent: ForeignAgent = {
             const level = effort ?? known?.defaultEffort ?? "medium";
             // agy names most models plainly and takes the effort as its thinking level; a model
             // it serves at one effort only carries that effort in its name. Only the value agy
-            // offers is set.
+            // offers is set, and a model with no thinking level (the Orchestrators), which agy
+            // refuses one for, gets none.
             return [
                 { configId: "model", value: name },
                 { configId: "model", value: `${name}-${level}` },
-                { configId: "thought_level", value: level },
+                { configId: "thought_level", category: "thought_level", value: level },
             ];
         },
         // agy 1.5.10 declared about 60 KB of MCP tools to its model and dropped the rest without a
@@ -146,24 +148,45 @@ function happyAgyConnect(launch: AcpAgentLaunch, readOnly: boolean): AcpConnect 
 /**
  * agy lists most models by name and takes their effort as a separate thinking level, and names a
  * model it serves at one effort only with that effort (`gpt-oss-120b-medium`). Each base name
- * becomes one Happy model: a suffixed one at its suffixes, a plain one at the thinking levels.
+ * becomes one Happy model: a suffixed one at its suffixes, a plain one at the thinking levels agy
+ * offered once it was selected (discovery records them as `meta.efforts`). A model agy offers no
+ * thinking level for is listed at medium alone, which is never sent. Without a record, the
+ * curated list or the three common levels stand in.
  */
 function modelsFromSelector(values: readonly AcpSelectValue[]): readonly ForeignAgentModel[] {
-    const grouped = new Map<string, { label: string; efforts: Set<SessionReasoningEffort> }>();
-    for (const { value, name } of values) {
+    const grouped = new Map<
+        string,
+        {
+            label: string;
+            efforts: Set<SessionReasoningEffort>;
+            offered: readonly SessionReasoningEffort[] | undefined;
+        }
+    >();
+    for (const { value, name, meta } of values) {
         const effort = EFFORT_SUFFIXES.find((level) => value.endsWith(`-${level}`));
         const base = effort === undefined ? value : value.slice(0, -(effort.length + 1));
+        const reported = meta?.["efforts"];
         const entry = grouped.get(base) ?? {
             label: modelLabel(base, name, effort),
             efforts: new Set(),
+            offered: Array.isArray(reported)
+                ? EFFORT_SUFFIXES.filter((level) => reported.includes(level))
+                : undefined,
         };
         if (effort !== undefined) entry.efforts.add(effort);
         grouped.set(base, entry);
     }
-    return [...grouped].map(([base, { label, efforts }]) => {
+    return [...grouped].map(([base, { label, efforts, offered }]) => {
         const levels = EFFORT_SUFFIXES.filter((level) => efforts.has(level));
         const curated = models.find((candidate) => candidate.id === `antigravity/${base}`);
-        const effortLevels = levels.length > 0 ? levels : (curated?.effortLevels ?? THREE);
+        const effortLevels =
+            levels.length > 0
+                ? levels
+                : offered !== undefined
+                  ? offered.length > 0
+                      ? offered
+                      : (["medium"] as const)
+                  : (curated?.effortLevels ?? THREE);
         const defaultEffort =
             curated !== undefined && effortLevels.includes(curated.defaultEffort)
                 ? curated.defaultEffort

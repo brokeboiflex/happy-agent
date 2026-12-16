@@ -878,6 +878,100 @@ describe("AcpSession", () => {
         ]);
     }, 30_000);
 
+    it("learns each model's thinking levels by selecting it, for an agent that reports them so", async () => {
+        const directory = mkdtempSync(join(tmpdir(), "acp-discover-"));
+        const launch = {
+            command: process.execPath,
+            args: [AGENT],
+            env: {
+                SCRIPTED_ACP_LOG: join(directory, "agent.jsonl"),
+                SCRIPTED_ACP_THOUGHT_LEVELS: "1",
+            },
+        };
+        expect(await acpDiscoverModels(launch, directory, undefined, { effortsPerModel: true })).toEqual([
+            { value: "m1", name: "m1", meta: { efforts: ["low", "high"] } },
+            { value: "m2-high", name: "m2-high", meta: { efforts: [] } },
+        ]);
+        // Without asking for them, nothing is selected and no efforts are recorded.
+        expect(await acpDiscoverModels(launch, directory)).toEqual([
+            { value: "m1", name: "m1" },
+            { value: "m2-high", name: "m2-high" },
+        ]);
+
+        expect(
+            antigravityAgent.modelsFromSelector([
+                {
+                    value: "gemini-4-neon",
+                    name: "Gemini 4 Neon",
+                    meta: { efforts: ["low", "medium", "high", "xhigh"] },
+                },
+                // agy's levels win over the curated ones.
+                {
+                    value: "gemini-4-carbon",
+                    name: "Gemini 4 Carbon",
+                    meta: { efforts: ["low", "high"] },
+                },
+                { value: "gemini-pro-orchestrator", name: "Orchestrator", meta: { efforts: [] } },
+            ]),
+        ).toEqual([
+            expect.objectContaining({
+                id: "antigravity/gemini-4-neon",
+                effortLevels: ["low", "medium", "high", "xhigh"],
+                defaultEffort: "medium",
+            }),
+            expect.objectContaining({
+                id: "antigravity/gemini-4-carbon",
+                effortLevels: ["low", "high"],
+                defaultEffort: "low",
+            }),
+            // A model with no thinking level is listed at medium, which is never sent.
+            expect.objectContaining({
+                id: "antigravity/gemini-pro-orchestrator",
+                effortLevels: ["medium"],
+                defaultEffort: "medium",
+            }),
+        ]);
+    }, 30_000);
+
+    it("sets a thinking level only where the model offers one, and again after the agent resets it", async () => {
+        let selection = { model: "m1", effort: "low" };
+        const h = harness({
+            env: { SCRIPTED_ACP_THOUGHT_LEVELS: "1" },
+            profile: {
+                modelOptions: () => [
+                    { configId: "model", value: selection.model },
+                    {
+                        configId: "thought_level",
+                        category: "thought_level",
+                        value: selection.effort,
+                    },
+                ],
+            },
+        });
+        const session = await h.session();
+        h.user("one");
+        await h.run(session);
+        selection = { model: "m2-high", effort: "low" };
+        h.user("two");
+        expect(done(await h.run(session))).toMatchObject({ state: "normal" });
+        // Back on m1 the agent has reset its level, as agy does, so it is set again.
+        selection = { model: "m1", effort: "low" };
+        h.user("three");
+        expect(done(await h.run(session))).toMatchObject({ state: "normal" });
+        expect(
+            h
+                .log()
+                .filter((entry) => entry.method === "setSessionConfigOption")
+                .map((entry) => [entry.configId, entry.value]),
+        ).toEqual([
+            ["model", "m1"],
+            ["thought_level", "low"],
+            ["model", "m2-high"],
+            ["model", "m1"],
+            ["thought_level", "low"],
+        ]);
+    }, 30_000);
+
     it("assumes Gemini 4 Carbon first, with Antigravity's three efforts", () => {
         expect(antigravityAgent.models[0]).toMatchObject({
             id: "antigravity/gemini-4-carbon",
@@ -891,7 +985,7 @@ describe("AcpSession", () => {
         ).toEqual([
             { configId: "model", value: "gemini-4-carbon" },
             { configId: "model", value: "gemini-4-carbon-medium" },
-            { configId: "thought_level", value: "medium" },
+            { configId: "thought_level", category: "thought_level", value: "medium" },
         ]);
         expect(antigravityAgent.profile.permissionOptions?.("workspace_write")).toEqual([
             { configId: "mode", value: "default" },
