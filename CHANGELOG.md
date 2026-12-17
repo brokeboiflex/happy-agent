@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added protocol 37 `PATCH /v0/agents/:agentId` and the client's `renameAgent()`, so a person can
+  rename a session. A chosen title is final: automatic naming never writes over it.
 - Added protocol 34 owner-only HTTP routes to add and remove standalone server connections by
   URL, so desktop can connect to a cloud team without asking an admin bot.
 - Added required local-plugin author/category metadata and an authenticated, generation-bound PNG

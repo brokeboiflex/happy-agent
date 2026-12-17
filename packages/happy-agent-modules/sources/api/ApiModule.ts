@@ -109,6 +109,7 @@ import {
     createFileArtifactRequestSchema as publishedCreateArtifactRequestSchema,
     createBotRequestSchema,
     createTaskRequestSchema,
+    renameAgentRequestSchema,
     renameTaskRequestSchema,
     joinTaskRequestSchema,
     leaveTaskRequestSchema,
@@ -509,7 +510,7 @@ import {
 } from "./projectCredentialDiagnostics.js";
 import { SubtaskInputError, SubtasksModule } from "../subtasks/index.js";
 
-const API_PROTOCOL_VERSION = 36;
+const API_PROTOCOL_VERSION = 37;
 
 const addServerConnectionRequestSchema = Type.Object(
     {
@@ -5726,6 +5727,10 @@ export class ApiModule implements AgentModule {
             sendJson(response, 200, await this.#focusedAgentResponse(ctx, agentMatch[1] as string));
             return true;
         }
+        if (agentMatch !== null && request.method === "PATCH") {
+            await this.#handleAgentRename(ctx, request, response, agentMatch[1] as string);
+            return true;
+        }
         const action =
             /^\/v0\/agents\/([a-z][a-z0-9]*)\/(send|actions|messages|question|abort|compact|capabilities|checkpoints|rewind|redo|fork|read|archive|unarchive|reorder|subtask-reorder|draft|usage|mode|bootstrap|activity)$/.exec(
                 url.pathname,
@@ -7305,6 +7310,40 @@ export class ApiModule implements AgentModule {
             ),
             processes: await this.#compute.listProcesses(ctx, agentId),
         };
+    }
+
+    /**
+     * A person names the session. The title is theirs from then on: automatic naming never writes
+     * over it, even when it repeats the generated one. A bot's, task's, or Surface's conversation
+     * carries its owner's name and is renamed through that owner. Like every agent mutation it is
+     * not guarded by `If-Match`: the last rename wins.
+     */
+    async #handleAgentRename(
+        ctx: Context,
+        request: IncomingMessage,
+        response: ServerResponse,
+        agentId: string,
+    ): Promise<void> {
+        const body = await bodyAs(request, renameAgentRequestSchema, "agent rename");
+        if ((await this.#bots.forAgent(ctx, agentId)) !== undefined) {
+            throw new ApiError(409, "conflict", "Rename this agent through its bot.");
+        }
+        if ((await this.#tasks?.forAgent(ctx, agentId)) !== undefined) {
+            throw new ApiError(409, "conflict", "Rename this agent through its task.");
+        }
+        if ((await this.#surfaces?.chatForAgent(ctx, agentId)) !== undefined) {
+            throw new ApiError(
+                409,
+                "conflict",
+                "A Surface's shared chat is named after its Surface.",
+            );
+        }
+        await this.#assertUserControlledAgent(ctx, agentId, true);
+        const title = body.title.trim();
+        await this.#withMutationId(body.mutationId, async () => {
+            await this.#updateAgentMetadata(ctx, agentId, { title });
+        });
+        sendJson(response, 200, await this.#focusedAgentResponse(ctx, agentId));
     }
 
     async #focusedAgentResponse(ctx: Context, agentId: string): Promise<Record<string, unknown>> {

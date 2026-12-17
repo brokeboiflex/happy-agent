@@ -14,6 +14,7 @@ import type {
 import {
     cuid2Schema,
     eventCursorSchema,
+    mutationIdSchema,
     Nullable,
     resourceVersionSchema,
     timestampSchema,
@@ -300,6 +301,25 @@ export interface CreateAgentRequest {
     id?: Cuid2;
     mutationId?: string;
 }
+
+/** A title a person gave a session: nonblank, bounded, and free of ASCII control characters. */
+export const agentTitleSchema = Type.String({
+    maxLength: 256,
+    minLength: 1,
+    pattern: "^(?=.*\\S)[^\\x00-\\x1f\\x7f]+$",
+});
+export type AgentTitle = Static<typeof agentTitleSchema>;
+
+/**
+ * `PATCH /v0/agents/:agentId`, protocol 37 or newer — no `If-Match`; the last rename wins. The
+ * daemon trims the title, and the agent keeps it: automatic naming never writes over it. A bot's,
+ * task's, or Surface's conversation is renamed through its owner instead.
+ */
+export const renameAgentRequestSchema = Type.Object({
+    mutationId: Type.Optional(mutationIdSchema),
+    title: agentTitleSchema,
+});
+export type RenameAgentRequest = Static<typeof renameAgentRequestSchema>;
 
 /** `POST /v0/agents/:agentId/abort` */
 export interface AbortAgentRequest {

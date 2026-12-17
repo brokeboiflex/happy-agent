@@ -103,6 +103,13 @@ export class TitlesModule implements AgentModule<AnyAgentTool> {
             agentRestoredTransact: (_hookCtx, scope) => {
                 this.#store = scope.sharedKV;
             },
+            // Every title write forgets that the title was generated; naming records its own
+            // write again in the same transaction. Any other write, even one repeating the
+            // generated title, is a decision that refinement must never overwrite.
+            metadataChangedTransact: async (hookCtx, scope, change) => {
+                if (!Object.hasOwn(change.update, "title")) return;
+                await this.#generatedTitles(scope.sharedKV).delete(hookCtx, scope.agent.id);
+            },
             messageAcceptedTransact: async (hookCtx, scope, accepted) => {
                 this.#store ??= scope.sharedKV;
                 if (accepted.message.role !== "user") return;
@@ -204,11 +211,15 @@ export class TitlesModule implements AgentModule<AnyAgentTool> {
                 sessionNamed: typeof config.metadata?.title === "string",
                 ...(workspace === undefined ? {} : { workspace }),
             });
-            if (this.#closed || names.title === undefined) return;
-            const latest = await agents.config(ctx, agentId);
-            if (latest === undefined || typeof latest.metadata?.title === "string") return;
-            await agents.updateMetadata(ctx, agentId, { title: names.title });
-            await this.#recordGeneratedTitle(ctx, agentId, names.title);
+            const title = names.title;
+            if (this.#closed || title === undefined) return;
+            // Checked and written in one transaction, so a title chosen meanwhile always wins.
+            await ctx.inTx(async (txCtx) => {
+                const latest = await agents.config(txCtx, agentId);
+                if (latest === undefined || typeof latest.metadata?.title === "string") return;
+                await agents.updateMetadata(txCtx, agentId, { title });
+                await this.#recordGeneratedTitle(txCtx, agentId, title);
+            });
         } catch (error) {
             ctx.log.debug(
                 "Naming an agent from its first user message did not happen.",
@@ -270,10 +281,25 @@ export class TitlesModule implements AgentModule<AnyAgentTool> {
                 ...(typeof currentTitle === "string" ? { currentTitle } : {}),
             });
             if (this.#closed || title === undefined || title === currentTitle) return;
-            const latest = await agents.config(ctx, agentId);
-            if (latest === undefined || latest.metadata?.title !== currentTitle) return;
-            await agents.updateMetadata(ctx, agentId, { title });
-            await this.#recordGeneratedTitle(ctx, agentId, title);
+            // A title chosen while the model answered, even one repeating the generated title,
+            // dropped its provenance; checking both in the write's transaction lets it win.
+            await ctx.inTx(async (txCtx) => {
+                const latest = await agents.config(txCtx, agentId);
+                if (latest === undefined || latest.metadata?.title !== currentTitle) return;
+                if (
+                    typeof currentTitle === "string" &&
+                    !(await this.#isCurrentGeneratedTitle(
+                        txCtx,
+                        this.#requireStore(),
+                        agentId,
+                        currentTitle,
+                    ))
+                ) {
+                    return;
+                }
+                await agents.updateMetadata(txCtx, agentId, { title });
+                await this.#recordGeneratedTitle(txCtx, agentId, title);
+            });
         } catch (error) {
             ctx.log.debug(
                 "Refining an agent title from its second user message did not happen.",

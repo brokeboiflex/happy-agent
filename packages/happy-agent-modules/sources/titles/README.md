@@ -50,8 +50,10 @@ again is looking for the name they last saw.
 
 Only the exact title automatic naming last wrote is eligible. A title supplied during agent
 creation, or one a user or agent changed afterwards, has no generated-title provenance and is
-final. Refinement checks that provenance both when the second message commits and immediately
-before inference, so a deliberate rename racing the task still wins.
+final, even when it repeats the generated words. Refinement checks that provenance when the second
+message commits, immediately before inference, and again in the transaction that writes its
+answer, so a deliberate rename racing the task still wins. Initial naming likewise writes only if
+the chat is still untitled in that same transaction.
 
 It happens once and off the critical path. The per-agent user-message counter advances in the same
 transaction that accepts each message, so restarts and concurrent sends cannot buy duplicate title
@@ -96,7 +98,8 @@ messages have committed. It is capped at two because later messages never trigge
 shared Agent KV store retains generated-title provenance and the workspace naming fact.
 
 Under `generated-titles` is the exact title automatic naming last wrote for each agent. A different
-current title is deliberate and cannot be refined over.
+current title is deliberate and cannot be refined over. Every other write of an agent's title drops
+the entry in the same transaction, through the module's metadata hook.
 
 Under `named` are the workspaces that have already been named from a chat. A workspace takes the name
 of its first chat once and never again; the key is only written once a name has actually arrived, so

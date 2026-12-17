@@ -481,6 +481,11 @@ newer to send `force`; an older compatible daemon answers it with `400`, and a c
 an ordinary refresh instead. Older daemons omit `skipped`, and a client then treats every selected
 account missing from `started` as not read now, without a reason.
 
+Protocol 37 adds renaming an agent: `PATCH /v0/agents/:agentId`. Clients that let a person rename a
+session require protocol 37 or newer. An older compatible daemon answers the route with `404`, which
+cannot be told apart from an unknown agent, so clients check the protocol instead of probing and
+offer no renaming on an older daemon.
+
 Account provenance, configuration history blocks, and structured error details are additive output
 and do not increment the protocol version. Clients tolerate their absence and older clients keep
 their existing text rendering. Existing sends and idle-only compaction remain unchanged.
@@ -8467,6 +8472,31 @@ codec. Sending an absent, unknown, or later-removed ID still follows the toleran
 it decodes to `null` instead of rejecting the message. Current daemons always emit `profiles: []`.
 When the catalog changes, `agent.profiles.updated` replaces a client's cached list. The field is
 optional on focused responses so clients remain compatible with older protocol-22 daemons.
+
+### `PATCH /v0/agents/:agentId`
+
+Renames the agent: sets its `title`. Protocol 37 or newer. Like the agent's other mutations it does
+not use `If-Match`: a header sent anyway is ignored, and when renames race, the last one wins.
+
+Request: `{ "title": "Fix the login redirect loop", "mutationId": "..." }`
+
+- `title` — required; 1 to 256 characters, at least one of them not whitespace, with no ASCII
+  control characters, so no line breaks. The daemon trims surrounding whitespace before storing
+  it.
+
+A chosen title is final. `titleStatus` is `"ready"`, and automatic naming never writes over the
+title: not afterwards, not from a naming attempt already in flight when the rename lands, and not
+when the chosen title repeats the generated one. An archived agent can be renamed.
+
+The conversation of a bot, a task, or a Surface's shared chat carries its owner's name, so renaming
+its agent is `409`: rename the bot through `PATCH /v0/bots/:botId`, the task through
+`PATCH /v0/tasks/:taskId`, or the Surface instead. An agent managed by another agent that is not a
+subtask is `409`, as for its other mutations. A missing or invalid `title` is
+`400 invalid_request`.
+
+Response — `200`: `{ "agent": { ... }, "profiles": [ ... ], "slashCommands": [ ... ] }` with the
+new `title` and `version`, and an `agent.updated` event after commit carrying `title` and
+`titleStatus`, echoing `mutationId`. `404` when no such agent exists.
 
 ### `GET /v0/agents/:agentId/mode`
 

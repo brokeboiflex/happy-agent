@@ -30,6 +30,13 @@ title supplied during creation or changed later by a user or agent has no matchi
 must remain final. Write provenance after metadata; a crash between the two safely gives up a
 refinement instead of misclassifying a deliberate title as generated.
 
+Comparing text alone was not enough once people could rename a plain session: a person who renames
+it to exactly the generated title has decided on it, but the text still matched the provenance and
+refinement could replace it. Every metadata write that carries `title` now drops the provenance in
+its own transaction, and naming records it again in the same transaction as its own write. Naming
+also checks the current title (and, for refinement, the provenance) inside the transaction that
+writes its answer, so a rename committed while the model was answering is never overwritten.
+
 Initial naming must use the combined `nameFromFirstMessage` operation. The title-only suggestion
 path loses workspace propagation. The module resolves direct workspace placement and then walks
 agent ancestry, so a collaborator inherits the same eligible workspace as its parent. Workspace

@@ -75,6 +75,7 @@ import type {
     CreateAgentRequest,
     FailureResolutionResponse,
     MutationOnlyRequest,
+    RenameAgentRequest,
     ReorderAgentRequest,
     ReorderSubtaskRequest,
     RetryFailedTurnRequest,
@@ -4742,6 +4743,23 @@ export class HappyAgentClient {
         return await this.#json({
             method: "GET",
             path: `v0/agents/${encodeURIComponent(agentId)}`,
+            signal: options.signal,
+        });
+    }
+
+    /**
+     * `PATCH /v0/agents/:agentId` — rename; ends automatic naming for the session. Protocol 37 or
+     * newer; not guarded by `If-Match`, so the last rename wins.
+     */
+    async renameAgent(
+        agentId: Cuid2,
+        request: RenameAgentRequest,
+        options: RequestOptions = {},
+    ): Promise<AgentResponse> {
+        return await this.#json({
+            method: "PATCH",
+            path: `v0/agents/${encodeURIComponent(agentId)}`,
+            json: request,
             signal: options.signal,
         });
     }

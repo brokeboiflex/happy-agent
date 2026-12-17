@@ -125,6 +125,6 @@ describe("POST /v0/usage/refresh", () => {
         await expect(
             gym.client.refreshProviderUsage({ force: "yes" } as never),
         ).rejects.toMatchObject({ status: 400 });
-        expect((await gym.client.getHealth()).version.protocol).toBe(36);
+        expect((await gym.client.getHealth()).version.protocol).toBeGreaterThanOrEqual(36);
     }, 60_000);
 });

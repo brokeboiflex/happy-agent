@@ -651,6 +651,11 @@ An application that requires unnamed creation may require protocol 24 throughout
 checks the daemon's protocol and may open the conversation locally, queuing sends until creation
 succeeds. Keep `id` for retries; conflicting child IDs return `409`. Omitted IDs are daemon-generated.
 
+`renameAgent(agentId, { title })` renames a session on protocol 37 or newer; check the protocol
+first, because an older daemon answers `404`. It takes no `ifMatch`: the last rename wins. The
+title is final, so automatic naming never replaces it. A bot's, task's, or Surface's chat answers
+`409`; rename the bot, task, or Surface instead.
+
 Tasks are additive without a protocol bump. Detect support through `listTasks()`: `404` means the
 daemon has no tasks. `listTasks()` returns every task, oldest first, and `listTasks({ scope:
 "joined" })` only the caller's joined tasks in the caller's order; both carry the caller's
