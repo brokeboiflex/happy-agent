@@ -108,5 +108,6 @@ universally across every harness without vendor branching:
 
 `HarnessesModule` implements `SlashCommandContributor`, normalizing harness-advertised commands
 into `kind: "harness"` definitions while filtering out invalid descriptors and names already owned
-by `CompactionsModule` (`compact`) or `SkillsModule`. Commands invoke natively through
-`NativeCommandsPort.invoke` when available and otherwise queue `/name [args]` through `agents.send`.
+by `CompactionsModule` (`compact`) or `SkillsModule`. Commands always queue `/name [args]` through
+`agents.send`, preserving the requested mode, permission mode, streaming output, checkpoints, and
+`202 Accepted` async semantics across every harness.

@@ -4609,9 +4609,11 @@ Request body (optional; empty body is treated as `{}`):
 - `cwd` — optional absolute working directory override; must exist on disk and stay within
   `workspaceId`'s root when `workspaceId` is given.
 - `providerId` — optional provider route identifier.
-- `model` — optional model identifier to record for the imported agent; when it matches a
-  configured model in the catalog, the daemon records that model as the agent's initial mode at
-  creation time (so `agent.created` already carries it with no preceding `agent.updated`).
+- `model` — optional model identifier to record for the imported agent; when it matches an enabled
+  model on the imported provider and harness, the daemon records that model as the agent's initial
+  mode at creation time (so `agent.created` already carries it with no preceding `agent.updated`).
+  When omitted, the daemon defaults `lastMode` to an enabled model on the imported provider and
+  harness when available (preferring the daemon default if it matches).
 - `title` — optional title override (1–512 characters); defaults to the external session's title.
 
 Response — `201`:

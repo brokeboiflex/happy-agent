@@ -1004,7 +1004,7 @@ export class HarnessesModule implements AgentModule, SlashCommandContributor {
         return definitions;
     }
 
-    /** Invoke a harness-owned slash command natively or by queueing `/name [args]` when needed. */
+    /** Invoke a harness-owned slash command by queueing `/name [args]` through `agents.send`. */
     async invokeSlashCommand(
         ctx: Context,
         agentId: string,
@@ -1017,11 +1017,6 @@ export class HarnessesModule implements AgentModule, SlashCommandContributor {
         }
         if (!Value.Check(invokeSlashCommandRequestSchema, input)) {
             throw new Error("The slash command invocation is invalid.");
-        }
-        const live = this.#config.liveForeignSession(agentId);
-        if (live?.session.ports?.commands?.invoke !== undefined) {
-            await live.session.ports.commands.invoke(ctx, name, input.arguments);
-            return;
         }
         const agents = this.#requireAgents();
         const args = input.arguments;
@@ -1044,6 +1039,10 @@ export class HarnessesModule implements AgentModule, SlashCommandContributor {
                 serviceTier: input.mode.serviceTier as never,
             },
         );
+        await agents.updateMetadata(ctx, agentId, {
+            lastMode: input.mode,
+            initialMode: null,
+        });
     }
 
     readonly beforeStart = (_ctx: Context, agents: AgentSystemRef): AgentModuleHooks => {

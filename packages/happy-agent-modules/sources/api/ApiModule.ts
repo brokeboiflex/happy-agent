@@ -5820,10 +5820,7 @@ export class ApiModule implements AgentModule {
                     harnesses.capabilities(ctx, agentId),
                     this.#canForkAgent(ctx, agentId),
                 ]);
-                const capabilities: HarnessAgentCapabilities = {
-                    ...rawCapabilities,
-                    fork: rawCapabilities.fork && forkable,
-                };
+                const capabilities = this.#projectCapabilities(rawCapabilities, forkable);
                 const rawPlan = harnesses.latestPlan(agentId);
                 const rawDiff = harnesses.latestDiff(agentId);
                 sendJson(response, 200, {
@@ -11233,25 +11230,7 @@ export class ApiModule implements AgentModule {
                     async () =>
                         await this.#resolveImportTargetOwnership(ctx, prepared.canonicalCwd),
                 ));
-            let initialLastMode: Record<string, unknown> | undefined;
-            if (body.model !== undefined) {
-                const matchedModel = this.#config.models.find(
-                    (model) =>
-                        model.id === body.model &&
-                        (body.providerId === undefined
-                            ? this.#config.harnessOf(model.providerId, model.id) === harnessId
-                            : model.providerId === body.providerId),
-                );
-                if (matchedModel !== undefined) {
-                    initialLastMode = {
-                        providerId: matchedModel.providerId,
-                        modelId: matchedModel.id,
-                        effort: matchedModel.defaultEffort,
-                        serviceTier: null,
-                        permissionMode: this.#config.configuration.values.defaults.permissionMode,
-                    };
-                }
-            }
+            const initialLastMode = this.#resolveImportedInitialLastMode(prepared, body);
             const now = Date.now();
             const extraConfig: HarnessImportedAgentConfig = {
                 provenance: { createdAt: now },
@@ -11555,6 +11534,60 @@ export class ApiModule implements AgentModule {
         return true;
     }
 
+    #projectCapabilities(
+        rawCapabilities: HarnessAgentCapabilities,
+        forkable: boolean,
+    ): HarnessAgentCapabilities {
+        return {
+            ...rawCapabilities,
+            fork: rawCapabilities.fork && forkable,
+            externalSessions: this.#team.enabled ? false : rawCapabilities.externalSessions,
+        };
+    }
+
+    #resolveImportedInitialLastMode(
+        prepared: { readonly harnessId: string; readonly providerId: string },
+        body: { readonly model?: string },
+    ): Record<string, unknown> | undefined {
+        const values = this.#config.configuration.values;
+        const enabledModels = this.#config.models;
+        const matchesImportedRoute = (model: (typeof enabledModels)[number]): boolean =>
+            model.providerId === prepared.providerId &&
+            this.#config.harnessOf(model.providerId, model.id) === prepared.harnessId;
+
+        let resolvedModel: (typeof enabledModels)[number] | undefined;
+        if (body.model !== undefined) {
+            resolvedModel = enabledModels.find(
+                (model) => model.id === body.model && matchesImportedRoute(model),
+            );
+        } else {
+            const first = enabledModels[0];
+            if (first !== undefined && matchesImportedRoute(first)) {
+                resolvedModel = first;
+            } else {
+                const defaultProviderId = values.defaults.providerId;
+                const defaultModelId = values.defaults.modelId;
+                if (defaultProviderId !== undefined && defaultModelId !== undefined) {
+                    resolvedModel = enabledModels.find(
+                        (model) =>
+                            model.providerId === defaultProviderId &&
+                            model.id === defaultModelId &&
+                            matchesImportedRoute(model),
+                    );
+                }
+                resolvedModel ??= enabledModels.find(matchesImportedRoute);
+            }
+        }
+        if (resolvedModel === undefined) return undefined;
+        return {
+            providerId: resolvedModel.providerId,
+            modelId: resolvedModel.id,
+            effort: resolvedModel.defaultEffort ?? values.defaults.effort ?? "",
+            serviceTier: null,
+            permissionMode: values.defaults.permissionMode,
+        };
+    }
+
     async #agentCheckpointSnapshot(
         ctx: Context,
         agentId: string,
@@ -11596,10 +11629,7 @@ export class ApiModule implements AgentModule {
             activeTurnIndex,
             activeCheckpointId,
             canRedo,
-            capabilities: {
-                ...capabilities,
-                fork: capabilities.fork && forkable,
-            },
+            capabilities: this.#projectCapabilities(capabilities, forkable),
         };
     }
 

@@ -1114,6 +1114,13 @@ describe("API harnesses routes and SSE events", () => {
         // 3. Import with explicit workspaceId + model attaches atomically, populates compute/env/
         //    secretScope, sets initial lastMode at creation time (NO agent.updated before
         //    agent.created), emits agent.created ONCE, and preserves initialContext on real sendMessage.
+        const harnessOfSpy = vi
+            .spyOn(fixture.runtime.modules.config, "harnessOf")
+            .mockImplementation((providerId, modelId) =>
+                providerId === DEFAULT_MODE.providerId && modelId === DEFAULT_MODE.modelId
+                    ? "claude"
+                    : "happy",
+            );
         const cursorBefore = fixture.runtime.api.cursor();
         const imported = await fixture.client.importExternalHarnessSession("claude", "ext-sess-1", {
             workspaceId: project.id,
@@ -1122,6 +1129,7 @@ describe("API harnesses routes and SSE events", () => {
             title: "Imported Claude chat",
             mutationId: "mut-import-1",
         });
+        harnessOfSpy.mockRestore();
         expect(Value.Check(importExternalHarnessSessionResponseSchema, imported)).toBe(true);
         expect(imported.agent.workspaceId).toBe(project.id);
         expect(imported.agent.title).toBe("Imported Claude chat");
@@ -1272,6 +1280,335 @@ describe("API harnesses routes and SSE events", () => {
                 workspaceId: project.id,
             }),
         ).rejects.toMatchObject({ status: 404, code: "not_found" });
+    }, 30_000);
+
+    it("defaults initial lastMode to an enabled model on the imported harness when body.model and body.providerId are omitted", async () => {
+        const home = await realpath(await mkdtemp(join(tmpdir(), "api-harnesses-import-mode-")));
+        const workspaceDir = join(home, "workspace");
+        await mkdir(workspaceDir, { recursive: true });
+
+        const gymProvider = new ScriptedHarnessProvider();
+        const claudeProvider = new ScriptedHarnessProvider({
+            async list(): Promise<ExternalSessionListResult> {
+                return { sessions: [] };
+            },
+            async read(
+                _ctx: Context,
+                externalSessionId: string,
+            ): Promise<ExternalSessionTranscript | undefined> {
+                if (externalSessionId !== "ext-claude-default") return undefined;
+                return {
+                    summary: {
+                        id: "ext-claude-default",
+                        cwd: workspaceDir,
+                        title: "Imported Claude session",
+                        updatedAt: 1_755_400_000_000,
+                        createdAt: 1_755_399_000_000,
+                        messageCount: 2,
+                    },
+                    messages: [
+                        { role: "user", content: [{ type: "text", text: "Hello Claude" }] },
+                        { role: "assistant", content: [{ type: "text", text: "Hi there" }] },
+                    ],
+                };
+            },
+        });
+        const providers = new AgentProviders();
+        providers.add("gym", gymProvider, "gym");
+        providers.add("claude", claudeProvider, "claude");
+
+        let server: Server | undefined;
+        let endpoint = "";
+        const runtime = await startHappyAgentRuntime({
+            happyHome: join(home, ".happy"),
+            inference: {
+                providers,
+                models: [
+                    {
+                        id: "gym/model",
+                        providerId: "gym",
+                        name: "Gym Default Model",
+                        defaultEffort: "medium",
+                        effortLevels: ["low", "medium", "high"],
+                    },
+                    {
+                        id: "claude-sonnet-4-6",
+                        providerId: "claude",
+                        name: "Claude Sonnet 4.6",
+                        defaultEffort: "high",
+                        effortLevels: ["low", "medium", "high"],
+                    },
+                ],
+            },
+            onPrepared: async (prepared) => {
+                server = createServer((request, response) => {
+                    void prepared.api.handleRequest(
+                        prepared.context("api-harnesses-import-mode.http"),
+                        request,
+                        response,
+                    );
+                });
+                await new Promise<void>((resolve, reject) => {
+                    server!.once("error", reject);
+                    server!.listen(0, "127.0.0.1", resolve);
+                });
+                const address = server.address();
+                if (!address || typeof address === "string") {
+                    throw new Error("Missing HTTP server address.");
+                }
+                endpoint = `http://127.0.0.1:${address.port}`;
+            },
+        });
+        cleanups.push(async () => {
+            server?.closeAllConnections();
+            if (server !== undefined) {
+                await new Promise<void>((resolve) => server!.close(() => resolve()));
+                server = undefined;
+            }
+            await runtime.close();
+            await rm(home, { recursive: true, force: true });
+        });
+
+        runtime.modules.config.setProviderEnabled("gym", true);
+        runtime.modules.config.setProviderEnabled("claude", true);
+
+        // Daemon default model is on "happy" harness (`gym/model`), while the imported session
+        // belongs to foreign harness `"claude_code"` (`providerId: "claude"`).
+        vi.spyOn(runtime.modules.config, "harnessOf").mockImplementation((providerId) =>
+            providerId === "claude" ? "claude_code" : "happy",
+        );
+        vi.spyOn(runtime.modules.config, "createForeignProviderForRoute").mockImplementation(
+            (harnessId, providerId) => {
+                if (harnessId !== "claude_code") return undefined;
+                return {
+                    provider: claudeProvider,
+                    route: {
+                        harnessId: "claude_code",
+                        harnessType: "claude-code",
+                        providerId: providerId ?? "claude",
+                    } as never,
+                };
+            },
+        );
+
+        const client = new HappyAgentClient({ endpoint, token: runtime.api.token()! });
+        const { project } = await client.registerProject({ path: workspaceDir });
+
+        // Omit BOTH `model` and `providerId` (exact payload sent by Happy Desktop Import dialog!).
+        const cursorBefore = runtime.api.cursor();
+        const imported = await client.importExternalHarnessSession(
+            "claude_code",
+            "ext-claude-default",
+            {
+                workspaceId: project.id,
+                mutationId: "mut-import-no-model",
+            },
+        );
+
+        const modeResponse = await client.getAgentMode(imported.agent.id);
+        expect(modeResponse.mode).toEqual({
+            providerId: "claude",
+            modelId: "claude-sonnet-4-6",
+            effort: "high",
+            serviceTier: null,
+            permissionMode: runtime.modules.config.configuration.values.defaults.permissionMode,
+        });
+
+        // Initial lastMode is stamped at creation time with zero preceding agent.updated events.
+        const eventsPage = await client.getEvents({ after: cursorBefore, limit: 50 });
+        const agentEvents = eventsPage.events.filter(
+            (event) =>
+                (event.type === "agent.created" && event.payload.agent.id === imported.agent.id) ||
+                (event.type === "agent.updated" && event.payload.agentId === imported.agent.id),
+        );
+        expect(agentEvents[0]?.type).toBe("agent.created");
+    }, 30_000);
+
+    it("enforces enabled-only, same-providerId, and same-harnessId invariants when stamping imported initial lastMode", async () => {
+        const home = await realpath(await mkdtemp(join(tmpdir(), "api-harnesses-import-strict-")));
+        const workspaceDir = join(home, "workspace");
+        await mkdir(workspaceDir, { recursive: true });
+
+        const externalPort: ExternalSessionsPort = {
+            async list(): Promise<ExternalSessionListResult> {
+                return { sessions: [] };
+            },
+            async read(
+                _ctx: Context,
+                externalSessionId: string,
+            ): Promise<ExternalSessionTranscript | undefined> {
+                return {
+                    summary: {
+                        id: externalSessionId,
+                        cwd: workspaceDir,
+                        title: `Session ${externalSessionId}`,
+                        updatedAt: 1_755_400_000_000,
+                        createdAt: 1_755_399_000_000,
+                        messageCount: 1,
+                    },
+                    messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+                };
+            },
+        };
+        const gymProvider = new ScriptedHarnessProvider();
+        const claudePrimary = new ScriptedHarnessProvider(externalPort);
+        const claudeSecondary = new ScriptedHarnessProvider(externalPort);
+        const providers = new AgentProviders();
+        providers.add("gym", gymProvider, "gym");
+        providers.add("claude-primary", claudePrimary, "claude");
+        providers.add("claude-secondary", claudeSecondary, "claude");
+
+        let server: Server | undefined;
+        let endpoint = "";
+        const runtime = await startHappyAgentRuntime({
+            happyHome: join(home, ".happy"),
+            inference: {
+                providers,
+                models: [
+                    {
+                        id: "gym/model",
+                        providerId: "gym",
+                        name: "Gym Model",
+                        defaultEffort: "medium",
+                        effortLevels: ["low", "medium", "high"],
+                    },
+                    {
+                        id: "claude-happy-loop",
+                        providerId: "claude-primary",
+                        name: "Claude Happy Loop",
+                        defaultEffort: "medium",
+                        effortLevels: ["low", "medium", "high"],
+                    },
+                    {
+                        id: "claude-sonnet-primary",
+                        providerId: "claude-primary",
+                        name: "Claude Sonnet Primary",
+                        defaultEffort: "medium",
+                        effortLevels: ["low", "medium", "high"],
+                    },
+                    {
+                        id: "claude-sonnet-secondary",
+                        providerId: "claude-secondary",
+                        name: "Claude Sonnet Secondary",
+                        defaultEffort: "high",
+                        effortLevels: ["low", "medium", "high"],
+                    },
+                ],
+            },
+            onPrepared: async (prepared) => {
+                server = createServer((request, response) => {
+                    void prepared.api.handleRequest(
+                        prepared.context("api-harnesses-import-strict.http"),
+                        request,
+                        response,
+                    );
+                });
+                await new Promise<void>((resolve, reject) => {
+                    server!.once("error", reject);
+                    server!.listen(0, "127.0.0.1", resolve);
+                });
+                const address = server.address();
+                if (!address || typeof address === "string") {
+                    throw new Error("Missing HTTP server address.");
+                }
+                endpoint = `http://127.0.0.1:${address.port}`;
+            },
+        });
+        cleanups.push(async () => {
+            server?.closeAllConnections();
+            if (server !== undefined) {
+                await new Promise<void>((resolve) => server!.close(() => resolve()));
+                server = undefined;
+            }
+            await runtime.close();
+            await rm(home, { recursive: true, force: true });
+        });
+
+        runtime.modules.config.setProviderEnabled("gym", true);
+        runtime.modules.config.setProviderEnabled("claude-primary", true);
+        runtime.modules.config.setProviderEnabled("claude-secondary", true);
+
+        // `claude-happy-loop` on `claude-primary` runs on Happy's own loop ("happy"), whereas
+        // `claude-sonnet-primary` and `claude-sonnet-secondary` both run on harness `"claude_code"`.
+        vi.spyOn(runtime.modules.config, "harnessOf").mockImplementation((providerId, modelId) => {
+            if (providerId === "claude-primary" && modelId === "claude-sonnet-primary") {
+                return "claude_code";
+            }
+            if (providerId === "claude-secondary" && modelId === "claude-sonnet-secondary") {
+                return "claude_code";
+            }
+            return "happy";
+        });
+        vi.spyOn(runtime.modules.config, "createForeignProviderForRoute").mockImplementation(
+            (harnessId, providerId) => {
+                if (harnessId !== "claude_code") return undefined;
+                const resolvedProviderId = providerId ?? "claude-primary";
+                if (
+                    resolvedProviderId !== "claude-primary" &&
+                    resolvedProviderId !== "claude-secondary"
+                ) {
+                    return undefined;
+                }
+                return {
+                    provider:
+                        resolvedProviderId === "claude-primary" ? claudePrimary : claudeSecondary,
+                    route: {
+                        harnessId: "claude_code",
+                        harnessType: "claude-code",
+                        providerId: resolvedProviderId,
+                    } as never,
+                };
+            },
+        );
+
+        const client = new HappyAgentClient({ endpoint, token: runtime.api.token()! });
+        const { project } = await client.registerProject({ path: workspaceDir });
+
+        // 1. Two enabled providers serve the same harness: importing via `claude-secondary` MUST
+        //    stamp `providerId: "claude-secondary"` (matching its primed ForeignSessionLedger),
+        //    never `claude-primary`.
+        const importedSecondary = await client.importExternalHarnessSession(
+            "claude_code",
+            "ext-secondary",
+            { workspaceId: project.id, providerId: "claude-secondary" },
+        );
+        expect((await client.getAgentMode(importedSecondary.agent.id)).mode).toEqual({
+            providerId: "claude-secondary",
+            modelId: "claude-sonnet-secondary",
+            effort: "high",
+            serviceTier: null,
+            permissionMode: runtime.modules.config.configuration.values.defaults.permissionMode,
+        });
+
+        // 2. Explicit `body.model` naming a "happy" harness model on the SAME `providerId` MUST
+        //    NOT stamp the Happy-loop model onto the foreign-harness imported agent!
+        const importedWrongHarnessModel = await client.importExternalHarnessSession(
+            "claude_code",
+            "ext-wrong-harness",
+            {
+                workspaceId: project.id,
+                providerId: "claude-primary",
+                model: "claude-happy-loop",
+            },
+        );
+        expect((await client.getAgentMode(importedWrongHarnessModel.agent.id)).mode).toBeNull();
+
+        // 3. When `prepared.providerId` is disabled (present ONLY in `offeredModels`, NOT `models`),
+        //    lastMode MUST stay null — neither falling back to `offeredModels` nor picking enabled
+        //    sibling provider `claude-primary` on the same harness!
+        runtime.modules.config.setProviderEnabled("claude-secondary", false);
+        expect(runtime.modules.config.models.some((m) => m.providerId === "claude-secondary")).toBe(
+            false,
+        );
+        expect(
+            runtime.modules.config.offeredModels.some((m) => m.providerId === "claude-secondary"),
+        ).toBe(true);
+        const importedDisabledProvider = await client.importExternalHarnessSession(
+            "claude_code",
+            "ext-disabled-provider",
+            { workspaceId: project.id, providerId: "claude-secondary" },
+        );
+        expect((await client.getAgentMode(importedDisabledProvider.agent.id)).mode).toBeNull();
     }, 30_000);
 
     it("rejects remote runner workspaces and non-ready workspaces on external session import without orphan leaks", async () => {
@@ -2067,10 +2404,20 @@ describe("API harnesses routes and SSE events", () => {
             fork: true,
             redo: false,
             nativeCommands: false,
-            externalSessions: false,
+            externalSessions: true,
         };
+        let checkpointsUpdatedListener:
+            | ((agentId: string, source: "turn" | "rewind" | "redo") => void)
+            | undefined;
         const harnesses = {
-            onCheckpointsUpdated: subscribe,
+            onCheckpointsUpdated: (
+                listener: (agentId: string, source: "turn" | "rewind" | "redo") => void,
+            ) => {
+                checkpointsUpdatedListener = listener;
+                return () => {
+                    checkpointsUpdatedListener = undefined;
+                };
+            },
             onPlanUpdated: subscribe,
             onDiffUpdated: subscribe,
             capabilities: vi.fn(async () => capabilities),
@@ -2238,10 +2585,40 @@ describe("API harnesses routes and SSE events", () => {
             expect(harnesses.listExternalSessions).not.toHaveBeenCalled();
             expect(harnesses.importExternalSession).not.toHaveBeenCalled();
 
-            // Agent capabilities & checkpoints still work for authenticated team members.
+            // Agent capabilities & checkpoints still work for authenticated team members, and
+            // capabilities.externalSessions MUST be masked to false in team mode on both
+            // GET /v0/agents/:id/capabilities and agent.checkpoints.updated events.
             const capsRes = await call("GET", "/v0/agents/agentone/capabilities", "Bearer member");
             expect(capsRes.status).toBe(200);
-            expect(JSON.parse(capsRes.body)).toEqual({ capabilities, plan: null, diff: null });
+            expect(JSON.parse(capsRes.body)).toEqual({
+                capabilities: { ...capabilities, externalSessions: false },
+                plan: null,
+                diff: null,
+            });
+
+            const cursorBeforeCpEvent = api.cursor();
+            expect(checkpointsUpdatedListener).toBeDefined();
+            checkpointsUpdatedListener!("agentone", "turn");
+            const cpEvent = await waitFor(async () => {
+                const evRes = await call(
+                    "GET",
+                    `/v0/events?after=${encodeURIComponent(cursorBeforeCpEvent)}&limit=20`,
+                    "Bearer member",
+                );
+                expect(evRes.status).toBe(200);
+                const parsed = JSON.parse(evRes.body) as {
+                    readonly events: readonly HappyAgentEvent[];
+                };
+                return parsed.events.find(
+                    (event) =>
+                        event.type === "agent.checkpoints.updated" &&
+                        event.payload.agentId === "agentone",
+                );
+            });
+            expect(cpEvent.type).toBe("agent.checkpoints.updated");
+            if (cpEvent.type === "agent.checkpoints.updated") {
+                expect(cpEvent.payload.capabilities.externalSessions).toBe(false);
+            }
 
             const cpRes = await call("GET", "/v0/agents/agentone/checkpoints", "Bearer member");
             expect(cpRes.status).toBe(200);

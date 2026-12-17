@@ -506,7 +506,6 @@ export class ClaudeAgentSession extends BaseSession {
                     this.#commandListeners.delete(listener);
                 };
             },
-            invoke: (ctx, name, args) => this.#invokeCommand(ctx, name, args),
         };
 
         const checkpoints: CheckpointPort = {
@@ -619,6 +618,31 @@ export class ClaudeAgentSession extends BaseSession {
             }
         }
 
+        // `query.rewindFiles(userMessageUuid)` restores files to the state *before*
+        // `userMessageUuid`, whereas `resumeSessionAt: targetTurnEndId` *keeps* the matched turn.
+        // For `scope === "both"`, anchor file rewind on the first dropped turn after the kept
+        // checkpoint so the kept turn's edits remain intact while dropped turns revert from both
+        // conversation and files.
+        let bothFileUserMessageId: string | undefined = request.firstDroppedUserMessageId;
+        let nothingAfterActiveTip = false;
+        if (
+            request.scope === "both" &&
+            bothFileUserMessageId === undefined &&
+            matched !== undefined
+        ) {
+            const activeIndex = snapshot?.activeIndex ?? allCheckpoints.length - 1;
+            if (matched.index >= activeIndex) {
+                nothingAfterActiveTip = true;
+            } else {
+                const firstDropped = allCheckpoints[matched.index + 1];
+                if (firstDropped === undefined) {
+                    nothingAfterActiveTip = true;
+                } else if (firstDropped.nativeSessionId === targetSessionId) {
+                    bothFileUserMessageId = firstDropped.nativeUserMessageId;
+                }
+            }
+        }
+
         const dryRun = request.dryRun === true;
 
         if (request.scope === "files") {
@@ -650,11 +674,21 @@ export class ClaudeAgentSession extends BaseSession {
                 };
             }
             if (request.scope === "both") {
+                if (nothingAfterActiveTip) {
+                    return {
+                        ok: false,
+                        canRewind: false,
+                        error: "Nothing to rewind after the active turn.",
+                        fileCoverage: "harness_tracked_tools",
+                        conversationRewound: false,
+                        filesRewound: false,
+                    };
+                }
                 const fileResult = await this.#runFileRewind(
                     ctx,
                     targetSessionId,
                     targetCwd,
-                    targetUserMessageId,
+                    bothFileUserMessageId,
                     true,
                     false,
                 );
@@ -685,11 +719,21 @@ export class ClaudeAgentSession extends BaseSession {
 
         let fileResult: RewindFilesResult | undefined;
         if (request.scope === "both") {
+            if (nothingAfterActiveTip) {
+                return {
+                    ok: false,
+                    canRewind: false,
+                    error: "Nothing to rewind after the active turn.",
+                    fileCoverage: "harness_tracked_tools",
+                    conversationRewound: false,
+                    filesRewound: false,
+                };
+            }
             fileResult = await this.#runFileRewind(
                 ctx,
                 targetSessionId,
                 targetCwd,
-                targetUserMessageId,
+                bothFileUserMessageId,
                 false,
                 true,
             );
@@ -914,145 +958,6 @@ export class ClaudeAgentSession extends BaseSession {
             // Keep existing command list if refresh fails on a closing query.
         }
         return this.#commands;
-    }
-
-    async #invokeCommand(ctx: Context, name: string, args?: string): Promise<void> {
-        if (this.#destroyed) throw new Error("The Claude session was closed.");
-        if (this.#turn !== undefined) {
-            throw new Error("Cannot invoke a Claude slash command while a turn is already active.");
-        }
-        if (ctx.lifetime?.aborted) return;
-
-        await this.#stopping;
-        await this.#ensureLedgerLoaded();
-        if (this.#destroyed) throw new Error("The Claude session was closed.");
-        if (ctx.lifetime?.aborted) return;
-        if (this.#turn !== undefined) {
-            throw new Error("Cannot invoke a Claude slash command while a turn is already active.");
-        }
-
-        const environment = this.#options.environment(ctx);
-        this.#environment = environment;
-
-        const cleanName = name.replace(/^\/+/, "");
-        const text =
-            args !== undefined && args.trim().length > 0
-                ? `/${cleanName} ${args.trim()}`
-                : `/${cleanName}`;
-
-        const openForCommand = async (
-            dropResumeDropsTurn: boolean,
-        ): Promise<{ readonly active: ActiveQuery; readonly usedResumeDropsTurn: boolean }> => {
-            const pending = this.#pendingResume;
-            if (pending !== undefined && pending.cwd === environment.cwd) {
-                await this.#closeQuery();
-                const resumeDropsTurn = dropResumeDropsTurn ? undefined : pending.resumeDropsTurn;
-                if (dropResumeDropsTurn) {
-                    this.#pendingResume = {
-                        sessionId: pending.sessionId,
-                        cwd: pending.cwd,
-                        ...(pending.resumeSessionAt === undefined
-                            ? {}
-                            : { resumeSessionAt: pending.resumeSessionAt }),
-                    };
-                }
-                const resumed = await this.#openQuery({
-                    cwd: environment.cwd,
-                    mode: "resume",
-                    sessionId: pending.sessionId,
-                    ...(pending.resumeSessionAt === undefined
-                        ? {}
-                        : { resumeSessionAt: pending.resumeSessionAt }),
-                    ...(resumeDropsTurn === undefined ? {} : { resumeDropsTurn }),
-                });
-                this.#attachPrimaryQuery(resumed);
-                this.#keptSessionId = pending.sessionId;
-                return { active: resumed, usedResumeDropsTurn: resumeDropsTurn !== undefined };
-            }
-
-            let active = this.#query;
-            if (active === undefined || !active.alive || active.cwd !== environment.cwd) {
-                await this.#closeQuery();
-                const latest = this.#ledger.latest();
-                const canResume = latest !== undefined && latest.cwd === environment.cwd;
-                active = await this.#openQuery(
-                    canResume
-                        ? {
-                              cwd: environment.cwd,
-                              mode: "resume",
-                              sessionId: latest.nativeSessionId,
-                          }
-                        : { cwd: environment.cwd, mode: "new", sessionId: randomUUID() },
-                );
-                this.#attachPrimaryQuery(active);
-                if (canResume) this.#keptSessionId = latest.nativeSessionId;
-            }
-            return { active, usedResumeDropsTurn: false };
-        };
-
-        let { active, usedResumeDropsTurn } = await openForCommand(false);
-        await this.#applyTurnOptions(active, undefined, undefined, environment.permissionMode);
-
-        let turn = this.#startTurn(active, [{ type: "text", text }], 0, false);
-        const abortedWait = createAbortWaiter(ctx.lifetime, ABORTED);
-        try {
-            for (;;) {
-                turn.reading ??= turn.items.next();
-                const item = await Promise.race([turn.reading, abortedWait.promise]);
-                if (item !== ABORTED) turn.reading = undefined;
-                if (item === ABORTED) {
-                    await this.#stopTurn(active, turn);
-                    return;
-                }
-                if (item.kind === "sdk_message") {
-                    continue;
-                }
-                if (item.kind === "prompt_end") {
-                    this.#turn = undefined;
-                    this.#pendingResume = undefined;
-                    return;
-                }
-                if (item.kind === "prompt_error") {
-                    if (
-                        !this.#destroyed &&
-                        usedResumeDropsTurn &&
-                        isResumeDropsTurnRefusal(item.error)
-                    ) {
-                        await this.#closeQuery();
-                        this.#turn = undefined;
-                        const retried = await openForCommand(true);
-                        active = retried.active;
-                        usedResumeDropsTurn = false;
-                        await this.#applyTurnOptions(
-                            active,
-                            undefined,
-                            undefined,
-                            environment.permissionMode,
-                        );
-                        turn = this.#startTurn(active, [{ type: "text", text }], 0, false);
-                        continue;
-                    }
-                    this.#turn = undefined;
-                    throw item.error;
-                }
-                if (item.kind === "bridge_call") {
-                    item.call.resolve({
-                        content: [
-                            {
-                                type: "text",
-                                text: "Bridged Happy tools are unavailable during direct command invocation.",
-                            },
-                        ],
-                        isError: true,
-                    });
-                }
-            }
-        } catch (error) {
-            if (this.#turn === turn) this.#abandonTurn();
-            throw error;
-        } finally {
-            abortedWait.dispose();
-        }
     }
 
     async #bindExternalSession(

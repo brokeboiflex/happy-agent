@@ -525,6 +525,8 @@ export class AgentBase {
     #session: BaseSession | undefined;
     /** The provider-facing configuration the current session was created with. */
     #sessionConfig: SessionConfig | undefined;
+    /** Detached sessions whose asynchronous teardown is still draining outside any DB lock. */
+    readonly #retiringSessions = new Set<Promise<void>>();
     /** The conversation under Base-owned identities, reloaded from the store every turn. */
     #messages: SessionMessage[] = [];
     /** Provider-native tool IDs used only when serializing the private provider context. */
@@ -1412,12 +1414,46 @@ export class AgentBase {
         return { replacement, deletedRecordIds };
     }
 
-    /** Publish committed replacement history to memory and optionally destroy the live session. */
-    async #applyCommittedContextReplacement(
+    /**
+     * Schedule asynchronous destruction of a detached provider session outside any storage
+     * transaction or database FIFO lock so subprocess shutdown never stalls unrelated DB work.
+     */
+    #retireSessionAsync(session: BaseSession): void {
+        outsideAgentStorageTransaction(() => {
+            outsideAgentDatabaseOperation(() => {
+                let teardown!: Promise<void>;
+                teardown = (async () => {
+                    if (this.#streamCleanup.size > 0) {
+                        await this.#streamsReleased();
+                    } else {
+                        await Promise.resolve();
+                    }
+                    try {
+                        await session.destroy();
+                    } catch {
+                        // The stale session is abandoned either way.
+                    }
+                })().finally(() => {
+                    this.#retiringSessions.delete(teardown);
+                });
+                this.#retiringSessions.add(teardown);
+            });
+        });
+    }
+
+    /** Wait until every previously detached provider session for this agent has finished destroying. */
+    async #waitForRetiringSessions(): Promise<void> {
+        while (this.#retiringSessions.size > 0) {
+            await Promise.allSettled(this.#retiringSessions);
+        }
+    }
+
+    /** Publish committed replacement history to memory and detach any live session for async teardown. */
+    #applyCommittedContextReplacement(
         replacement: ReturnType<typeof replaceContextMessages>,
         deletedRecordIds: readonly string[],
         resetSession: boolean,
-    ): Promise<void> {
+    ): void {
         for (const id of deletedRecordIds) this.#offeredMessageIds.delete(id);
         this.#rotateHistoryKV();
         this.#messages = replacement.messages;
@@ -1429,12 +1465,7 @@ export class AgentBase {
             this.#session = undefined;
             this.#sessionConfig = undefined;
             if (session !== undefined) {
-                await this.#streamsReleased();
-                try {
-                    await session.destroy();
-                } catch {
-                    // The stale session is abandoned either way.
-                }
+                this.#retireSessionAsync(session);
             }
         }
     }
@@ -1485,9 +1516,9 @@ export class AgentBase {
                     outerTransaction.afterRollback(() => {
                         releaseOwnership();
                     });
-                    afterCommit(txCtx, async () => {
+                    afterCommit(txCtx, () => {
                         try {
-                            await this.#applyCommittedContextReplacement(
+                            this.#applyCommittedContextReplacement(
                                 replacement,
                                 deletedRecordIds,
                                 resetSession,
@@ -1545,9 +1576,9 @@ export class AgentBase {
                     try {
                         const { replacement, deletedRecordIds } =
                             await this.#stageContextReplacement(txCtx, clonedMessages);
-                        afterCommit(txCtx, async () => {
+                        afterCommit(txCtx, () => {
                             try {
-                                await this.#applyCommittedContextReplacement(
+                                this.#applyCommittedContextReplacement(
                                     replacement,
                                     deletedRecordIds,
                                     resetSession,
@@ -1575,6 +1606,9 @@ export class AgentBase {
                 }
             }
         });
+        if (resetSession) {
+            await this.#waitForRetiringSessions();
+        }
     }
 
     /**
@@ -2313,6 +2347,7 @@ export class AgentBase {
             // iterator that has not finished releasing it still holds it, and destroying it
             // underneath that cleanup hands the provider two owners at once.
             await this.#streamsReleased();
+            await this.#waitForRetiringSessions();
             await this.#session?.destroy();
             this.#session = undefined;
         })();
@@ -5890,6 +5925,14 @@ export class AgentBase {
             }
         }
         if (this.#session === undefined) {
+            if (this.#retiringSessions.size > 0) {
+                if (
+                    (await Promise.race([this.#waitForRetiringSessions(), abortPromise])) ===
+                    ABORTED
+                ) {
+                    return ABORTED;
+                }
+            }
             const provider = await this.#providers.resolve(this.#providerId, this.#model);
             if (provider === null) {
                 throw new Error(`Provider "${this.#providerId}" is not registered.`);

@@ -924,6 +924,141 @@ describe.each(databaseBackends)("Agent.replaceContext durability ($label)", ({ o
             }
         }
     });
+
+    it("does not hold the DB FIFO lock across slow session.destroy() in replaceContext(txCtx, ..., { resetSession: true }), while next turn and close() still await teardown", async () => {
+        // Subcase A: unrelated concurrent inTx completes while slow destroy() is pending, and
+        // the next turn on the SAME agent waits for old session destruction before opening a new one.
+        {
+            const { close, database } = await open();
+            const provider = new ScriptedProvider([
+                textTurn("agentA reply 1"),
+                textTurn("agentA reply 2"),
+            ]);
+            const system = await AgentSystemLocal.create(
+                ctx,
+                new AgentStorage({ acquireLock: lock(), database }),
+                {
+                    providers: providersOf(provider),
+                    provider: "scripted",
+                    models: [],
+                },
+            );
+            let releaseDestroy!: () => void;
+            const destroyGate = new Promise<void>((resolve) => {
+                releaseDestroy = resolve;
+            });
+            try {
+                const agentA = await system.create(ctx, {});
+                const agentB = await system.create(ctx, {});
+                await agentA.send(ctx, user("turn 1"));
+                await agentA.waitForIdle();
+                expect(provider.sessions).toHaveLength(1);
+                const oldSession = provider.sessions[0]!;
+
+                let markDestroyEntered!: () => void;
+                const destroyEntered = new Promise<void>((resolve) => {
+                    markDestroyEntered = resolve;
+                });
+                const originalDestroy = oldSession.destroy.bind(oldSession);
+                oldSession.destroy = async () => {
+                    markDestroyEntered();
+                    await destroyGate;
+                    await originalDestroy();
+                };
+
+                // Outer inTx commits and releases the DB FIFO lock immediately without awaiting slow destroy().
+                const rootCtx = withAgentDatabase(ctx, database);
+                await rootCtx.inTx(async (txCtx) => {
+                    await agentA.replaceContext(txCtx, [user("rewound")], { resetSession: true });
+                });
+                await destroyEntered;
+                expect(oldSession.destroyed).toBe(false);
+
+                // Unrelated DB transaction on agentB runs and commits immediately while destroy() is still pending!
+                await rootCtx.inTx(async (txCtx) => {
+                    await agentB.replaceContext(txCtx, [user("unrelated tx succeeded")]);
+                });
+
+                // Next turn on agentA MUST wait for oldSession.destroy() before creating a new session.
+                await agentA.send(ctx, user("turn 2 after reset"));
+                await new Promise((resolve) => setTimeout(resolve, 40));
+                expect(provider.sessions).toHaveLength(1);
+                expect(oldSession.destroyed).toBe(false);
+
+                releaseDestroy();
+                await agentA.waitForIdle();
+                expect(oldSession.destroyed).toBe(true);
+                expect(provider.sessions).toHaveLength(2);
+                expect(messageTexts(provider.sessions[1]!.requests[0]!.context.messages)).toEqual([
+                    "user:rewound",
+                    "user:turn 2 after reset",
+                ]);
+            } finally {
+                releaseDestroy();
+                await system.close(ctx);
+                await close();
+            }
+        }
+
+        // Subcase B: agent.close() waits for an in-flight slow session.destroy() before resolving.
+        {
+            const { close, database } = await open();
+            const provider = new ScriptedProvider([textTurn("reply 1")]);
+            const system = await AgentSystemLocal.create(
+                ctx,
+                new AgentStorage({ acquireLock: lock(), database }),
+                {
+                    providers: providersOf(provider),
+                    provider: "scripted",
+                    models: [],
+                },
+            );
+            let releaseDestroy!: () => void;
+            const destroyGate = new Promise<void>((resolve) => {
+                releaseDestroy = resolve;
+            });
+            try {
+                const agent = await system.create(ctx, {});
+                await agent.send(ctx, user("turn 1"));
+                await agent.waitForIdle();
+                const oldSession = provider.sessions[0]!;
+
+                let markDestroyEntered!: () => void;
+                const destroyEntered = new Promise<void>((resolve) => {
+                    markDestroyEntered = resolve;
+                });
+                const originalDestroy = oldSession.destroy.bind(oldSession);
+                oldSession.destroy = async () => {
+                    markDestroyEntered();
+                    await destroyGate;
+                    await originalDestroy();
+                };
+
+                const rootCtx = withAgentDatabase(ctx, database);
+                await rootCtx.inTx(async (txCtx) => {
+                    await agent.replaceContext(txCtx, [], { resetSession: true });
+                });
+                await destroyEntered;
+
+                let closeFinished = false;
+                const closing = agent.close().then(() => {
+                    closeFinished = true;
+                });
+                await new Promise((resolve) => setTimeout(resolve, 40));
+                expect(closeFinished).toBe(false);
+                expect(oldSession.destroyed).toBe(false);
+
+                releaseDestroy();
+                await closing;
+                expect(closeFinished).toBe(true);
+                expect(oldSession.destroyed).toBe(true);
+            } finally {
+                releaseDestroy();
+                await system.close(ctx);
+                await close();
+            }
+        }
+    });
 });
 
 describe("AgentBase.replaceContext guards, options, validation, and refs", () => {

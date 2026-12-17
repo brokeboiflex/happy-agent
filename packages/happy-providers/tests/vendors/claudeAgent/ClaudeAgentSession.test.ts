@@ -1045,7 +1045,7 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
             filesRewound: false,
         });
         expect(controllers[0]!.rewindFilesCalls).toEqual([
-            { userMessageId: cp1.nativeUserMessageId!, dryRun: true },
+            { userMessageId: cp2.nativeUserMessageId!, dryRun: true },
         ]);
         expect(controllers[0]!.closed).toBe(false);
         expect(session.ports.checkpoints!.checkpoints()).toHaveLength(2);
@@ -1442,7 +1442,7 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
         ]);
     });
 
-    it("supports NativeCommandsPort initial load, live commands_changed push, refresh, and invoke", async () => {
+    it("supports NativeCommandsPort initial load, live commands_changed push, and refresh without direct invoke bypass", async () => {
         const stateDir = createTempDir();
         const cwd = createTempDir();
         const controllers: FakeQueryController[] = [];
@@ -1535,8 +1535,21 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
         expect(subscriberUpdates).toHaveLength(2);
         expect(callbackUpdates).toHaveLength(3);
 
-        // invoke() sends `/deploy staging` directly to the warm query.
-        await commandsPort.invoke!(makeCtx(), "deploy", "staging");
+        // NativeCommandsPort intentionally omits invoke() so slash commands run via session.run()
+        // with full permission mode, streaming output, and checkpoints.
+        expect(commandsPort.invoke).toBeUndefined();
+        const slashEvents = await collectEvents(
+            session.run(makeCtx(), {
+                context: {
+                    instructions: "",
+                    messages: [
+                        { role: "user", content: [{ type: "text", text: "Hi" }] },
+                        { role: "user", content: [{ type: "text", text: "/deploy staging" }] },
+                    ],
+                },
+            }),
+        );
+        expect(slashEvents.at(-1)).toMatchObject({ type: "done", state: "normal" });
         expect(ctrl.receivedInputs.at(-1)?.message.content).toEqual([
             { type: "text", text: "/deploy staging" },
         ]);
@@ -2411,7 +2424,7 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
         );
     });
 
-    it("persists conversation rewind across restarts, avoids false resumeDropsTurn on consecutive rewinds, and honors pendingResume in commands.invoke", async () => {
+    it("persists conversation rewind across restarts, avoids false resumeDropsTurn on consecutive rewinds, and honors pendingResume for slash-command messages through session.run", async () => {
         const stateDir = createTempDir();
         const cwd = createTempDir();
         const controllers: FakeQueryController[] = [];
@@ -2503,7 +2516,7 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
         expect(resumedCtrl.options.resumeSessionAt).toBe(endUuids[0]);
         expect(resumedCtrl.options.resumeDropsTurn).toBeUndefined();
 
-        // Now test single rewind + restart + commands.invoke honoring pendingResume!
+        // Now test single rewind + restart + slash-command run() honoring pendingResume!
         const singleStateDir = createTempDir();
         const invokeControllers: FakeQueryController[] = [];
         const singleEndUuids = [randomUUID(), randomUUID()];
@@ -2553,7 +2566,18 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
             tools: [],
         });
         sessionsToDestroy.push(sB);
-        await sB.ports.commands!.invoke!(makeCtx(), "status");
+        await collectEvents(
+            sB.run(makeCtx(), {
+                context: {
+                    instructions: "",
+                    messages: [
+                        ...mA,
+                        assistantMessageFromEvents(eA1)!,
+                        { role: "user", content: [{ type: "text", text: "/status" }] },
+                    ],
+                },
+            }),
+        );
         const cmdCtrl = invokeControllers.at(-1)!;
         expect(cmdCtrl.options.resume).toBe(cpB.nativeSessionId);
         expect(cmdCtrl.options.resumeSessionAt).toBe(singleEndUuids[0]);
@@ -3005,7 +3029,7 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
         expect(onDisk?.checkpoints[0]?.nativeTurnEndId).toBe(turn1EndUuid);
     });
 
-    it("unblocks active run() and commands.invoke() promptly when session.destroy() is called mid-turn without aborting ctx", async () => {
+    it("unblocks active run() promptly when session.destroy() is called mid-turn without aborting ctx", async () => {
         const stateDir = createTempDir();
         const cwd = createTempDir();
         const controllers: FakeQueryController[] = [];
@@ -3018,7 +3042,7 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
             },
         });
 
-        // 1. destroy() during active run() without aborting ctx.lifetime.
+        // destroy() during active run() without aborting ctx.lifetime.
         const session1 = await provider.session("conv-destroy-run", {
             instructions: "",
             tools: [],
@@ -3040,20 +3064,9 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
             state: "error",
             kind: "internal_error",
         });
-
-        // 2. destroy() during active commands.invoke() without aborting ctx.lifetime.
-        const session2 = await provider.session("conv-destroy-cmd", {
-            instructions: "",
-            tools: [],
-        });
-        sessionsToDestroy.push(session2);
-        const invokePromise = session2.ports.commands!.invoke!(makeCtx(), "review");
-        await vi.waitFor(() => expect(controllers[1]?.receivedInputs).toHaveLength(1));
-        await session2.destroy();
-        await expect(invokePromise).rejects.toThrow(/closed/i);
     });
 
-    it("recovers from --resume-drops-turn refusal in commands.invoke() even after system/init arrives", async () => {
+    it("recovers from --resume-drops-turn refusal on slash-command run() even after system/init arrives", async () => {
         const stateDir = createTempDir();
         const cwd = createTempDir();
         const controllers: FakeQueryController[] = [];
@@ -3128,7 +3141,19 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
 
         const s2 = await provider.session("conv-cmd-drops-turn", { instructions: "", tools: [] });
         sessionsToDestroy.push(s2);
-        await s2.ports.commands!.invoke!(makeCtx(), "status");
+        const slashEvents = await collectEvents(
+            s2.run(makeCtx(), {
+                context: {
+                    instructions: "",
+                    messages: [
+                        ...m1,
+                        assistantMessageFromEvents(e1)!,
+                        { role: "user", content: [{ type: "text", text: "/status" }] },
+                    ],
+                },
+            }),
+        );
+        expect(slashEvents.at(-1)).toMatchObject({ type: "done", state: "normal" });
 
         // Attempt 1 had resumeDropsTurn (refused after system/init); Attempt 2 recovered with resumeSessionAt only!
         expect(controllers).toHaveLength(3);
@@ -3260,7 +3285,7 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
         expect(persisted?.checkpoints[0]?.nativeTurnEndId).toBe(turn1EndUuid);
     });
 
-    it("guards #startTurn against destroy() racing with pending setPermissionMode in run() and commands.invoke()", async () => {
+    it("guards #startTurn against destroy() racing with pending setPermissionMode in run()", async () => {
         const stateDir = createTempDir();
         const cwd = createTempDir();
         let releaseSetMode!: () => void;
@@ -3286,8 +3311,8 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
             },
         });
 
-        // 1. destroy() while setPermissionMode is pending inside run().
-        let entered = resetGate();
+        // destroy() while setPermissionMode is pending inside run().
+        const entered = resetGate();
         const s1 = await provider.session("conv-race-run", { instructions: "", tools: [] });
         sessionsToDestroy.push(s1);
         const runPromise = collectEvents(
@@ -3307,16 +3332,6 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
             state: "error",
             kind: "internal_error",
         });
-
-        // 2. destroy() while setPermissionMode is pending inside commands.invoke().
-        entered = resetGate();
-        const s2 = await provider.session("conv-race-cmd", { instructions: "", tools: [] });
-        sessionsToDestroy.push(s2);
-        const invokePromise = s2.ports.commands!.invoke!(makeCtx(), "status");
-        await entered;
-        await s2.destroy();
-        releaseSetMode();
-        await expect(invokePromise).rejects.toThrow(/closed/i);
     });
 
     it("declines pre-turn-0 conversation rewind, ignores firstDroppedUserMessageId on multi-turn rewinds, and clears pendingResume on redo to full tip", async () => {
@@ -3459,5 +3474,131 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
         expect(controllers[2]!.options.resume).toBe(cpsAfterRedo[0]!.nativeSessionId);
         expect(controllers[2]!.options.resumeSessionAt).toBe(cpsAfterRedo[0]!.nativeTurnEndId);
         expect(controllers[2]!.options.resumeDropsTurn).toBeUndefined();
+    });
+
+    it("anchors scope=both file rewind on the first dropped turn (not the kept turn) and rejects active-tip scope=both", async () => {
+        const stateDir = createTempDir();
+        const cwd = createTempDir();
+        const controllers: FakeQueryController[] = [];
+        const turn0EndUuid = randomUUID();
+        const turn1EndUuid = randomUUID();
+        let replyIdx = 0;
+
+        const provider = createProvider(stateDir, () => ({ cwd }), {
+            query: (params) => {
+                const created = createFakeQuery(params, {
+                    rewindFiles: async () => ({
+                        canRewind: true,
+                        filesChanged: ["src/turn1.ts"],
+                        insertions: 0,
+                        deletions: 5,
+                    }),
+                    onInput: (_input, ctrl) => {
+                        const uuid =
+                            replyIdx === 0
+                                ? turn0EndUuid
+                                : replyIdx === 1
+                                  ? turn1EndUuid
+                                  : randomUUID();
+                        replyIdx += 1;
+                        ctrl.emit(makeTextDelta(ctrl.sessionId, `reply-${replyIdx}`));
+                        ctrl.emit(
+                            makeAssistantMessage(
+                                ctrl.sessionId,
+                                [{ type: "text", text: `reply-${replyIdx}` }],
+                                { uuid },
+                            ),
+                        );
+                        ctrl.emit(makeSuccessResult(ctrl.sessionId));
+                    },
+                });
+                controllers.push(created.controller);
+                return created.query;
+            },
+        });
+
+        const session = await provider.session("conv-both-anchor", {
+            instructions: "",
+            tools: [],
+        });
+        sessionsToDestroy.push(session);
+        const rewind = session.ports.rewind!;
+
+        // Execute Turn 0 and Turn 1.
+        const m0: SessionMessage[] = [
+            { role: "user", content: [{ type: "text", text: "Turn 0" }] },
+        ];
+        const ev0 = await collectEvents(
+            session.run(makeCtx(), { context: { instructions: "", messages: m0 } }),
+        );
+        const turn0 = session.ports.checkpoints!.checkpoints()[0]!;
+        expect(turn0.nativeTurnEndId).toBe(turn0EndUuid);
+
+        const m1: SessionMessage[] = [
+            ...m0,
+            assistantMessageFromEvents(ev0)!,
+            { role: "user", content: [{ type: "text", text: "Turn 1" }] },
+        ];
+        await collectEvents(
+            session.run(makeCtx(), { context: { instructions: "", messages: m1 } }),
+        );
+        const turn1 = session.ports.checkpoints!.checkpoints()[1]!;
+        expect(turn1.nativeTurnEndId).toBe(turn1EndUuid);
+        expect(turn1.nativeUserMessageId).not.toBe(turn0.nativeUserMessageId);
+
+        // Targeting the active tip (Turn 1) with scope: "both" MUST fail cleanly without calling rewindFiles!
+        const tipDry = await rewind.rewind(makeCtx(), {
+            checkpointId: turn1.nativeTurnEndId!,
+            scope: "both",
+            dryRun: true,
+        });
+        expect(tipDry).toMatchObject({
+            ok: false,
+            canRewind: false,
+            conversationRewound: false,
+            filesRewound: false,
+        });
+        const tipReal = await rewind.rewind(makeCtx(), {
+            checkpointId: turn1.nativeTurnEndId!,
+            scope: "both",
+        });
+        expect(tipReal).toMatchObject({
+            ok: false,
+            canRewind: false,
+            conversationRewound: false,
+            filesRewound: false,
+        });
+        expect(controllers[0]!.rewindFilesCalls).toEqual([]);
+
+        // Rewinding to Turn 0 with scope: "both" MUST pass Turn 1's nativeUserMessageId (the first
+        // dropped turn) to query.rewindFiles so Turn 0's edits stay intact while Turn 1 is reverted,
+        // and arm resumeSessionAt with Turn 0's nativeTurnEndId!
+        const bothRes = await rewind.rewind(makeCtx(), {
+            checkpointId: turn0.nativeTurnEndId!,
+            scope: "both",
+        });
+        expect(bothRes).toMatchObject({
+            ok: true,
+            canRewind: true,
+            filesChanged: ["src/turn1.ts"],
+            conversationRewound: true,
+            filesRewound: true,
+        });
+        expect(controllers[0]!.rewindFilesCalls).toEqual([
+            { userMessageId: turn1.nativeUserMessageId!, dryRun: false },
+        ]);
+
+        // Next turn resumes at Turn 0's nativeTurnEndId!
+        const mBranch: SessionMessage[] = [
+            ...m0,
+            assistantMessageFromEvents(ev0)!,
+            { role: "user", content: [{ type: "text", text: "Turn 1 replacement" }] },
+        ];
+        await collectEvents(
+            session.run(makeCtx(), { context: { instructions: "", messages: mBranch } }),
+        );
+        expect(controllers[1]!.options.resume).toBe(turn0.nativeSessionId);
+        expect(controllers[1]!.options.resumeSessionAt).toBe(turn0.nativeTurnEndId);
+        expect(controllers[1]!.options.resumeDropsTurn).toBe(turn1.nativeUserMessageId);
     });
 });

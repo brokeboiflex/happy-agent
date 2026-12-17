@@ -9,6 +9,8 @@ import {
     AgentProviders,
     AgentStorage,
     AgentSystemLocal,
+    agentId,
+    agentPermissionMode,
     openAgentSQLiteDatabase,
     withAgentDatabase,
     type AgentModel,
@@ -5597,7 +5599,7 @@ describe("HarnessesModule", () => {
     });
 
     describe("slash commands", () => {
-        it("contributes normalized non-colliding harness slash commands and invokes natively or via agents.send fallback", async () => {
+        it("contributes normalized non-colliding harness slash commands and always routes execution through agents.send", async () => {
             const env = await createTestHarnessEnv();
             // Install a real workspace skill named "my-skill" to prove collision filtering with SkillsModule.
             const skillDir = join(env.workspaceDir, ".agents", "skills", "my-skill");
@@ -5697,14 +5699,37 @@ describe("HarnessesModule", () => {
             )!.descriptor;
             expect(statusCmd.description).toBe("Run /status.");
 
-            // Native invoke path.
+            // Even when a live Claude session attaches ports.commands.invoke, slash commands MUST
+            // route through agents.send(...) preserving mode/permissionMode/streaming/checkpoints
+            // and NEVER call direct ports.commands.invoke!
+            let observedPermissionMode: string | undefined;
+            let observedAgentId: string | undefined;
+            env.provider.pushTurn({
+                replyText: "review ok",
+                onRun: (runCtx) => {
+                    observedPermissionMode = agentPermissionMode(runCtx);
+                    observedAgentId = agentId(runCtx);
+                },
+            });
             await env.slashCommands.invoke(env.ctx, agent.id, "review", {
                 ...SAMPLE_SLASH_INVOCATION,
+                mode: {
+                    ...SAMPLE_SLASH_INVOCATION.mode,
+                    permissionMode: "read_only",
+                },
                 arguments: "auth changes",
             });
-            expect(nativeInvocations).toEqual([{ name: "review", args: "auth changes" }]);
+            await agent.waitForIdle();
+            expect(nativeInvocations).toEqual([]);
+            expect(observedPermissionMode).toBe("read_only");
+            expect(observedAgentId).toBe(agent.id);
+            const claudeProviderSession = env.provider.sessions.get(agent.id)!;
+            expect(claudeProviderSession.requests.at(-1)!.context.messages.at(-1)).toEqual({
+                role: "user",
+                content: [{ type: "text", text: "/review auth changes" }],
+            });
 
-            // Fallback agents.send path when NativeCommandsPort.invoke is absent.
+            // Sessions without NativeCommandsPort.invoke also queue `/name [args]` via agents.send.
             const sessionWithoutInvoke = new FakeHarnessSession(agent.id, [], undefined, [
                 {
                     name: "doctor",
@@ -5756,6 +5781,97 @@ describe("HarnessesModule", () => {
             ]);
             expect(updatedAgents).toEqual([agent.id]);
             stopUpdated();
+        });
+
+        it("routes Claude slash commands through agents.send without blocking on turn completion and preserves read_only permissionMode", async () => {
+            const env = await createTestHarnessEnv();
+            const agent = await env.system.create(env.ctx, {
+                modules: { compute: { cwd: env.workspaceDir } },
+                metadata: { initialMode: SAMPLE_SLASH_INVOCATION.mode },
+            });
+            const updateMetadataSpy = vi.spyOn(env.system, "updateMetadata");
+
+            const directInvokeSpy = vi.fn(async () => undefined);
+            const liveClaudeSession = new FakeHarnessSession(agent.id, [], undefined, [
+                {
+                    name: "review",
+                    description: "Review staged changes.",
+                    hasArguments: true,
+                    source: "harness",
+                },
+            ]);
+            liveClaudeSession.setPorts({
+                commands: {
+                    list: () => liveClaudeSession.listCommands(),
+                    subscribe: (listener) => liveClaudeSession.subscribeCommands(listener),
+                    invoke: directInvokeSpy,
+                },
+            });
+            env.setLiveSession(
+                agent.id,
+                makeLiveForeignSession({
+                    agentId: agent.id,
+                    harnessId: "claude_code",
+                    harnessType: "claude-code",
+                    provider: env.provider,
+                    session: liveClaudeSession,
+                }),
+            );
+
+            let releaseTurn!: () => void;
+            const turnGate = new Promise<void>((resolve) => {
+                releaseTurn = resolve;
+            });
+            let observedPermissionMode: string | undefined;
+            let turnStarted = false;
+            env.provider.pushTurn({
+                replyText: "read-only review result",
+                gate: turnGate,
+                onStarted: () => {
+                    turnStarted = true;
+                },
+                onRun: (runCtx) => {
+                    observedPermissionMode = agentPermissionMode(runCtx);
+                },
+            });
+
+            // invokeSlashCommand returns as soon as the message is queued (202 Accepted semantics),
+            // never waiting for the gated turn or bypassing agents.send, and updates lastMode /
+            // clears initialMode just like SkillsModule and POST /v0/agents/:id/messages.
+            const requestedMode = {
+                providerId: DEFAULT_MODEL.providerId,
+                modelId: DEFAULT_MODEL.id,
+                effort: "high",
+                serviceTier: null,
+                permissionMode: "read_only" as const,
+            };
+            await env.harnesses.invokeSlashCommand(env.ctx, agent.id, "review", {
+                arguments: "src/index.ts",
+                mutationId: "mut-slash-ro",
+                mode: requestedMode,
+            });
+            expect(directInvokeSpy).not.toHaveBeenCalled();
+            expect(updateMetadataSpy).toHaveBeenCalledWith(expect.anything(), agent.id, {
+                lastMode: requestedMode,
+                initialMode: null,
+            });
+            const updatedConfig = await env.system.config(env.ctx, agent.id);
+            expect(updatedConfig?.metadata?.["lastMode"]).toEqual(requestedMode);
+            expect(updatedConfig?.metadata?.["initialMode"]).toBeNull();
+
+            await vi.waitFor(() => expect(turnStarted).toBe(true));
+            releaseTurn();
+            await agent.waitForIdle();
+
+            expect(observedPermissionMode).toBe("read_only");
+            const providerSession = env.provider.sessions.get(agent.id)!;
+            const lastRequest = providerSession.requests.at(-1)!;
+            expect(lastRequest.effort).toBe("high");
+            expect(lastRequest.context.messages.at(-1)).toEqual({
+                role: "user",
+                content: [{ type: "text", text: "/review src/index.ts" }],
+            });
+            expect(await env.harnesses.checkpoints(env.ctx, agent.id)).toHaveLength(1);
         });
 
         it("clears stale cached slash commands and fires onCommandsUpdated when a live session is replaced", async () => {
