@@ -2,7 +2,12 @@ import type { SessionMessage } from "@slopus/happy-providers";
 import type { Context } from "@steve.kite/stdlib";
 
 import type { Agent } from "./Agent.js";
-import type { AgentBaseMessageOptions, AgentReplaceContextOptions } from "./AgentBase.js";
+import type {
+    AgentAbortOptions,
+    AgentBaseMessageOptions,
+    AgentQueuedSteering,
+    AgentReplaceContextOptions,
+} from "./AgentBase.js";
 import type { AgentConfig } from "./AgentConfig.js";
 import type { AgentDatabase } from "./AgentDatabase.js";
 import type { AgentMetadata } from "./AgentMetadata.js";
@@ -140,8 +145,23 @@ export interface AgentSystem<Database extends AgentDatabase = AgentDatabase> {
         options?: AgentBaseMessageOptions,
     ): Promise<AgentMessageAcceptance>;
 
-    /** Cancel an agent's active turn, leaving its queued messages durable for the next one. */
-    abort(ctx: Context, agentId: string): Promise<void>;
+    /**
+     * Move a message waiting in an agent's send queue to its steering queue, so it is taken up at
+     * the running turn's next boundary, or by a turn the move requests when none owes the queue.
+     */
+    steerQueued(ctx: Context, agentId: string, messageId: string): Promise<AgentQueuedSteering>;
+
+    /**
+     * Whether an agent's own store says it still owes work: a run is in flight or about to start.
+     * The one fact about an agent's state anyone outside it may read; it loads nothing.
+     */
+    owesWork(ctx: Context, agentId: string): Promise<boolean>;
+
+    /**
+     * Cancel an agent's active turn, leaving its queued messages durable for the next one; with
+     * `answerQueued`, that next turn runs as soon as the cancelled one has ended.
+     */
+    abort(ctx: Context, agentId: string, options?: AgentAbortOptions): Promise<void>;
 
     /** Ask an agent for its conversation to be replaced by the provider's summary of it. */
     compact(ctx: Context, agentId: string): Promise<void>;

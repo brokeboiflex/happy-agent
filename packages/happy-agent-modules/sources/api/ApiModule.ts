@@ -510,7 +510,7 @@ import {
 } from "./projectCredentialDiagnostics.js";
 import { SubtaskInputError, SubtasksModule } from "../subtasks/index.js";
 
-const API_PROTOCOL_VERSION = 37;
+const API_PROTOCOL_VERSION = 38;
 
 const addServerConnectionRequestSchema = Type.Object(
     {
@@ -4707,8 +4707,10 @@ export class ApiModule implements AgentModule {
             // the run with a boundary; one stopped first ends it in its own settlement, under that
             // turn's run ID, so the held run is remembered to be announced then.
             boundedSet(this.#heldRuns, agentId, run.id, MAX_ANNOUNCED_TERMINAL_RUNS);
+            const queueHeld = await optional("queue", () => this.#queueHeld(ctx, agentId));
             await this.#appendAgentUpdate(ctx, event, {
                 status: "working",
+                ...(queueHeld === undefined ? {} : { queueHeld }),
                 updatedAt: event.occurredAt,
             });
             await optional("subagents", () => this.#refreshParentSubagents(ctx, agentId));
@@ -4760,8 +4762,12 @@ export class ApiModule implements AgentModule {
                 );
             }
         }
+        // Read after the settlement committed: queued messages a stop or a failure left without
+        // a turn are held now, while ones the settlement reopened the agent for are not.
+        const queueHeld = await optional("queue", () => this.#queueHeld(ctx, agentId));
         await this.#appendAgentUpdate(ctx, event, {
             status: "idle",
+            ...(queueHeld === undefined ? {} : { queueHeld }),
             updatedAt: event.occurredAt,
         });
         if (run !== undefined)
@@ -5336,10 +5342,13 @@ export class ApiModule implements AgentModule {
             batch.kind === "steering" && previous?.reason === "steering"
                 ? await this.#runResource(ctx, previous)
                 : undefined;
+        // A queued batch follows the run it waited behind. So does steering a stop left for the
+        // next turn: the stopped run ended `aborted/abort` without a settlement to announce it.
         const queuedFinishedRun =
-            batch.kind === "send" &&
+            finishedRun === undefined &&
             previous !== undefined &&
             previous.status !== "running" &&
+            (batch.kind === "send" || previous.reason === "abort") &&
             !this.#announcedTerminalRuns.has(previous.id)
                 ? await this.#runResource(ctx, previous)
                 : undefined;
@@ -5377,7 +5386,8 @@ export class ApiModule implements AgentModule {
                 agentId,
                 previousVersion: first.previousVersion,
                 version: batch.messages.at(-1)?.version ?? first.version,
-                changes: { status: "thinking", updatedAt: occurredAt },
+                // A turn has taken up queued input, so none of it is held any more.
+                changes: { status: "thinking", queueHeld: false, updatedAt: occurredAt },
             },
             occurredAt,
         );
@@ -5707,6 +5717,20 @@ export class ApiModule implements AgentModule {
             });
             return true;
         }
+        const queuedSteer =
+            /^\/v0\/agents\/([a-z][a-z0-9]*)\/messages\/([a-z][a-z0-9]*)\/steer$/.exec(
+                url.pathname,
+            );
+        if (queuedSteer !== null && request.method === "POST") {
+            await this.#handleQueuedMessageSteer(
+                ctx,
+                request,
+                response,
+                queuedSteer[1] as string,
+                queuedSteer[2] as string,
+            );
+            return true;
+        }
         const failureAction =
             /^\/v0\/agents\/([a-z][a-z0-9]*)\/messages\/([a-z][a-z0-9]*)\/(retry|switch)$/.exec(
                 url.pathname,
@@ -5773,7 +5797,9 @@ export class ApiModule implements AgentModule {
                 }
                 const cursor = this.#journal.cursor();
                 await this.#withMutationId(body.mutationId, async () => {
-                    await this.#abort.abort(ctx, agentId);
+                    // The person stops the turn, not the messages they queued behind it: the
+                    // agent's next turn takes those up at once. Its descendants just stop.
+                    await this.#abort.abort(ctx, agentId, { answerQueued: true });
                     await this.#abortDetachedRun(ctx, agentId);
                 });
                 sendJson(response, 202, {
@@ -7143,6 +7169,99 @@ export class ApiModule implements AgentModule {
         });
     }
 
+    /**
+     * A person moves a message they queued to steering: it is taken up at the running turn's next
+     * boundary instead of after the turn, and an agent holding its queue takes it up at once. The
+     * pending row and Agent Base's queues change in one transaction, and `message.updated` tells
+     * every client the pending message now steers. A message already steering answers as it
+     * stands and changes nothing.
+     */
+    async #handleQueuedMessageSteer(
+        ctx: Context,
+        request: IncomingMessage,
+        response: ServerResponse,
+        agentId: string,
+        messageId: string,
+    ): Promise<void> {
+        await this.#assertUserControlledAgent(ctx, agentId);
+        const body = await bodyAs(request, emptyMutationBodySchema, "queued message steering");
+        const cursor = this.#journal.cursor();
+        // After any send of this same ID, so its pending row and `message.created` come first.
+        const steered = await this.#serializeMessageSend(
+            messageId,
+            async () =>
+                await this.#withMutationId(
+                    body.mutationId,
+                    async () =>
+                        await ctx.inTx(async (txCtx) => {
+                            const pending = await this.#history.pendingMessage(
+                                txCtx,
+                                agentId,
+                                messageId,
+                            );
+                            if (pending === undefined) {
+                                if (
+                                    (await this.#history.message(txCtx, agentId, messageId)) !==
+                                    undefined
+                                ) {
+                                    throw new ApiError(
+                                        409,
+                                        "conflict",
+                                        "The message has already been taken up.",
+                                    );
+                                }
+                                throw notFound("No queued message has that ID.");
+                            }
+                            if (pending.delivery === "steer") return pending;
+                            const moved = await this.#agentSystem().steerQueued(
+                                txCtx,
+                                agentId,
+                                messageId,
+                            );
+                            if (moved === "not_queued") {
+                                throw new ApiError(
+                                    409,
+                                    "conflict",
+                                    "The message has already been taken up.",
+                                );
+                            }
+                            const updated = await this.#history.steerPending(
+                                txCtx,
+                                agentId,
+                                messageId,
+                            );
+                            if (updated === undefined) {
+                                throw new Error("The steered message is no longer pending.");
+                            }
+                            afterCommit(txCtx, () => {
+                                this.#journal.append("message.updated", {
+                                    agentId,
+                                    runId: null,
+                                    message: pendingMessageResource(updated),
+                                });
+                            });
+                            return updated;
+                        }),
+                ),
+        );
+        sendJson(response, 202, {
+            ...(await this.#focusedAgentResponse(ctx, agentId)),
+            message: pendingMessageResource(steered),
+            cursor,
+        });
+    }
+
+    /**
+     * Whether the agent's pending person messages are held: no turn owes them, because the loop
+     * settled, or a stop or a failure parked them, with input still queued. Agent Base's own
+     * record of outstanding work decides it, since a message sent to an idle agent is pending too
+     * until the turn it started takes it up.
+     */
+    async #queueHeld(ctx: Context, agentId: string): Promise<boolean> {
+        if (!(await this.#history.hasPending(ctx, agentId))) return false;
+        return !(await this.#agentSystem().owesWork(ctx, agentId));
+    }
+
     async #handleAgentMessages(
         ctx: Context,
         request: IncomingMessage,
@@ -7450,6 +7569,7 @@ export class ApiModule implements AgentModule {
             activeRunId === undefined
                 ? null
                 : ((await this.#scheduling?.readActiveWait(ctx, agentId)) ?? null);
+        const queueHeld = activeRunId === undefined && (await this.#queueHeld(ctx, agentId));
         const resource = await agentResource(
             ctx,
             this.#agentSystem(),
@@ -7473,6 +7593,7 @@ export class ApiModule implements AgentModule {
                 wait,
                 retrying:
                     activeRunId === undefined ? null : (this.#liveRetries.get(agentId) ?? null),
+                queueHeld,
             },
         );
         if (resource?.["unread"] == null) return resource;

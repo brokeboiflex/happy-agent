@@ -800,6 +800,73 @@ export class HistoryModule implements AgentModule {
         });
     }
 
+    /** Whether the agent has any pending user message, read without loading one. */
+    async hasPending(ctx: Context, agentId: string): Promise<boolean> {
+        if (!Value.Check(historyAgentIdSchema, agentId)) {
+            throw new Error("The history module received an invalid pending-message agent ID.");
+        }
+        return await this.#direct(ctx, async (txCtx) => {
+            const rows = await agentDatabaseRows<{ found: number | string }>(
+                txCtx.db,
+                sql`SELECT 1 AS found
+                    FROM ${sql.raw(HISTORY_PENDING_TABLE)}
+                    WHERE agent_id = ${agentId}
+                    LIMIT 1`,
+            );
+            return rows.length > 0;
+        });
+    }
+
+    /** One pending user message of this agent by its identity, or undefined when none is. */
+    async pendingMessage(
+        ctx: Context,
+        agentId: string,
+        messageId: string,
+    ): Promise<HistoryPendingMessage | undefined> {
+        if (
+            !Value.Check(historyAgentIdSchema, agentId) ||
+            !Value.Check(historyRecordIdSchema, messageId)
+        ) {
+            throw new Error("The history module received an invalid pending message identity.");
+        }
+        return await this.#direct(
+            ctx,
+            async (txCtx) => await readPendingMessage(txCtx.db, agentId, messageId),
+        );
+    }
+
+    /**
+     * Record that a pending message now steers, keeping its place among the pending messages.
+     * Agent Base moves the message between its queues in the same transaction; this row is what
+     * every reader shows as its delivery until a turn accepts it. Answers the updated message, or
+     * undefined when no such message is pending. Joins the caller's transaction.
+     */
+    async steerPending(
+        ctx: Context,
+        agentId: string,
+        messageId: string,
+    ): Promise<HistoryPendingMessage | undefined> {
+        if (
+            !Value.Check(historyAgentIdSchema, agentId) ||
+            !Value.Check(historyRecordIdSchema, messageId)
+        ) {
+            throw new Error("The history module received an invalid pending message identity.");
+        }
+        return await this.#direct(ctx, async (txCtx) => {
+            const existing = await readPendingMessage(txCtx.db, agentId, messageId);
+            if (existing === undefined) return undefined;
+            if (existing.delivery === "steer") return existing;
+            const steered: HistoryPendingMessage = { ...existing, delivery: "steer" };
+            await agentDatabaseRun(
+                txCtx.db,
+                sql`UPDATE ${sql.raw(HISTORY_PENDING_TABLE)}
+                    SET message_json = ${JSON.stringify(steered)}
+                    WHERE agent_id = ${agentId} AND message_id = ${messageId}`,
+            );
+            return steered;
+        });
+    }
+
     /** One accepted durable message by its stable identity, including inside its commit. */
     async message(
         ctx: Context,

@@ -483,6 +483,7 @@ async function createFixture(tracing = false) {
         onAppend: subscribe,
         onToolSpawn: subscribe,
         runningRun,
+        hasPending: vi.fn(async (_ctx: Context, _id: string) => false),
         runs: vi.fn(async () => ({
             runs: [
                 {

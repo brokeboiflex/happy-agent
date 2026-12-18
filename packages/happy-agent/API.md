@@ -379,7 +379,7 @@ mobile credentials with separate authority, as specified under "Credentials on t
 
 All routes are prefixed with `/v0`. Independently of the path version, every daemon advertises
 its identity through the health endpoint as a single `version` object: a numeric `protocol`
-(integer, currently 35) and the `daemon` product version string. Protocol versions from 22 onward
+(integer, currently 38) and the `daemon` product version string. Protocol versions from 22 onward
 are backward-compatible and additive. Clients support that compatibility range for existing
 capabilities instead of requiring equality with their own protocol number. A client may require
 a newer protocol for a capability it needs and must explain that an upgrade is required when the
@@ -485,6 +485,15 @@ Protocol 37 adds renaming an agent: `PATCH /v0/agents/:agentId`. Clients that le
 session require protocol 37 or newer. An older compatible daemon answers the route with `404`, which
 cannot be told apart from an unknown agent, so clients check the protocol instead of probing and
 offer no renaming on an older daemon.
+
+Protocol 38 adds three things about a person's queued messages. A person's stop takes up the
+messages they queued behind the stopped turn: `POST /v0/agents/:agentId/abort` ends the run as
+`aborted/abort` and the agent's next run accepts its queue at once. `POST
+/v0/agents/:agentId/messages/:messageId/steer` moves a queued message to steering, announced by
+`message.updated` with `runId: null`. And the agent's `queueHeld` says when pending messages wait
+with no turn owed to them. Clients that offer steering a queued message or show a held queue
+require protocol 38 or newer. An older compatible daemon answers the route with `404`, omits
+`queueHeld`, and leaves a stopped agent's queue waiting until the next send.
 
 Account provenance, configuration history blocks, and structured error details are additive output
 and do not increment the protocol version. Clients tolerate their absence and older clients keep
@@ -8273,6 +8282,7 @@ guarding the whole row. The version exists for event chaining and newer-copy com
     "titleStatus": "ready",
     "status": "idle",
     "wait": null,
+    "queueHeld": false,
     "subagents": { "total": 2, "running": 0 },
     "processes": { "running": 1 },
     "pendingQuestionId": null,
@@ -8369,6 +8379,17 @@ Fields:
   `agent.updated` event, and it is cleared when the attempt starts producing output or the run
   ends. Clients show it as the live working line and never reconstruct it from text. Older
   daemons omit it.
+- `queueHeld` — optional additive boolean, protocol 38 or newer, always emitted by current
+  daemons. `true` exactly while the agent has pending person messages (`queue` or `steer`) that no
+  turn owes: the agent settled with them still queued, because something other than the person's
+  own stop cancelled the turn (an archive, another agent, a hook) or the turn failed. They wait,
+  in order, until a new message, a steer of one of them
+  (`POST /v0/agents/:agentId/messages/:messageId/steer`), or another request for a turn takes
+  them up; a restart does not. `false` while a turn owes them, including the moment after a send
+  before its run starts, and when nothing is pending. A held agent's `status` is `"idle"`.
+  Changes arrive as `agent.updated`: it becomes `true` with the settlement's idle update, and
+  `false` with the update that accompanies the next run's start. Clients show a held queue from
+  this field alone and never infer it from `status` and pending messages. Older daemons omit it.
 - `subagents` — how many child agents, including subtasks, this agent has spawned over its life (`total`) and how many
   are running right now (`running`). Changes to either count are `agent.updated` events. The
   subagents themselves are listed by `GET /v0/agents/:agentId/activity`.
@@ -8678,6 +8699,11 @@ which continues as one run. A message accepted while no run is active starts one
 it. Automatic compaction stays inside the active run. Explicit compaction starts its own
 maintenance run because history is grouped by run; it never emits `run.boundary`.
 
+A person's stop (`POST /v0/agents/:agentId/abort`) cancels the turn, not the messages they
+queued behind it: the stopped run ends `aborted/abort`, and the agent's next run accepts the queue
+at once, steering first. A queued message can also be moved to steering while it waits
+(`POST /v0/agents/:agentId/messages/:messageId/steer`), protocol 38 or newer.
+
 Every run has the same metadata:
 
 ```json
@@ -8737,6 +8763,9 @@ The boundary transitions are atomic in the event journal:
   that run and emits no run lifecycle event. A visible one is announced by `message.created`
   carrying the active run's ID.
 - A run that ends without an immediate successor emits `run.finished`.
+- A person's stop with messages queued behind it emits `run.finished` for the stopped run, with
+  reason `"abort"`, and then `run.started` for the run that accepts the queue, steering included;
+  it never emits `run.boundary`.
 
 These compound events let a client close the old group, move the accepted messages, open the
 new group, and update activity in one frame without repeating message content.
@@ -10631,6 +10660,31 @@ Request:
 
 The request body accepts only the fields above; an unknown field is `400 invalid_request`.
 
+### `POST /v0/agents/:agentId/messages/:messageId/steer`
+
+Protocol 38 or newer. Moves a pending message the person queued with `delivery: "queue"` to
+steering, as if it had been sent with `delivery: "steer"`: the running turn takes it up at its
+next boundary, after the current assistant response and its tool batch, instead of after the turn,
+and a steerable tool still running is interrupted for it. It keeps its ID, content, mode, and
+place among the pending messages, and joins the end of the steering queue. When the agent's
+`queueHeld` is `true`, the move asks for a turn, which takes up the whole queue, this message
+first.
+
+Request: `{ "mutationId": "..." }`. `mutationId` is optional, so `{}` is a complete request; any
+other field is `400 invalid_request`.
+
+The pending row and the agent's queues change in one transaction. After commit, `message.updated`
+carries the whole pending message with `delivery: "steer"` and `runId: null`, echoing
+`mutationId`; its acceptance then arrives as for any person's steering, with `run.boundary` when a
+run is going and `run.started` otherwise.
+
+Response — `202`: `{ "agent": { ... }, "profiles": [ ... ], "slashCommands": [ ... ], "message": { ... }, "cursor": "..." }`,
+where `message` is the pending message with `delivery: "steer"`. A message that is already
+steering answers the same way and changes nothing. `404` when the agent does not exist or has no
+pending message with that ID, including one belonging to another agent; `409` once a turn has
+taken the message up, for an archived agent, and for an agent managed by another agent that is
+not a subtask.
+
 ### `GET /v0/agents/:agentId/messages`
 
 Loads conversation history, **grouped by run**. A page always contains whole runs — paging
@@ -10956,7 +11010,14 @@ Request:
   work.
 
 Response — `202`: `{ "agent": { ... }, "profiles": [ ... ], "slashCommands": [ ... ], "cursor": "..." }`. The abort is accepted. Each affected
-run winds down with terminal status `"aborted"` and reason `"abort"`. For each affected agent
+run winds down with terminal status `"aborted"` and reason `"abort"`.
+
+From protocol 38 the stop is the person's: messages they queued for the target, steering or not,
+are taken up as soon as its stopped turn has ended. `run.finished` announces the stopped run,
+then `run.started` the run that accepts the queue. A further stop with nothing queued simply
+stops. Descendant agents stopped with it keep their queued input waiting, and their `queueHeld`
+says so. Aborting an idle agent starts nothing, even when its `queueHeld` is `true`. Older daemons
+leave the target's queue waiting until the next send. For each affected agent
 that owns a running background process, Compute first commits a one-shot notice to that agent's
 scope in Compute's shared Agent KV saying what the abort killed. Process state and
 `process.exited` events then move immediately, and every affected process tree receives an
@@ -18644,9 +18705,10 @@ version rules. Snapshot-to-stream cursor and version-gap recovery rules remain u
 - `message.updated` — a message changed structurally after it entered a run: a block was added,
   a tool call or compaction changed `status`, a compaction gained `tokensAfter`, a result or
   presentation arrived. Pending acceptance is carried by `run.started` or `run.boundary`, not
-  duplicated here.
+  duplicated here. From protocol 38 a pending user message moved to steering is announced here
+  too, still `"pending"` and with `delivery: "steer"`; clients replace their pending copy.
     - `agentId` (ID string).
-    - `runId` (ID string).
+    - `runId` (ID string, or `null` for a pending user message).
     - `message` (full message object) — the whole message as of now; not a diff.
 - `message.delta` — streaming text, the one event that is **not** a full object. Deltas are
   the high-frequency path. Every delta identifies the absolute prior length of its target block,

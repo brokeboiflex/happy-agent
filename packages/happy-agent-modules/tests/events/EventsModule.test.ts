@@ -1241,6 +1241,44 @@ describe("EventsModule", () => {
         }
     });
 
+    it("opens a run of its own for what a turn takes up after a stopped one", async () => {
+        const events = new EventsModule();
+        const database = moduleDatabase(events.migrations ?? [], "events-stopped-turn-test");
+        await database.ready;
+        try {
+            const hooks = await resolveModuleHooks(database.context, events);
+            const scope = scopeFor("agent-stopped-turn");
+            await hooks.messageAcceptedTransact?.(database.context, scope, {
+                id: "message-stopped",
+                kind: "send",
+                message: { role: "user", content: [{ type: "text", text: "Start." }] },
+                profile: null,
+            });
+            // Stopped while waiting for the model: no provider work began in the stopped run.
+            await hooks.afterTurnTransact?.(database.context, scope, {
+                aborted: true,
+                loopId: "loop-stopped",
+                turnId: "turn-stopped",
+            } as never);
+            await hooks.messageAcceptedTransact?.(database.context, scope, {
+                id: "message-queued",
+                kind: "send",
+                message: { role: "user", content: [{ type: "text", text: "Then this." }] },
+                profile: null,
+            });
+
+            const accepted = (await events.replay(database.context, events.originCursor()))?.events
+                .filter((event) => event.type === "message.accepted")
+                .map((event) => event.payload as { runId: string });
+            expect(accepted?.map((event) => event.runId)).toEqual([
+                "message-stopped",
+                "message-queued",
+            ]);
+        } finally {
+            database.close();
+        }
+    });
+
     it("keeps steering from another agent or the system inside the run already going", async () => {
         const events = new EventsModule();
         const database = moduleDatabase(events.migrations ?? [], "events-agent-steering-joins");

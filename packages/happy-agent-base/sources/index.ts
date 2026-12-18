@@ -94,9 +94,11 @@ export { knownModels, type Model } from "./models.js";
 // The run loop itself: its context carriers, key-value store, hook contracts, and persistence.
 export {
     AgentBase,
+    type AgentAbortOptions,
     type AgentBaseMessageOptions,
     type AgentBaseOptions,
     type AgentBaseQueueMode,
+    type AgentQueuedSteering,
     type AgentReplaceContextOptions,
 } from "./AgentBase.js";
 export { AgentBusyError } from "./AgentBusyError.js";

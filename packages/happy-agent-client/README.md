@@ -656,6 +656,17 @@ first, because an older daemon answers `404`. It takes no `ifMatch`: the last re
 title is final, so automatic naming never replaces it. A bot's, task's, or Surface's chat answers
 `409`; rename the bot, task, or Surface instead.
 
+Protocol 38 changes what a person's stop does with their queue and adds two ways to see and act on
+it. `abortAgent()` now takes up the messages queued behind the stopped turn: `run.finished`
+(`aborted/abort`) arrives, then `run.started` for the run that accepts them. Agents carry
+`queueHeld: true` exactly while pending person messages wait with no turn owed to them, as after a
+stop by an archive, another agent, or a failure; `agent.updated` flips it, and it is absent on older
+daemons. `steerQueuedMessage(agentId, messageId)` moves a queued message to steering, or takes up a
+held queue; it answers `{ agent, message, cursor }` with the pending message now
+`delivery: "steer"`, and `message.updated` (with `runId: null`) tells every client the same.
+`404` means no pending message has that ID, `409` that a turn already took it up. Check the
+protocol first: an older daemon answers `404`.
+
 Tasks are additive without a protocol bump. Detect support through `listTasks()`: `404` means the
 daemon has no tasks. `listTasks()` returns every task, oldest first, and `listTasks({ scope:
 "joined" })` only the caller's joined tasks in the caller's order; both carry the caller's

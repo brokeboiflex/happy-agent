@@ -258,6 +258,17 @@ export function reduceHappyReducerAgentEvent(
             fieldCursors = withFieldCursor(fieldCursors, "pending", event.cursor);
         }
     } else if (
+        event.type === "message.updated" &&
+        event.payload.agentId === agent.id &&
+        event.payload.runId === null &&
+        event.payload.message.role === "user" &&
+        event.payload.message.status === "pending" &&
+        event.cursor > fieldCursors.pending
+    ) {
+        // A pending message changed in place, such as one moved to steering.
+        state = withPending(state, replacePending(state.pending, event.payload.message));
+        fieldCursors = withFieldCursor(fieldCursors, "pending", event.cursor);
+    } else if (
         (event.type === "run.started" || event.type === "run.boundary") &&
         event.payload.agentId === agent.id &&
         event.cursor > fieldCursors.pending
@@ -441,6 +452,14 @@ function appendPending(
     return pending.some((candidate) => candidate.id === message.id)
         ? pending
         : [...pending, message];
+}
+
+function replacePending(
+    pending: readonly UserMessage[],
+    message: UserMessage,
+): readonly UserMessage[] {
+    const index = pending.findIndex((candidate) => candidate.id === message.id);
+    return index < 0 ? pending : replaceAt(pending, index, message);
 }
 
 function removePending(

@@ -6,8 +6,8 @@ import {
 } from "../sources/protocol/daemon.js";
 
 describe("Happy Agent protocol version", () => {
-    it("is protocol 37, which adds renaming an agent", () => {
-        expect(HAPPY_AGENT_PROTOCOL_VERSION).toBe(37);
+    it("is protocol 38, which adds steering a queued message", () => {
+        expect(HAPPY_AGENT_PROTOCOL_VERSION).toBe(38);
     });
 
     it("keeps the additive compatibility range rooted at protocol 22", () => {

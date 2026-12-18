@@ -128,6 +128,11 @@ tool calls, and tool results), let the model size what it did and did not see wi
   receives a private clone only after the outer transaction that stores the pending row and offers
   it to Agent Base commits. API projection uses this so submissions from non-HTTP producers are
   visible immediately while they wait.
+- `hasPending(ctx, agentId)`, `pendingMessage(ctx, agentId, messageId)` — whether any person's
+  message is pending, read without loading one, and one pending message by its identity.
+- `steerPending(ctx, agentId, messageId)` — records that a pending message now steers, in place
+  among the pending messages, and answers it, or `undefined` when it is not pending. The caller
+  moves it in Agent Base (`steerQueued`) in the same transaction.
 - `toolSpawnPresentation(ctx, agentId, callId)` reads the creation identity retained on the original
   indexed call. `recordToolSpawnPresentation` atomically adds its resolved model or successful child
   ID; identical writes are harmless and conflicting recorded identities are rejected.

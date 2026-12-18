@@ -706,7 +706,11 @@ export interface MessageCreatedPayload extends MutationEcho {
 /** The whole message as of now, not a diff. */
 export interface MessageUpdatedPayload extends MutationEcho {
     agentId: Cuid2;
-    runId: Cuid2;
+    /**
+     * `null` for a pending user message, which belongs to no run yet: from protocol 38 a pending
+     * message moved to steering is announced this way, with `delivery: "steer"`.
+     */
+    runId: Cuid2 | null;
     message: Message;
 }
 

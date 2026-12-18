@@ -1,7 +1,12 @@
 import type { SessionMessage } from "@slopus/happy-providers";
 import type { Context } from "@steve.kite/stdlib";
 
-import type { AgentBaseMessageOptions, AgentReplaceContextOptions } from "./AgentBase.js";
+import type {
+    AgentAbortOptions,
+    AgentBaseMessageOptions,
+    AgentQueuedSteering,
+    AgentReplaceContextOptions,
+} from "./AgentBase.js";
 import { AgentBusyError } from "./AgentBusyError.js";
 import type { AgentConfig } from "./AgentConfig.js";
 import type { AgentDatabase } from "./AgentDatabase.js";
@@ -147,9 +152,30 @@ export class AgentSystemRef<Database extends AgentDatabase = AgentDatabase> {
         await (await this.resolve(ctx, agentId)).compact(ctx);
     }
 
-    /** Cancel an agent's active turn, and resolve once the cancellation has been signalled. */
-    async abort(ctx: Context, agentId: string): Promise<void> {
-        await (await this.resolve(ctx, agentId)).abort(ctx);
+    /**
+     * Move a message waiting in an agent's send queue to its steering queue, and resolve once the
+     * move is durable. Inside a caller's transaction it commits with that transaction.
+     */
+    async steerQueued(
+        ctx: Context,
+        agentId: string,
+        messageId: string,
+    ): Promise<AgentQueuedSteering> {
+        this.#assertNotLifecycleTarget(agentId);
+        return await this.#system.steerQueued(ctx, agentId, messageId);
+    }
+
+    /** Whether an agent's own store says it still owes work; nothing is loaded to answer. */
+    async owesWork(ctx: Context, agentId: string): Promise<boolean> {
+        return await this.#system.owesWork(ctx, agentId);
+    }
+
+    /**
+     * Cancel an agent's active turn, and resolve once the cancellation has been signalled. With
+     * `answerQueued` the agent's queued messages are taken up by the next turn at once.
+     */
+    async abort(ctx: Context, agentId: string, options?: AgentAbortOptions): Promise<void> {
+        await (await this.resolve(ctx, agentId)).abort(ctx, options);
     }
 
     /**

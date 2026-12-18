@@ -13,11 +13,13 @@ import {
 
 import { Agent } from "./Agent.js";
 import {
+    type AgentAbortOptions,
     type AgentBaseMessageOptions,
     type AgentBaseQueueMode,
+    type AgentQueuedSteering,
     type AgentReplaceContextOptions,
 } from "./AgentBase.js";
-import { agentBaseAgentsOwingWork } from "./AgentBasePending.js";
+import { agentBaseAgentsOwingWork, agentBaseStoreOwesWork } from "./AgentBasePending.js";
 import {
     agentDatabase,
     agentId as agentIdOf,
@@ -1205,6 +1207,28 @@ export class AgentSystemLocal<
         });
     }
 
+    /** Move a queued message of an agent to its steering queue. */
+    async steerQueued(
+        ctx: Context,
+        agentId: string,
+        messageId: string,
+    ): Promise<AgentQueuedSteering> {
+        return await this.#admit(async () => {
+            const agent = await this.#messageTarget(ctx, agentId);
+            return await agent.steerQueued(ctx, messageId);
+        });
+    }
+
+    /**
+     * Whether an agent's own store records outstanding work. Read from the store alone, so an
+     * idle agent is neither loaded nor restored to answer it.
+     */
+    async owesWork(ctx: Context, agentId: string): Promise<boolean> {
+        return await this.#admit(
+            async () => await agentBaseStoreOwesWork(ctx, this.#storage.persistence(agentId)),
+        );
+    }
+
     /**
      * Transactional delivery may restore and load an idle target through the transaction it
      * already owns.
@@ -1289,10 +1313,13 @@ export class AgentSystemLocal<
         }
     }
 
-    /** Cancel an agent's active turn, leaving its queued messages durable for the next one. */
-    async abort(ctx: Context, agentId: string): Promise<void> {
+    /**
+     * Cancel an agent's active turn, leaving its queued messages durable for the next one; with
+     * `answerQueued`, that next turn runs as soon as the cancelled one has ended.
+     */
+    async abort(ctx: Context, agentId: string, options?: AgentAbortOptions): Promise<void> {
         await this.#admit(async () => {
-            await (await this.#resolve(ctx, agentId)).abort(ctx);
+            await (await this.#resolve(ctx, agentId)).abort(ctx, options);
         });
     }
 

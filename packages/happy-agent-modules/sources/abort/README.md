@@ -6,7 +6,15 @@ trees owned by those agents.
 ```ts
 const abort = new AbortModule(compute);
 await abort.abort(ctx, agentId);
+// A person's stop: the target's queued messages are taken up by its next turn.
+await abort.abort(ctx, agentId, { answerQueued: true });
 ```
+
+Options reach the target alone. Without them, Agent Base leaves the input already queued for an
+aborted agent waiting, with no turn owed, until something asks for one; every other caller (archive,
+cleanup, collaboration, tasks, bots, hooks, permissions) relies on that. With `answerQueued`, the
+target's next turn opens as soon as the cancelled one has ended and takes up its queue; the
+descendants aborted in the same chain still stop exactly as before.
 
 The module takes the `ComputeModule` that owns processes. It reads the complete descendant tree
 from the agent collection and asks Agent Base to abort each identity while one `ctx.inTx`

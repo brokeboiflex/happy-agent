@@ -156,6 +156,7 @@ async function createFixture(teamMode = false) {
             onAppend: subscribe,
             onToolSpawn: subscribe,
             runningRun: async () => undefined,
+            hasPending: async () => false,
         } as never,
         passive as never,
         { onEvent: subscribe, listPage: async () => ({ requests: [] }) } as never,

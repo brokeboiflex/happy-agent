@@ -27,6 +27,13 @@ internal run-stage failures, using bounded exponential backoff. The outstanding 
 remains active between attempts, so committed tool effects are not replayed. Only explicit abort,
 drain, close, provider disablement, or graceful shutdown stops active retrying.
 
+`abort(ctx)` cancels the active turn and leaves queued steering and sent messages waiting with no
+turn owed until something asks for one. `abort(ctx, { answerQueued: true })` is a person's stop:
+the cancelled turn still ends aborted, and the next turn takes the queue at once. `steerQueued(ctx,
+id)` moves a message waiting in the send queue to the end of the steering queue and owes it a turn,
+inside the caller's transaction when it carries one. `AgentSystem.owesWork(ctx, agentId)` reads
+whether an agent's store records outstanding work without loading the agent.
+
 One `AgentSystem` exclusively owns one durable store. `AgentStorage` requires an asynchronous
 Drizzle SQLite or PostgreSQL/PGlite database plus a hard database-level lock. It owns the agent
 record, key-value, and migration tables itself. `AgentSystem.close()` stops its agents and releases

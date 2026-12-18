@@ -21,7 +21,7 @@ import {
     unreadCountSchema,
 } from "./common.js";
 import type { BackgroundProcess } from "./processes.js";
-import type { CompactionMessage, Run, ServiceMessage } from "./messages.js";
+import type { CompactionMessage, Run, ServiceMessage, UserMessage } from "./messages.js";
 import type { SlashCommandCatalog } from "./slashCommands.js";
 
 export const MAX_AGENT_PROFILES = 256;
@@ -213,6 +213,12 @@ export const agentSchema = Type.Recursive((agent) =>
         wait: Type.Optional(Nullable(agentWaitSchema)),
         /** Automatic recovery in progress, null when none; absent on older daemons. */
         retrying: Type.Optional(Nullable(agentRetryingSchema)),
+        /**
+         * Protocol 38: the agent has pending person messages that no turn owes, because a stop by
+         * something other than the person or a failure left them queued. They wait until a new
+         * message or `steerQueuedMessage` takes them up. Absent on older daemons.
+         */
+        queueHeld: Type.Optional(Type.Boolean()),
         /** The workspace the agent runs in; its commands and edits land there. */
         workspaceId: cuid2Schema,
     }),
@@ -320,6 +326,20 @@ export const renameAgentRequestSchema = Type.Object({
     title: agentTitleSchema,
 });
 export type RenameAgentRequest = Static<typeof renameAgentRequestSchema>;
+
+/** `POST /v0/agents/:agentId/messages/:messageId/steer`, protocol 38 or newer. */
+export interface SteerQueuedMessageRequest {
+    mutationId?: string;
+}
+
+/** The pending message, now steering, beside the agent. */
+export interface SteerQueuedMessageResponse extends SlashCommandCatalog, AgentProfileCatalog {
+    agent: Agent;
+    /** The pending user message with `delivery: "steer"`. */
+    message: UserMessage;
+    /** Its acceptance into a run arrives through events from here. */
+    cursor: EventCursor;
+}
 
 /** `POST /v0/agents/:agentId/abort` */
 export interface AbortAgentRequest {

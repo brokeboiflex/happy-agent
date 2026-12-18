@@ -118,6 +118,13 @@ const RELOADABLE_STOPPED = Symbol("reloadable-stopped");
 /** Marks a provider context measurement that inference preparation has not evaluated yet. */
 const UNPREPARED_CONTEXT = Symbol("unprepared context");
 
+/** Rolls back a queue consumption whose batch lost a message to the steering queue meanwhile. */
+class QueuedMessageMovedError extends Error {
+    constructor() {
+        super("A queued message moved to the steering queue while it was being consumed.");
+    }
+}
+
 /**
  * The agents whose run loop the current execution is running inside. Hooks and tool executions
  * receive a context carrying this, so an operation that would wait for the very loop it is part
@@ -160,6 +167,21 @@ const FAILURE_RETRY_MAX_MS = 60_000;
 
 /** How a message queue drains: one message per model response, or every queued message at once. */
 export type AgentBaseQueueMode = "one-at-a-time" | "all";
+
+/** How an abort treats the input already queued for the agent. */
+export interface AgentAbortOptions {
+    /**
+     * Take up the queued steering and sent messages in the next turn, as a person's stop does.
+     * Omitted, they stay queued without a turn until something else asks for one.
+     */
+    readonly answerQueued?: boolean;
+}
+
+/**
+ * What moving a queued message to the steering queue found: `"moved"` moved it, `"steering"`
+ * means it was already waiting there, and `"not_queued"` means no queued message has that ID.
+ */
+export type AgentQueuedSteering = "moved" | "steering" | "not_queued";
 
 /** Options controlling how an in-place context replacement handles the live provider session. */
 export interface AgentReplaceContextOptions {
@@ -415,7 +437,8 @@ export interface AgentBaseOptions {
  *   never notices cancellation therefore cannot hold the cancellation open — but it is still
  *   running, so the *next* provider request waits for it before reusing the stateful session.
  * - Messages already queued stay durable and join the next requested turn. An abort cancels the
- *   turn, not the work waiting for one.
+ *   turn, not the work waiting for one. A person's stop (`answerQueued`) asks for that turn
+ *   itself, so the queue is taken up as soon as the cancelled turn has ended.
  * - A compaction requested during the turn is rejected rather than left pending, because dropping
  *   the turn request drops the only thing that would have carried it out.
  * - Exactly one terminal event is reported. A cancellation seen after a response already reported
@@ -1174,6 +1197,73 @@ export class AgentBase {
         options?: AgentBaseMessageOptions,
     ): Promise<AgentMessageAcceptance> {
         return await this.#offer(ctx, "send", message, options);
+    }
+
+    /**
+     * Move a message still waiting in the send queue to the end of the steering queue, so it is
+     * taken up at the running turn's next boundary instead of after the turn. Steerable tools are
+     * interrupted as for any steering. The move makes a turn owed exactly as accepting a message
+     * does, so a queue an abort or a failure left without a turn is taken up again.
+     *
+     * Inside a caller's transaction the move commits with it, and nothing in memory changes
+     * until that commit. Answers what it found; only `"moved"` changed anything.
+     */
+    async steerQueued(ctx: Context, id: string): Promise<AgentQueuedSteering> {
+        if (!Value.Check(cuid2Schema, id)) {
+            throw new Error("The message ID must be a cuid2 identity.");
+        }
+        const outerTransaction = agentStorageTransaction(ctx);
+        if (outerTransaction?.lifetime.aborted === true) {
+            throw new Error("The agent storage transaction carried by this context has ended.");
+        }
+        if (
+            outerTransaction !== undefined &&
+            typeof outerTransaction.afterRollback !== "function"
+        ) {
+            throw new Error(
+                "The agent storage transaction carried by this context does not support rollback cleanup.",
+            );
+        }
+        if (this.#closed) throw new Error("The agent has been closed.");
+        const moving =
+            outerTransaction === undefined
+                ? this.#persistence.transaction(ctx, (txCtx) =>
+                      this.#steerQueuedInTransaction(txCtx, id),
+                  )
+                : this.#steerQueuedInTransaction(ctx, id);
+        // Admitted like a message: a close that begins now waits for the move to land.
+        this.#admitted.add(moving);
+        try {
+            return await moving;
+        } finally {
+            this.#admitted.delete(moving);
+        }
+    }
+
+    /** The move itself, on the transaction that commits it. */
+    async #steerQueuedInTransaction(txCtx: Context, id: string): Promise<AgentQueuedSteering> {
+        const queuedId = (value: unknown): unknown => (value as { id?: unknown } | undefined)?.id;
+        const steering = await this.#persistence.readValues(txCtx, "steering.");
+        if (steering.some(({ value }) => queuedId(value) === id)) return "steering";
+        const sends = await this.#persistence.readValues(txCtx, "send.");
+        const entry = sends.find(({ value }) => queuedId(value) === id);
+        if (entry === undefined) return "not_queued";
+        await this.#persistence.deleteValue(txCtx, entry.key);
+        await this.#claimQueueKey(txCtx, "steering.", entry.value);
+        // The move owes a turn as an accepted message does, written the same way so a run
+        // deciding to settle meanwhile sees it, and so an agent left holding its queue wakes.
+        const staged = await this.#stagePendingMessageWork(txCtx);
+        if (staged.activated) await this.#announceActivation(txCtx, false);
+        afterCommit(txCtx, async () => {
+            // In place: a consumption in flight holds this very array.
+            const index = this.#sends.findIndex(({ key }) => key === entry.key);
+            if (index >= 0) this.#sends.splice(index, 1);
+            this.#pendingSteeringInterruptions.add(id);
+            const activated = this.#activateCommittedMessages([], staged);
+            this.#interruptSteerableTools();
+            await activated;
+        });
+        return "moved";
     }
 
     /**
@@ -2256,29 +2346,32 @@ export class AgentBase {
      * Cancel the active turn: stop consuming the inference stream, settle still-running tool calls
      * as aborted error results, and drop the queued turn request. Blocks that already finished
      * stay in the history; an unfinished block is dropped. Messages still waiting in the steering
-     * and send queues stay durable and join the next requested turn. A no-op when the agent is
-     * idle.
+     * and send queues stay durable and join the next requested turn; with `answerQueued` that
+     * turn is requested by the abort itself, and runs as soon as the cancelled one has ended. A
+     * no-op when the agent is idle.
      *
      * Returns once the cancellation has been signalled.
      */
-    async abort(ctx: Context): Promise<void> {
+    async abort(ctx: Context, options?: AgentAbortOptions): Promise<void> {
         if (agentStorageTransaction(ctx) !== undefined) {
             afterCommit(ctx, () => {
                 outsideAgentDatabaseOperation(() => {
-                    void this.abort(this.#ctx).catch((error: unknown) => {
+                    void this.abort(this.#ctx, options).catch((error: unknown) => {
                         this.#ctx.log.warn("The committed agent abort failed.", error);
                     });
                 });
             });
             return;
         }
-        const run = this.#signalAbort();
-        if (run === undefined) return;
+        const signalled = this.#signalAbort(options?.answerQueued === true);
+        if (signalled === undefined) return;
+        // A turn kept for the queue carries out a compaction asked for meanwhile like any other.
+        if (signalled.answering) return;
         // Dropping the turn request drops the only thing that would have carried out a
         // compaction asked for during it, so its callers are told rather than left waiting for
         // a turn that will never come. That happens once the loop has stopped, whether or not
         // anyone here is waiting to see it.
-        void run
+        void signalled.run
             .catch(() => undefined)
             .then(() => {
                 this.#settlePendingCompaction("The compaction was cancelled by an abort.");
@@ -2286,19 +2379,37 @@ export class AgentBase {
     }
 
     /**
-     * Signal cancellation of the active turn. Answers with the run to wait for, or undefined
-     * when the agent was already idle and there was nothing to cancel.
+     * Signal cancellation of the active turn. Answers with the run to wait for and whether a turn
+     * stays requested for the queued input, or undefined when the agent was already idle and
+     * there was nothing to cancel.
      */
-    #signalAbort(): Promise<void> | undefined {
+    #signalAbort(
+        answerQueued: boolean,
+    ): { readonly run: Promise<void>; readonly answering: boolean } | undefined {
         const run = this.#runPromise;
         if (run === undefined) return undefined;
+        if (answerQueued && this.#hasQueuedInput()) {
+            // The person stopped the turn, not the messages they queued behind it: the turn
+            // request stands, and the next turn opens under a fresh abort scope and takes them.
+            // Nothing is dropped, so the settlement must not treat this input as given up.
+            this.#turnRequested = true;
+            this.#abortDroppedTurn = false;
+            this.#abandonedQueueKeys.clear();
+            this.#abortController?.abort();
+            return { run, answering: true };
+        }
         // An abort drops ordinary requested continuation, but a notice already appended to
         // history remains owed one provider request and must reopen under a fresh abort scope.
         this.#turnRequested = this.#hasNoticeWorkToFinish();
         this.#abortDroppedTurn = true;
         this.#abandonQueuedInput();
         this.#abortController?.abort();
-        return run;
+        return { run, answering: false };
+    }
+
+    /** Whether accepted steering or sent messages are waiting, including ones not merged yet. */
+    #hasQueuedInput(): boolean {
+        return this.#steering.length > 0 || this.#sends.length > 0 || this.#committedQueueDirty;
     }
 
     /**
@@ -4372,6 +4483,14 @@ export class AgentBase {
             let reset = modelReset || profileChanged;
             const appendedMessages: SessionMessage[] = [];
             await this.#recordTransaction(lockCtx, async (txCtx) => {
+                // A message moved to the steering queue since the read above is no longer this
+                // queue's to take, so the consumption commits all of its batch or nothing.
+                const stillQueued = new Set(
+                    (await this.#persistence.readValues(txCtx, prefix)).map(({ key }) => key),
+                );
+                if (batch.some(({ key }) => !stillQueued.has(key))) {
+                    throw new QueuedMessageMovedError();
+                }
                 if (
                     (selectionChanged || (profileChanged && this.#messages.length > 0)) &&
                     this.#hooks.modelChanged !== undefined &&
@@ -4597,6 +4716,17 @@ export class AgentBase {
                 this.#ctx = this.#deriveCtx();
             }
             return true;
+        }).catch(async (error: unknown) => {
+            if (!(error instanceof QueuedMessageMovedError)) throw error;
+            // The move asked for a turn of its own, which takes the message from the steering
+            // queue; this queue only forgets it, and nothing was consumed.
+            const durable = new Set(
+                (await this.#persistence.readValues(this.#workContext(ctx), prefix)).map(
+                    ({ key }) => key,
+                ),
+            );
+            queue.splice(0, queue.length, ...queue.filter(({ key }) => durable.has(key)));
+            return false;
         });
         // Outside the lock, and on a context carrying whatever these messages made effective:
         // the selection is read now rather than when the turn opened.

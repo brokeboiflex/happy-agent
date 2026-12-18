@@ -1,4 +1,9 @@
-import type { AgentModule, AgentModuleHooks, AgentSystemRef } from "@slopus/happy-agent-base";
+import type {
+    AgentAbortOptions,
+    AgentModule,
+    AgentModuleHooks,
+    AgentSystemRef,
+} from "@slopus/happy-agent-base";
 import { AsyncResource } from "node:async_hooks";
 import { afterCommit, type Context } from "@steve.kite/stdlib";
 
@@ -33,8 +38,11 @@ export class AbortModule implements AgentModule {
     /**
      * Immediately abort the target and every descendant without waiting for them to settle. An
      * agent that no longer exists is already stopped.
+     *
+     * `options` reach the target alone: a person's stop asks for the target's queued messages to
+     * be taken up by its next turn, while every descendant stops exactly as before.
      */
-    async abort(ctx: Context, agentId: string): Promise<void> {
+    async abort(ctx: Context, agentId: string, options?: AgentAbortOptions): Promise<void> {
         const agents = this.#requireAgents();
         await ctx.inTx(async (txCtx) => {
             // An agent deleted for good has nothing left to stop. Work that was told to stop it
@@ -55,7 +63,11 @@ export class AbortModule implements AgentModule {
             for (const targetAgentId of leafFirst) alreadySignalled.add(targetAgentId);
             for (const targetAgentId of leafFirst) {
                 await this.#compute.recordAbortNotice(txCtx, targetAgentId);
-                await agents.abort(txCtx, targetAgentId);
+                if (targetAgentId === agentId && options !== undefined) {
+                    await agents.abort(txCtx, targetAgentId, options);
+                } else {
+                    await agents.abort(txCtx, targetAgentId);
+                }
             }
             // Register every run cancellation before the process cleanup. At commit the complete
             // subtree is signalled first, then every compute advances its abort generation and

@@ -4,8 +4,10 @@ import type { Context } from "@steve.kite/stdlib";
 import { agentConfig } from "./AgentConfig.js";
 import {
     AgentBase,
+    type AgentAbortOptions,
     type AgentBaseMessageOptions,
     type AgentBaseOptions,
+    type AgentQueuedSteering,
     type AgentReplaceContextOptions,
 } from "./AgentBase.js";
 import {
@@ -186,6 +188,11 @@ export class Agent<
         return await this.#base.send(ctx, message, options);
     }
 
+    /** Move a queued message to the steering queue, so it is taken up at the next boundary. */
+    async steerQueued(ctx: Context, id: string): Promise<AgentQueuedSteering> {
+        return await this.#base.steerQueued(ctx, id);
+    }
+
     /** Shallow-merge fields into this agent's immutable metadata. */
     async updateMetadata(ctx: Context, update: AgentMetadata): Promise<void> {
         await this.#base.updateMetadata(ctx, update);
@@ -220,9 +227,12 @@ export class Agent<
         await this.#base.compact(ctx);
     }
 
-    /** Cancel the active turn, leaving queued messages durable for the next one. */
-    async abort(ctx: Context): Promise<void> {
-        await this.#base.abort(ctx);
+    /**
+     * Cancel the active turn, leaving queued messages durable for the next one; with
+     * `answerQueued`, that next turn runs as soon as the cancelled one has ended.
+     */
+    async abort(ctx: Context, options?: AgentAbortOptions): Promise<void> {
+        await this.#base.abort(ctx, options);
     }
 
     /** Finish everything already accepted, then destroy the provider session. */

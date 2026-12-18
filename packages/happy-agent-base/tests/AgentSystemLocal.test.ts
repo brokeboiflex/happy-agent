@@ -1382,11 +1382,13 @@ describe("AgentSystemLocal shared modules", () => {
             "create",
             "erase",
             "models",
+            "owesWork",
             "parentOf",
             "replaceContext",
             "resolve",
             "send",
             "steer",
+            "steerQueued",
             "updateMetadata",
         ]);
         await agent.close();

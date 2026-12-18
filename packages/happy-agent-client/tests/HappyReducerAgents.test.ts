@@ -173,6 +173,50 @@ describe("HappyReducer agent synchronization", () => {
         reducer.stop();
     });
 
+    it("follows a pending message moved to steering in place", async () => {
+        const harness = new AgentReducerHarness();
+        const reducer = new HappyReducer(harness.client);
+        reducer.agentVisible(AGENT_A);
+        reducer.start();
+        harness.connect();
+        await vi.waitFor(() => expect(harness.startedAgentIds).toEqual([AGENT_A]));
+        harness.completeBootstrap(
+            AGENT_A,
+            agentBootstrap(AGENT_A, { processes: [], subagents: [] }),
+        );
+        await vi.waitFor(() => expect(reducer.getState().agents[AGENT_A]).toBeDefined());
+
+        const first = userMessage("message-first", MODE_A);
+        const second = userMessage("message-second", MODE_A);
+        for (const [cursor, message] of [
+            [CURSOR_2, first],
+            [CURSOR_3, second],
+        ] as const) {
+            harness.stream.push(
+                eventUpdate({
+                    cursor,
+                    occurredAt: 2,
+                    payload: { agentId: AGENT_A, message, runId: null },
+                    type: "message.created",
+                }),
+            );
+        }
+        const steered: UserMessage = { ...first, delivery: "steer" };
+        harness.stream.push(
+            eventUpdate({
+                cursor: CURSOR_4,
+                occurredAt: 4,
+                payload: { agentId: AGENT_A, message: steered, runId: null },
+                type: "message.updated",
+            }),
+        );
+
+        // Same place, new delivery.
+        await vi.waitFor(() =>
+            expect(reducer.getState().agents[AGENT_A]?.pending).toEqual([steered, second]),
+        );
+    });
+
     it("maintains pending input, the current question, and every live activity phase", async () => {
         const harness = new AgentReducerHarness();
         const reducer = new HappyReducer(harness.client);

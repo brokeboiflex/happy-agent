@@ -89,6 +89,12 @@ const activeRunSchema = Type.Object(
             Type.Literal("stop"),
         ]),
         text: Type.String(),
+        /**
+         * A turn answering this run was stopped, which ends the run. A message accepted by a
+         * later turn of the same loop, such as one a person's stop left for it, opens a run of
+         * its own rather than reopening the stopped one.
+         */
+        turnStopped: Type.Optional(Type.Literal(true)),
     },
     { additionalProperties: false },
 );
@@ -267,8 +273,10 @@ export class EventsModule implements AgentModule<AnyAgentTool> {
      * begun, the next accepted message opens the next run, with one exception: steering that did
      * not come from a person joins the run already going. A person's steering is therefore the
      * only boundary, while messages merely queued during a run remain pending until that run has
-     * produced its answer. Repeating this for the same accepted ID is harmless, which lets another
-     * module ask before the Events hook records its own envelope.
+     * produced its answer. A run whose turn was stopped is over, so whatever a later turn of the
+     * same loop accepts opens the next run, even before any provider work began. Repeating this
+     * for the same accepted ID is harmless, which lets another module ask before the Events hook
+     * records its own envelope.
      */
     async runIdForAccepted(
         ctx: Context,
@@ -290,7 +298,9 @@ export class EventsModule implements AgentModule<AnyAgentTool> {
             throw new Error("The event journal received an invalid accepted message identity.");
         }
         const previous = await loadActiveRun(ctx.db, agentId, parseActiveRun);
+        const stopped = previous?.turnStopped === true;
         if (
+            !stopped &&
             previous?.hasProviderEvent === true &&
             !previous.acceptedMessageIds.includes(accepted.id) &&
             joinsActiveRun(accepted)
@@ -302,7 +312,7 @@ export class EventsModule implements AgentModule<AnyAgentTool> {
         let run: ActiveRun;
         if (previous?.acceptedMessageIds.includes(accepted.id) === true) {
             run = previous;
-        } else if (previous === undefined || previous.hasProviderEvent) {
+        } else if (previous === undefined || previous.hasProviderEvent || stopped) {
             run = {
                 ...emptyRun(accepted.id),
                 acceptedMessageIds: [accepted.id],
@@ -695,7 +705,7 @@ export class EventsModule implements AgentModule<AnyAgentTool> {
             const run = this.#runs.get(scope.agent.id);
             const next =
                 run !== undefined && turn.aborted
-                    ? { ...run, stopReason: "aborted" as const }
+                    ? { ...run, stopReason: "aborted" as const, turnStopped: true as const }
                     : run;
             if (next !== undefined) {
                 await saveActiveRun(ctx.db, scope.agent.id, next);
@@ -1045,6 +1055,7 @@ function projectProviderEvent(
             hasProviderEvent: true,
             ...(run.inferenceId === undefined ? {} : { inferenceId: run.inferenceId }),
             stopReason: run.stopReason,
+            ...(run.turnStopped === undefined ? {} : { turnStopped: run.turnStopped }),
         };
         rigEvent = { messageId, type: "block_start" };
     } else if (event.type === "block_stop") {
@@ -1058,6 +1069,7 @@ function projectProviderEvent(
             hasProviderEvent: true,
             ...(run.inferenceId === undefined ? {} : { inferenceId: run.inferenceId }),
             stopReason: run.stopReason,
+            ...(run.turnStopped === undefined ? {} : { turnStopped: run.turnStopped }),
         };
         rigEvent = { messageId, partial: partialMessage(run, now), type: "block_reset" };
     } else if (event.type === "text_start") {

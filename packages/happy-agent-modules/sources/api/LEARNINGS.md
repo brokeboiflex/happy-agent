@@ -565,6 +565,22 @@ agent's running run as `aborted/abort` when Events is not answering it, announce
 abort already cancelled the compaction and Compactions ends that run. A failure here is logged;
 the stop was already accepted.
 
+## A person's stop takes up their queue, and a held queue says so
+
+Stop left a message queued behind the stopped turn waiting until the next send, while the desktop
+showed "Waiting for model". The abort route now asks Abort to answer the target's queue
+(protocol 38): the stopped run is announced `run.finished` (`aborted/abort`), then `run.started`
+for the run that accepts the queue. The flush announces a stopped run ahead of steering as well as
+of a queued send, since no settlement came between them to announce it.
+
+Other stops still leave the queue waiting, so the agent carries `queueHeld`: pending History rows
+while Agent Base's own store records no outstanding work (`owesWork`). Pending rows alone are not
+enough, since a message sent to an idle agent is pending until its turn accepts it. It is
+published with the settlement's idle update and cleared with the next run's start, and the
+resource reads it only for an agent with no active run. `POST
+/v0/agents/:agentId/messages/:messageId/steer` moves a queued message to steering, History's row
+and Base's queues in one transaction, and announces `message.updated` with `runId: null`.
+
 ## A pending question publishes its agent.updated from the background scope
 
 `question.created` was never followed by the `agent.updated` setting `pendingQuestionId`: the

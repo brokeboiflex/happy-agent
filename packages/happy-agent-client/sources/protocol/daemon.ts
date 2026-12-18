@@ -23,10 +23,11 @@ import { providerCredentialSchema } from "./providerSignIn.js";
  * usage requires protocol 29 or newer, and typed failures with their retry and switch actions
  * require protocol 30 or newer. Protocol 35 also covers passive historical message payloads.
  * A forced usage refresh with typed skip reasons requires protocol 36 or newer, and renaming an
- * agent requires protocol 37 or newer.
+ * agent requires protocol 37 or newer. Steering a queued message, the agent's `queueHeld`, and a
+ * stop that takes up the queued messages require protocol 38 or newer.
  * Global skill management is additive and detected through its catalog endpoint.
  */
-export const HAPPY_AGENT_PROTOCOL_VERSION = 37;
+export const HAPPY_AGENT_PROTOCOL_VERSION = 38;
 
 /** The oldest additive protocol supported for existing capabilities. */
 export const HAPPY_AGENT_MIN_PROTOCOL_VERSION = 22;

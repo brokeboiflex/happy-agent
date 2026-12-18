@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed Stop leaving the messages a person queued behind a turn waiting until their next send.
+  From protocol 38 a person's stop ends the run as stopped and the next run takes up the queue at
+  once; other stops (archive, another agent, hooks) still leave it waiting, and the agent's new
+  `queueHeld` says so. Added `POST /v0/agents/:agentId/messages/:messageId/steer` and the client's
+  `steerQueuedMessage()` to move a queued message to steering or take up a held queue.
 - Added protocol 37 `PATCH /v0/agents/:agentId` and the client's `renameAgent()`, so a person can
   rename a session. A chosen title is final: automatic naming never writes over it.
 - Added protocol 34 owner-only HTTP routes to add and remove standalone server connections by

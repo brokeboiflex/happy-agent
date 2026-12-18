@@ -12,6 +12,15 @@ that run instead of announcing a boundary. A joined message is not added to the 
 those only bound the messages that opened it. Queued messages and anything reaching an idle agent
 still open a run.
 
+## A stopped turn ends its run
+
+A run whose turn was stopped before any provider event kept taking accepted messages, because
+only provider work opened a new run. When a person's stop let the next turn take up their queue,
+the queued message joined the stopped run, which History had already ended `aborted/abort`, so its
+whole answer was recorded inside a stopped run. A stopped turn now marks the active run
+`turnStopped`, kept across block resets, and the next accepted message always opens a run of its
+own.
+
 ## Oversized tool arguments belong in History, not repeated replay projections
 
 An explicit tool request can contain arguments larger than the event journal permits. Repeating

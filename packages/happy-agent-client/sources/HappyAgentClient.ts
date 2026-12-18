@@ -80,6 +80,8 @@ import type {
     ReorderSubtaskRequest,
     RetryFailedTurnRequest,
     SaveAgentDraftRequest,
+    SteerQueuedMessageRequest,
+    SteerQueuedMessageResponse,
     SwitchAndContinueRequest,
 } from "./protocol/agents.js";
 import {
@@ -5168,6 +5170,26 @@ export class HappyAgentClient {
         return await this.#json({
             method: "POST",
             path: `v0/harnesses/${encodeURIComponent(harnessId)}/external-sessions/${encodeURIComponent(sessionId)}/import`,
+            json: request,
+            signal: options.signal,
+        });
+    }
+
+    /**
+     * `POST /v0/agents/:agentId/messages/:messageId/steer` — protocol 38 or newer. Moves a message
+     * still queued to steering, so it is taken up at the running turn's next boundary; an agent
+     * whose `queueHeld` is true takes it up at once. A message already steering answers as it
+     * stands. `404` for no pending message with that ID, `409` once a turn has taken it up.
+     */
+    async steerQueuedMessage(
+        agentId: Cuid2,
+        messageId: Cuid2,
+        request: SteerQueuedMessageRequest = {},
+        options: RequestOptions = {},
+    ): Promise<SteerQueuedMessageResponse> {
+        return await this.#json({
+            method: "POST",
+            path: `v0/agents/${encodeURIComponent(agentId)}/messages/${encodeURIComponent(messageId)}/steer`,
             json: request,
             signal: options.signal,
         });

@@ -1,5 +1,5 @@
 import { Type } from "@sinclair/typebox";
-import type { SessionEvent } from "@slopus/happy-providers";
+import type { SessionEvent, SessionRunRequest } from "@slopus/happy-providers";
 import { createRootContext, type Context } from "@steve.kite/stdlib";
 import { describe, expect, it } from "vitest";
 
@@ -10,6 +10,7 @@ import {
     agentRunKV,
     defineAgentTool,
     type AgentRecord,
+    type AnyAgentTool,
 } from "../sources/index.js";
 import { providersOf, queued, textTurn, user, userRecord } from "./gym/fixtures.js";
 import { InMemoryPersistence } from "./gym/InMemoryPersistence.js";
@@ -73,6 +74,44 @@ function toolCallTurn(callId: string, name: string): SessionEvent[] {
         { type: "toolcall_end", callId, arguments: "{}" },
         { type: "done", state: "tool_call", tokens: { input: 1, output: 1 } },
     ];
+}
+
+/** A tool that runs until its call is cancelled, and says how many calls have started. */
+function blockingTool(): {
+    readonly tool: AnyAgentTool;
+    readonly started: (count: number) => Promise<void>;
+} {
+    let count = 0;
+    const waiters: { readonly count: number; readonly resolve: () => void }[] = [];
+    const tool = defineAgentTool({
+        name: "block",
+        returnType: Type.Object({}),
+        shouldReviewInAutoMode: () => false,
+        execute: (toolCtx) =>
+            new Promise((resolve) => {
+                count += 1;
+                for (const waiter of waiters.filter((entry) => entry.count <= count)) {
+                    waiter.resolve();
+                }
+                toolCtx.lifetime?.addEventListener("abort", () => resolve({}));
+            }),
+        toLLM: () => [],
+    });
+    return {
+        tool,
+        started: (wanted) =>
+            wanted <= count
+                ? Promise.resolve()
+                : new Promise<void>((resolve) => {
+                      waiters.push({ count: wanted, resolve });
+                  }),
+    };
+}
+
+/** The text of the last person's message a provider request carried. */
+function lastUserText(request: SessionRunRequest): string | undefined {
+    const message = request.context.messages.findLast((entry) => entry.role === "user");
+    return message?.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 }
 
 describe("a message accepted while the run settles", () => {
@@ -238,6 +277,99 @@ describe("an abort", () => {
         expect(sendKeys(persistence)).toHaveLength(1);
         expect(await agentBaseStoreOwesWork(ctx, persistence)).toBe(false);
         expect(provider.sessions[0]?.requests).toHaveLength(1);
+        await agent.close();
+    });
+
+    it("asked to answer the queue takes the queued message up in the next turn", async () => {
+        const persistence = new InMemoryPersistence();
+        const block = blockingTool();
+        const turns: boolean[] = [];
+        const provider = new ScriptedProvider([toolCallTurn("c1", "block"), textTurn("answer")]);
+        const agent = await AgentBase.create(ctx, {
+            id: "abort-answers-queue",
+            providers: providersOf(provider),
+            provider: "scripted",
+            persistence,
+            initialState: { tools: [block.tool] },
+            hooks: { afterTurn: (_c, turn) => void turns.push(turn.aborted) },
+        });
+
+        await agent.send(ctx, user("first"));
+        await block.started(1);
+        await agent.send(ctx, user("second"));
+        await agent.abort(ctx, { answerQueued: true });
+        await agent.waitForIdle();
+
+        // The stopped turn ends as stopped, and the next one answers the queued message.
+        expect(turns).toEqual([true, false]);
+        const requests = provider.sessions[0]?.requests ?? [];
+        expect(requests).toHaveLength(2);
+        expect(lastUserText(requests[1]!)).toBe("second");
+        expect(sendKeys(persistence)).toHaveLength(0);
+        expect(agent.active).toBe(false);
+        expect(await agentBaseStoreOwesWork(ctx, persistence)).toBe(false);
+        await agent.close();
+    });
+
+    it("asked to answer an empty queue stops like any other", async () => {
+        const persistence = new InMemoryPersistence();
+        const block = blockingTool();
+        const turns: boolean[] = [];
+        const provider = new ScriptedProvider([toolCallTurn("c1", "block"), textTurn("unused")]);
+        const agent = await AgentBase.create(ctx, {
+            id: "abort-answers-nothing",
+            providers: providersOf(provider),
+            provider: "scripted",
+            persistence,
+            initialState: { tools: [block.tool] },
+            hooks: { afterTurn: (_c, turn) => void turns.push(turn.aborted) },
+        });
+
+        await agent.send(ctx, user("first"));
+        await block.started(1);
+        await agent.abort(ctx, { answerQueued: true });
+        await agent.waitForIdle();
+
+        expect(turns).toEqual([true]);
+        expect(provider.sessions[0]?.requests).toHaveLength(1);
+        expect(agent.active).toBe(false);
+        expect(await agentBaseStoreOwesWork(ctx, persistence)).toBe(false);
+        await agent.close();
+    });
+
+    it("asked to answer the queue stops the dequeued turn too once nothing is queued", async () => {
+        const persistence = new InMemoryPersistence();
+        const block = blockingTool();
+        const turns: boolean[] = [];
+        const provider = new ScriptedProvider([
+            toolCallTurn("c1", "block"),
+            toolCallTurn("c2", "block"),
+            textTurn("unused"),
+        ]);
+        const agent = await AgentBase.create(ctx, {
+            id: "abort-answers-then-stops",
+            providers: providersOf(provider),
+            provider: "scripted",
+            persistence,
+            initialState: { tools: [block.tool] },
+            hooks: { afterTurn: (_c, turn) => void turns.push(turn.aborted) },
+        });
+
+        await agent.send(ctx, user("first"));
+        await block.started(1);
+        await agent.send(ctx, user("second"));
+        await agent.abort(ctx, { answerQueued: true });
+        await block.started(2);
+        await agent.abort(ctx, { answerQueued: true });
+        await agent.waitForIdle();
+
+        expect(turns).toEqual([true, true]);
+        const requests = provider.sessions[0]?.requests ?? [];
+        expect(requests).toHaveLength(2);
+        expect(lastUserText(requests[1]!)).toBe("second");
+        expect(sendKeys(persistence)).toHaveLength(0);
+        expect(agent.active).toBe(false);
+        expect(await agentBaseStoreOwesWork(ctx, persistence)).toBe(false);
         await agent.close();
     });
 

@@ -64,7 +64,7 @@
   ],
   "generatedBy": "pnpm --filter @slopus/happy-agent-gym-tests export:agent-surface",
   "happyAgentCommit": "c193f5c53e80e1b2094a80e34f73190c5335a892",
-  "protocol": 37,
+  "protocol": 38,
   "wire": {
     "bedrock": {
       "Bash": "19cc06c866ba274041847b5c40756bed3d3d3c50cd199982f97e2456a6a957bd",

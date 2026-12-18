@@ -15,3 +15,9 @@ Permanent deletion erases agents while workspace and project archival may still 
 shutdown. Aborting an identity that no longer exists used to throw, so those retries never
 finished. Abort now returns without signalling anything when the agent's configuration is gone:
 nothing of it is left to stop.
+
+## A person's stop reaches only the agent they stopped
+
+Stop left the person's queued messages waiting with no turn. The API's abort now passes
+`{ answerQueued: true }`, and the module hands options to the target alone: descendants aborted
+in the same chain, and every other caller of `abort`, still leave their queues waiting.

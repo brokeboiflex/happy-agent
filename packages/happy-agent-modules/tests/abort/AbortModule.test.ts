@@ -1,4 +1,4 @@
-import type { AgentSystemRef } from "@slopus/happy-agent-base";
+import type { AgentAbortOptions, AgentSystemRef } from "@slopus/happy-agent-base";
 import { afterCommit, type Context } from "@steve.kite/stdlib";
 import { describe, expect, it } from "vitest";
 
@@ -11,6 +11,7 @@ import { resolveModuleHooks } from "../support/moduleHooks.js";
 
 class Collection {
     readonly aborted: string[] = [];
+    readonly options = new Map<string, AgentAbortOptions | undefined>();
     readonly databases: unknown[] = [];
     readonly children = new Map<string, readonly string[]>();
     abortFailureAgentId: string | undefined;
@@ -26,8 +27,9 @@ class Collection {
         return this.children.get(agentId) ?? [];
     }
 
-    async abort(ctx: Context, agentId: string): Promise<void> {
+    async abort(ctx: Context, agentId: string, options?: AgentAbortOptions): Promise<void> {
         this.databases.push(ctx.db);
+        this.options.set(agentId, options);
         if (agentId === this.abortFailureAgentId) throw new Error("abort failed");
         afterCommit(ctx, () => {
             this.aborted.push(agentId);
@@ -100,6 +102,26 @@ describe("AbortModule", () => {
             expect(collection.aborted).toEqual(["grandchild", "child-b", "child-a", "root"]);
             expect(new Set(collection.databases).size).toBe(1);
             expect(collection.databases[0]).not.toBe(database.database);
+        } finally {
+            database.close();
+        }
+    });
+
+    it("hands a person's stop options to the target alone", async () => {
+        const collection = new Collection();
+        seedTree(collection);
+        const { abort, database } = await started("abort-chain-options", collection);
+        try {
+            await abort.abort(database.context, "root", { answerQueued: true });
+
+            expect(collection.aborted).toEqual(["grandchild", "child-b", "child-a", "root"]);
+            // Descendants stop exactly as before, so their queued messages stay held.
+            expect(Object.fromEntries(collection.options)).toEqual({
+                "child-a": undefined,
+                "child-b": undefined,
+                grandchild: undefined,
+                root: { answerQueued: true },
+            });
         } finally {
             database.close();
         }

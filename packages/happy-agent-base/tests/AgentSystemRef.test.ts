@@ -80,6 +80,7 @@ describe("AgentSystemRef", () => {
                 "replaceContext",
                 "send",
                 "steer",
+                "steerQueued",
                 "updateMetadata",
             ],
         });

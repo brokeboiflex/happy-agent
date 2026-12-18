@@ -2,7 +2,12 @@ import type { SessionMessage } from "@slopus/happy-providers";
 import type { Context } from "@steve.kite/stdlib";
 
 import type { Agent } from "./Agent.js";
-import type { AgentBaseMessageOptions, AgentReplaceContextOptions } from "./AgentBase.js";
+import type {
+    AgentAbortOptions,
+    AgentBaseMessageOptions,
+    AgentQueuedSteering,
+    AgentReplaceContextOptions,
+} from "./AgentBase.js";
 import type { AgentDatabase } from "./AgentDatabase.js";
 import type { AgentMetadata } from "./AgentMetadata.js";
 import type { AgentMessageAcceptance } from "./AgentMessageAcceptance.js";
@@ -77,8 +82,13 @@ export class AgentRef<Database extends AgentDatabase = AgentDatabase> {
         await this.#agent.compact(ctx);
     }
 
-    /** Cancel the agent's active turn. */
-    async abort(ctx: Context): Promise<void> {
-        await this.#agent.abort(ctx);
+    /** Move a queued message to the steering queue, so it is taken up at the next boundary. */
+    async steerQueued(ctx: Context, id: string): Promise<AgentQueuedSteering> {
+        return await this.#agent.steerQueued(ctx, id);
+    }
+
+    /** Cancel the agent's active turn; `answerQueued` has the next turn take up its queue. */
+    async abort(ctx: Context, options?: AgentAbortOptions): Promise<void> {
+        await this.#agent.abort(ctx, options);
     }
 }

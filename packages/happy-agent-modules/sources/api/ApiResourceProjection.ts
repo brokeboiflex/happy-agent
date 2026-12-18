@@ -648,6 +648,8 @@ export async function agentResource(
         readonly wait?: AgentWait | null;
         /** The provider's live automatic retry, protocol 30. */
         readonly retrying?: AgentRetrying | null;
+        /** Pending person messages no turn owes, protocol 38. */
+        readonly queueHeld?: boolean;
         readonly userVisible?: boolean;
         readonly subtask?: boolean;
         readonly subtasks?: readonly Record<string, unknown>[];
@@ -692,6 +694,7 @@ export async function agentResource(
         lastActivityAt: agentLastActivityAt(metadata, createdAt),
         wait: state.wait ?? null,
         retrying: state.retrying ?? null,
+        queueHeld: state.queueHeld ?? false,
         subagents: { total: children.length, running: state.runningSubagents ?? 0 },
         processes: { running: state.runningProcesses ?? 0 },
         pendingQuestionId: state.pendingQuestionId ?? null,

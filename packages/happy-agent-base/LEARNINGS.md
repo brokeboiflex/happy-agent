@@ -57,7 +57,23 @@ multi-owner machinery.
 ## Abort keeps queued input queued, and never leaves the store active over nothing
 
 An abort cancels the requested turn; messages already accepted stay queued for the next turn,
-in memory and after a restart, and a restart does not run them on its own. That is deliberate.
+in memory and after a restart, and a restart does not run them on its own. That is deliberate for
+every caller that stops an agent on its own account: archive, cleanup, another agent, a hook.
+
+A person pressing Stop is different. Their message queued behind the turn then sat with no turn
+until they sent something else, while the desktop showed the agent waiting for the model. Such a
+stop now passes `{ answerQueued: true }`: when steering or sent input is queued (including input
+committed through an outer transaction and not merged yet), the abort keeps the turn request,
+clears what an earlier abort abandoned, and does not reject a pending compaction. The cancelled
+turn still ends aborted; the next turn opens under a fresh abort scope and takes the queue. With
+nothing queued it is an ordinary abort, so a second Stop during that turn simply stops it.
+
+`steerQueued` moves a queued send to the end of the steering queue in one transaction and makes
+a turn owed exactly as accepting a message does, so it also takes up a queue an abort left held.
+A consumption reads its queue before its transaction opens, so a move landing in between would
+have let the message be taken twice; the consumption now rechecks its batch inside the
+transaction and, when an entry moved, commits nothing and leaves it to the turn the move asked
+for.
 What an abort must not do is leave `owed` set with no run: when it lands after the settlement
 committed but before `#startRun`'s `finally`, while a message accepted in that window had made
 the store active again, the `finally` now starts a run that only records the settlement stage
