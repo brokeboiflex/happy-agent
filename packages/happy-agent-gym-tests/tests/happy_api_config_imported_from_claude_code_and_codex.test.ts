@@ -105,10 +105,14 @@ describe("configuration imported from Claude Code and Codex", () => {
 
         // Read when the daemon started.
         const started = (await gym.client.getConfig()).config;
-        expect(started.imports?.sources).toEqual([
+        expect(started.imports?.instructionsSource).toBe("auto");
+        expect(started.imports?.sources.slice(0, 2)).toEqual([
             {
                 source: "claude_code",
+                label: "Claude Code",
                 found: true,
+                enabled: true,
+                instructionsFile: "CLAUDE.md",
                 mcpServers: 2,
                 instructions: true,
                 skills: 1,
@@ -122,7 +126,10 @@ describe("configuration imported from Claude Code and Codex", () => {
             },
             {
                 source: "codex",
+                label: "Codex",
                 found: true,
+                enabled: true,
+                instructionsFile: "AGENTS.md",
                 mcpServers: 1,
                 instructions: false,
                 skills: 2,
@@ -136,6 +143,9 @@ describe("configuration imported from Claude Code and Codex", () => {
                 error: null,
             },
         ]);
+        expect(started.imports?.sources.slice(2).every((s) => !s.found && s.error === null)).toBe(
+            true,
+        );
         expect(started.imports?.applyError).toBeNull();
 
         // Once the person disables Happy Agent's alpha, agents use Claude Code's, so it is no
@@ -159,7 +169,7 @@ describe("configuration imported from Claude Code and Codex", () => {
             because: "claude_code",
         });
         // Claude Code's alpha is offered now; Codex's still only beta.
-        expect(disabled?.map((source) => source.skillsImported)).toEqual([1, 1]);
+        expect(disabled?.map((source) => source.skillsImported)).toEqual([1, 1, 0, 0, 0]);
         expect(started.mcpServers).toEqual({
             tracker: { enabled: true, origin: "claude_code", transport: "stdio" },
             shared: { enabled: true, origin: "claude_code", transport: "stdio" },
@@ -451,11 +461,14 @@ describe("configuration imported from Claude Code and Codex", () => {
         ).toEqual([
             { source: "claude_code", mcpServers: 1, error: null },
             { source: "codex", mcpServers: 2, error: null },
+            { source: "antigravity", mcpServers: 0, error: null },
+            { source: "opencode", mcpServers: 0, error: null },
+            { source: "grok", mcpServers: 0, error: null },
         ]);
         expect(Object.keys(started.mcpServers).sort()).toEqual(["inherited", "named", "tracker"]);
 
         const synced = await gym.client.syncConfigImports();
-        expect(synced.imports.sources.map((source) => source.mcpServers)).toEqual([1, 2]);
+        expect(synced.imports.sources.map((source) => source.mcpServers)).toEqual([1, 2, 0, 0, 0]);
         expect(gym.errors).toEqual([]);
     }, 60_000);
 });

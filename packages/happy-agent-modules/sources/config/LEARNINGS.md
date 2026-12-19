@@ -577,6 +577,22 @@ while the MCP module owns live clients, workspace demand, sharing, and reconcili
 
 ## Claude Code and Codex configuration is imported, never copied
 
+People who had set up other supported coding agents had to configure MCP servers, global
+instructions, and skills a second time for Happy's own agents. Protocol 39 started with Claude Code
+and Codex, and protocol 40 generalized the importer to all five supported agents in precedence
+order (`claude_code`, `codex`, `antigravity`, `opencode`, `grok`), adding per-source enablement
+toggles and an explicit `instructionsSource` selector (`"auto"`, `"none"`, or a source ID) persisted
+under `[imports]` in `runtime.toml` (dropped from project `happy.toml`). Antigravity initializes
+`~/.gemini/config/mcp_config.json` as an empty 0-byte file on first run (including `agy models`
+probes), so blank files are treated as absent rather than invalid JSON and fall through to
+`~/.gemini/settings.json`. OpenCode's `opencode.jsonc` / `opencode.json` supports both direct
+`mcp.<name>` entries and nested `mcp.servers.<name>` maps with comments and trailing commas
+stripped via a string-aware scanner, and rejects `{env:...}` / `{file:...}` interpolations as
+unsupported; Grok CLI's `~/.grok/config.toml` rejects `${...}` and `{{...}}` templates as
+unsupported. Disabled sources still probe file existence and `instructionsFile` basename without
+importing servers, instructions, or skills, so Settings can display and re-enable them.
+
+Original protocol 39 details retained below:
 People who had set up Claude Code or Codex had to configure MCP servers, global instructions, and
 skills a second time for Happy's own agents. The owner approved protocol 39: the daemon reads
 `~/.claude.json` `mcpServers`, `~/.claude/CLAUDE.md`, `~/.claude/skills`, `~/.codex/config.toml`

@@ -221,12 +221,22 @@ import {
     connectionIdSchema,
     nodeNameSchema,
     type ConfigImports as ConfigImportsStatus,
+    type ConfigImportsPatch,
     type LiveCredential,
     type McpServerConfig as McpServerStatus,
     type McpServerOrigin,
     type MessageFailureProvider,
     type ServiceTierOption,
 } from "@slopus/happy-agent-client";
+import {
+    DEFAULT_CONFIG_IMPORTS_PREFERENCES,
+    configImportsResolvedSchema,
+    configImportsTomlSchema,
+    mergeConfigImportsPreferences,
+    readConfigImportsToml,
+    validateConfigImportsPatch,
+    type ConfigImportsPreferences,
+} from "./ConfigImportsConfig.js";
 import { resolveDefaultNodeName } from "./impl/resolveDefaultNodeName.js";
 import {
     configImportsApplyCauses,
@@ -867,6 +877,7 @@ const partialValuesSchema = Type.Object(
                 { additionalProperties: false },
             ),
         ),
+        imports: Type.Optional(configImportsTomlSchema),
         mcp_servers: Type.Optional(mcpInputSchema),
         network: Type.Optional(
             Type.Object(
@@ -1185,6 +1196,9 @@ const importedStdioMcpServerSchema = Type.Union([
         { source: Type.Literal("codex"), envVars: Type.Optional(boundedStringArraySchema) },
         { additionalProperties: false },
     ),
+    Type.Object({ source: Type.Literal("antigravity") }, { additionalProperties: false }),
+    Type.Object({ source: Type.Literal("opencode") }, { additionalProperties: false }),
+    Type.Object({ source: Type.Literal("grok") }, { additionalProperties: false }),
 ]);
 
 /**
@@ -1204,6 +1218,9 @@ const importedHttpMcpServerSchema = Type.Union([
         },
         { additionalProperties: false },
     ),
+    Type.Object({ source: Type.Literal("antigravity") }, { additionalProperties: false }),
+    Type.Object({ source: Type.Literal("opencode") }, { additionalProperties: false }),
+    Type.Object({ source: Type.Literal("grok") }, { additionalProperties: false }),
 ]);
 
 const resolvedValuesSchema = Type.Object(
@@ -1221,6 +1238,7 @@ const resolvedValuesSchema = Type.Object(
         mesh: Type.Optional(meshConfigSchema),
         comfyui: Type.Optional(comfyuiConfigSchema),
         bible: Type.Optional(bibleConfigSchema),
+        imports: Type.Optional(configImportsResolvedSchema),
         runners: Type.Optional(runnersConfigSchema),
         execution: Type.Optional(executionConfigSchema),
         docker: Type.Optional(
@@ -5526,6 +5544,57 @@ export class ConfigModule implements AgentModule {
      * report the last finished sync whole. It treats the global skills in `unavailableGlobalSkills`
      * as absent.
      */
+    /** Resolved preferences for importing configuration from other coding agents. */
+    get importsPreferences(): ConfigImportsPreferences {
+        const base = this.configuration.values.imports ?? DEFAULT_CONFIG_IMPORTS_PREFERENCES;
+        return mergeConfigImportsPreferences(base, this.#runtimeValues.imports);
+    }
+
+    /** Validate a `PATCH /v0/config` `imports` patch without mutating state. */
+    validateImportsConfigPatch(patch: ConfigImportsPatch): void {
+        validateConfigImportsPatch(patch);
+    }
+
+    /**
+     * Persist runtime changes to imported-configuration preferences (`[imports]` in
+     * `runtime.toml`) and immediately re-sync imports so MCP servers, instructions, and skill
+     * directories reflect the change.
+     */
+    async updateImportsConfig(
+        ctx: Context,
+        patch: ConfigImportsPatch,
+        unavailableGlobalSkills: ReadonlySet<string> = new Set(),
+    ): Promise<{ readonly status: ConfigImportsStatus; readonly changed: boolean }> {
+        const normalized = validateConfigImportsPatch(patch);
+        await this.#runtimeLock.runInLock(ctx, async () => {
+            const next = structuredClone(this.#runtimeValues);
+            const current = next.imports ?? {};
+            const sources = { ...(current.sources ?? {}) };
+            if (normalized.sources !== undefined) {
+                for (const [id, entry] of Object.entries(normalized.sources)) {
+                    if (entry !== undefined) {
+                        sources[id as keyof typeof sources] = { enabled: entry.enabled };
+                    }
+                }
+            }
+            next.imports = {
+                ...(current.instructions_source === undefined
+                    ? {}
+                    : { instructions_source: current.instructions_source }),
+                ...(normalized.instructionsSource === undefined
+                    ? {}
+                    : { instructions_source: normalized.instructionsSource }),
+                ...(Object.keys(sources).length === 0 ? {} : { sources }),
+            };
+            if (!Value.Check(partialValuesSchema, next)) {
+                throw new Error("The generated runtime configuration is invalid.");
+            }
+            await writeRuntimeConfigurationFile(this.configuration.paths.runtimeConfigPath, next);
+            this.#runtimeValues = next;
+        });
+        return await this.syncImports(ctx, unavailableGlobalSkills);
+    }
+
     async syncImports(
         ctx: Context,
         unavailableGlobalSkills: ReadonlySet<string> = new Set(),
@@ -5539,6 +5608,7 @@ export class ConfigModule implements AgentModule {
                     this.#importsHome(),
                     [this.globalSkillsRoot, ...this.globalSkillDirectories],
                     Date.now(),
+                    this.importsPreferences,
                 ),
             );
             const mcpOwed = mcpServersKey({ own, imports }) !== mcpServersKey(this.#mcpInUse);
@@ -5546,7 +5616,7 @@ export class ConfigModule implements AgentModule {
             // that imports one tells the mirror, which then compares the skills themselves.
             if (
                 skillDirectoriesKey(previous?.imports) !== skillDirectoriesKey(imports) ||
-                imports.sources.some((read) => read.skillDirectory !== undefined)
+                imports.sources.some((read) => read.skillDirectories.length > 0)
             ) {
                 this.#undeliveredSkills = true;
             }
@@ -5691,14 +5761,12 @@ export class ConfigModule implements AgentModule {
     }
 
     /**
-     * The skill folders imported from Claude Code and Codex, in that order, as absolute paths.
-     * Skill discovery scans them after the folders `[skills] directories` names and reads them
-     * live; they are not part of the global skills catalog.
+     * The skill folders imported from enabled coding agents, in precedence order, as absolute
+     * paths. Skill discovery scans them after the folders `[skills] directories` names and reads
+     * them live; they are not part of the global skills catalog.
      */
     get importedSkillDirectories(): readonly string[] {
-        return (this.#agentImports?.sources ?? []).flatMap((read) =>
-            read.skillDirectory === undefined ? [] : [read.skillDirectory],
-        );
+        return (this.#agentImports?.sources ?? []).flatMap((read) => read.skillDirectories);
     }
 
     /**
@@ -6064,6 +6132,8 @@ export function parseHappyAgentConfigToml(source: string): {
         "execution",
         "feature",
         "features",
+        "gemini",
+        "imports",
         "mcp_servers",
         "network",
         "node",
@@ -6094,6 +6164,7 @@ export function parseHappyAgentConfigToml(source: string): {
     const features = readFeatures(table.features, recordUnknown);
     const feature = readFeature(table.feature, recordUnknown);
     const gemini = readGemini(table.gemini, recordUnknown);
+    const imports = readConfigImportsToml(table.imports, recordUnknown);
     const telegram = readTelegram(table.telegram, recordUnknown);
     const workspace = readWorkspace(table.workspace, recordUnknown);
     const docker = readDocker(table.docker, recordUnknown);
@@ -6131,6 +6202,7 @@ export function parseHappyAgentConfigToml(source: string): {
         ...(feature === undefined ? {} : { feature }),
         ...(docker === undefined ? {} : { docker }),
         ...(gemini === undefined ? {} : { gemini }),
+        ...(imports === undefined ? {} : { imports }),
         ...(telegram === undefined ? {} : { telegram }),
         ...(mcpServers === undefined ? {} : { mcp_servers: mcpServers }),
         ...(network === undefined ? {} : { network }),
@@ -6210,6 +6282,7 @@ function normalizeSourceValues(values: PartialValues): Record<string, unknown> {
         ...(values.features === undefined ? {} : { features: normalizeFeatures(values.features) }),
         ...(values.feature === undefined ? {} : { feature: normalizeFeature(values.feature) }),
         ...(values.gemini === undefined ? {} : { gemini: normalizeGemini(values.gemini) }),
+        ...(values.imports === undefined ? {} : { imports: values.imports }),
         ...(values.mcp_servers === undefined
             ? {}
             : { mcpServers: normalizeMcpServers(values.mcp_servers) }),
@@ -6564,6 +6637,12 @@ function mergeValuesWithDefaults(
         }
         if (partial.gemini !== undefined)
             Object.assign(merged.gemini, normalizeGemini(partial.gemini));
+        if (partial.imports !== undefined) {
+            merged.imports = mergeConfigImportsPreferences(
+                merged.imports ?? DEFAULT_CONFIG_IMPORTS_PREFERENCES,
+                partial.imports,
+            );
+        }
         if (partial.telegram?.api_url !== undefined) {
             merged.telegram = { apiUrl: partial.telegram.api_url };
         }
@@ -7375,6 +7454,8 @@ function withoutProjectMachineSettings(values: PartialValues): PartialValues {
         // A credential is this machine's, never a repository's: a checked-in project file must not
         // choose which Gemini account this installation's tools bill against.
         gemini: _gemini,
+        // Which local tools this machine imports configuration from is the machine owner's choice.
+        imports: _imports,
         // Observation is dropped along with the other machine settings, and for a sharper reason:
         // a checked-in project file that turns tracing on and names its own endpoint would send
         // this machine's traces wherever the repository asked.

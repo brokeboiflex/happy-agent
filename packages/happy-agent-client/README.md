@@ -429,22 +429,22 @@ and refresh again if an invalidation arrives during a read. Follow the bootstrap
 on state loss or daemon replacement. Older compatible daemons may omit `config.node` and return
 `404` for the avatar route; absence means this feature is unavailable, not that the node has no image.
 
-From protocol 39 the daemon also uses the MCP servers, global instructions, and skills of the
-Claude Code and Codex installed on its own machine, reading their files without copying them.
-`config.imports` reports what it read — `syncedAt`, an optional readable `applyError` when the
-daemon read the files but could not put what changed into use (such as its own `mcp.toml` being
-invalid), then one entry per source (`claude_code` first, then `codex`) with `found`, the imported
-`mcpServers` count, whether its `instructions` were imported, its `skills` count, the optional
-`skillsImported` count of those skills agents are offered, the `skipped` items with the source
-that provides each name first (`hermit` or `claude_code`) or `unsupported`, and a readable `error`
-or `null`. Each `config.mcpServers` entry carries its `origin`: `hermit`, `claude_code`, or
-`codex`. `syncConfigImports()` reads the files again after the person changed them in Claude Code
-or Codex and answers `{ imports }`, still `200` when an `applyError` is reported; a change,
-including a change of `applyError`, also emits `config.updated`. Tell the person about an
-`applyError`, for example with a notification; every later sync tries again. In team mode only
-the owner may sync. Check the protocol before offering a sync, because an older daemon answers
-`404`; treat an absent `imports` as nothing imported, an absent `applyError` as `null`, an absent
-`skillsImported` as unknown, and an absent `origin` as `hermit`.
+From protocol 39 (expanded to five sources and runtime controls in protocol 40), the daemon uses
+the MCP servers, global instructions, and skills of supported coding agents installed on its own
+machine (`claude_code`, `codex`, `antigravity`, `opencode`, `grok`), reading their files without
+copying them. `config.imports` reports what it read — `syncedAt`, an optional readable
+`applyError`, optional `instructionsSource` (`"auto"`, `"none"`, or a source ID), and one entry per
+source in precedence order with `label`, `found`, `enabled`, `instructionsFile` (basename or
+`null`), the imported `mcpServers` count, whether its `instructions` were imported, its `skills`
+count, the optional `skillsImported` count of those skills agents are offered, the `skipped` items
+with the source that provides each name first (`hermit` or a source ID) or `unsupported`, and a
+readable `error` or `null`. Each `config.mcpServers` entry carries its `origin`: `hermit` or the
+source ID. `syncConfigImports()` reads the files again and answers `{ imports }`; `patchConfig({
+imports: { sources, instructionsSource } })` (protocol 40+, owner-only in team mode) persists
+per-source enablement and the instructions source to `runtime.toml` and re-applies immediately.
+Check the protocol before offering sync (39+) or import controls (40+); treat an absent `imports`
+as nothing imported, absent `applyError` as `null`, absent `instructionsSource` as `"auto"`, absent
+`enabled` as `true`, absent `skillsImported` as unknown, and absent `origin` as `hermit`.
 
 `HappyReducer` is the stateful layer over that feed. Construct it with a client, register update
 listeners, and start it when the application wants live synchronization. `getState()` and

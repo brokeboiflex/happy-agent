@@ -6,8 +6,8 @@ import {
 } from "../sources/protocol/daemon.js";
 
 describe("Happy Agent protocol version", () => {
-    it("is protocol 39, which adds configuration imported from Claude Code and Codex", () => {
-        expect(HAPPY_AGENT_PROTOCOL_VERSION).toBe(39);
+    it("is protocol 40, which adds 5-source config imports with per-source toggles and instructions picker", () => {
+        expect(HAPPY_AGENT_PROTOCOL_VERSION).toBe(40);
     });
 
     it("keeps the additive compatibility range rooted at protocol 22", () => {

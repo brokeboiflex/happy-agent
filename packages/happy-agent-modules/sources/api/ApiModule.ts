@@ -126,6 +126,7 @@ import {
     reorderConnectionRequestSchema,
     connectionIdSchema,
     unarchiveBotRequestSchema,
+    configImportsPatchSchema,
     configPatchSchema,
     deleteArtifactRequestSchema,
     nodeConfigPatchSchema,
@@ -251,6 +252,7 @@ import { ComputeModule, type ComputeProcessEvent } from "../compute/index.js";
 import {
     ConfigModule,
     PublicApiConfigError,
+    ConfigImportsSettingsError,
     DefaultModelError,
     defaultModelUpdateSchema,
     peerNodeIdSchema,
@@ -510,7 +512,7 @@ import {
 } from "./projectCredentialDiagnostics.js";
 import { SubtaskInputError, SubtasksModule } from "../subtasks/index.js";
 
-const API_PROTOCOL_VERSION = 39;
+const API_PROTOCOL_VERSION = 40;
 
 const addServerConnectionRequestSchema = Type.Object(
     {
@@ -1804,7 +1806,18 @@ export class ApiModule implements AgentModule {
                     throw new ApiError(
                         409,
                         "conflict",
-                        "This daemon can only change provider enablement, the default model, its display name, voice settings, and public connectivity at runtime.",
+                        "This daemon can only change provider enablement, the default model, its display name, voice settings, imported configuration settings, and public connectivity at runtime.",
+                    );
+                }
+                if (
+                    body.imports !== undefined &&
+                    this.#team.enabled &&
+                    teamUser(ctx)?.isOwner !== true
+                ) {
+                    throw new ApiError(
+                        403,
+                        "forbidden",
+                        "Only the team owner can change imported configuration settings.",
                     );
                 }
                 if (
@@ -1851,7 +1864,16 @@ export class ApiModule implements AgentModule {
                         "Only the team owner can change public connectivity.",
                     );
                 }
-                // Validate the endpoint before any part of a compound patch can change state.
+                // Validate the endpoint and imports patch before any part of a compound patch can change state.
+                if (body.imports !== undefined) {
+                    try {
+                        this.#config.validateImportsConfigPatch(body.imports);
+                    } catch (error: unknown) {
+                        if (error instanceof ConfigImportsSettingsError)
+                            throw invalidRequest(error.message);
+                        throw error;
+                    }
+                }
                 let publicUrl: string | null | undefined;
                 try {
                     const normalize = (value: string | null | undefined) =>
@@ -1897,6 +1919,16 @@ export class ApiModule implements AgentModule {
                         throw error;
                     }
                 }
+                const importsChanged =
+                    body.imports !== undefined
+                        ? (
+                              await this.#config.updateImportsConfig(
+                                  ctx,
+                                  body.imports,
+                                  await this.#unavailableGlobalSkills(ctx),
+                              )
+                          ).changed
+                        : false;
                 const endpointChanged =
                     publicUrl !== undefined
                         ? await this.#config.updateRuntimePublicApiUrl(ctx, publicUrl)
@@ -1910,6 +1942,7 @@ export class ApiModule implements AgentModule {
                 // A changed default model and a changed name have each announced themselves.
                 if (
                     (endpointChanged ||
+                        importsChanged ||
                         (body.providers !== undefined && body.defaults === undefined)) &&
                     !nameChanged
                 )
@@ -2008,7 +2041,7 @@ export class ApiModule implements AgentModule {
                     throw new ApiError(
                         403,
                         "forbidden",
-                        "Only the team owner can sync the configuration imported from Claude Code and Codex.",
+                        "Only the team owner can sync imported configuration.",
                     );
                 await optionalBodyAs(
                     request,
@@ -13580,6 +13613,7 @@ const agentWaitStateSchema = Type.Union([agentWaitSchema, Type.Null()]);
 const runtimeConfigPatchSchema = Type.Object(
     {
         defaults: Type.Optional(defaultModelUpdateSchema),
+        imports: Type.Optional(configImportsPatchSchema),
         node: Type.Optional(nodeConfigPatchSchema),
         voice: Type.Optional(voiceConfigPatchSchema),
         mobileConnector: Type.Optional(mobileConnectorConfigPatchSchema),

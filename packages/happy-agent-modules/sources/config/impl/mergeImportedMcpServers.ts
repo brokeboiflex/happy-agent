@@ -1,6 +1,6 @@
 import type {
     ConfigImportSkipped,
-    ConfigImportSource,
+    KnownConfigImportSource,
     McpServerOrigin,
 } from "@slopus/happy-agent-client";
 
@@ -15,20 +15,20 @@ export interface UserMcpSources {
 
 /** The user-wide MCP servers once imported ones have joined Happy Agent's own. */
 export interface MergedMcpServers {
-    /** Happy Agent's own servers first, then Claude Code's, then Codex's. */
+    /** Happy Agent's own servers first, then each enabled imported source in precedence order. */
     readonly servers: Readonly<Record<string, ImportedMcpServer>>;
     readonly origins: Readonly<Record<string, McpServerOrigin>>;
     /** How many servers each source added. */
-    readonly imported: ReadonlyMap<ConfigImportSource, number>;
+    readonly imported: ReadonlyMap<KnownConfigImportSource, number>;
     /** Each source's servers that were not added, and why. */
-    readonly skipped: ReadonlyMap<ConfigImportSource, readonly ConfigImportSkipped[]>;
+    readonly skipped: ReadonlyMap<KnownConfigImportSource, readonly ConfigImportSkipped[]>;
 }
 
 /**
  * Add the imported MCP servers under Happy Agent's own. A name an earlier source already
- * provides keeps that source's server: Happy Agent's own configuration first, then Claude Code,
- * then Codex. This runs against the own catalog as last read, so editing `mcp.toml` takes
- * precedence over an import without another sync.
+ * provides keeps that source's server: Happy Agent's own configuration first, then each enabled
+ * imported source in precedence order. This runs against the own catalog as last read, so editing
+ * `mcp.toml` takes precedence over an import without another sync.
  */
 export function mergeImportedMcpServers(
     own: Readonly<Record<string, ImportedMcpServer>>,
@@ -38,15 +38,18 @@ export function mergeImportedMcpServers(
     const origins: Record<string, McpServerOrigin> = Object.fromEntries(
         Object.keys(own).map((name) => [name, "hermit" as const]),
     );
-    const imported = new Map<ConfigImportSource, number>();
-    const skipped = new Map<ConfigImportSource, ConfigImportSkipped[]>();
+    const imported = new Map<KnownConfigImportSource, number>();
+    const skipped = new Map<KnownConfigImportSource, ConfigImportSkipped[]>();
     for (const source of imports?.sources ?? []) {
+        if (!source.enabled) {
+            imported.set(source.source, 0);
+            skipped.set(source.source, []);
+            continue;
+        }
         const left: ConfigImportSkipped[] = [];
         let added = 0;
-        const providedFirst = (name: string): "hermit" | "claude_code" | undefined => {
-            const origin = Object.hasOwn(origins, name) ? origins[name] : undefined;
-            return origin === "hermit" || origin === "claude_code" ? origin : undefined;
-        };
+        const providedFirst = (name: string): McpServerOrigin | undefined =>
+            Object.hasOwn(origins, name) ? origins[name] : undefined;
         for (const [name, server] of Object.entries(source.mcpServers)) {
             const because = providedFirst(name);
             if (because !== undefined) {

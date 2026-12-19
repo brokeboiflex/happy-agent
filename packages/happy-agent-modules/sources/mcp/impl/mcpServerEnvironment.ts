@@ -84,6 +84,9 @@ const CODEX_CERTIFICATE_VARIABLES = [
  *   then its `env` over them.
  * - A server imported from Claude Code gets what Claude Code gives it: the whole environment of
  *   the program that starts it, here the daemon, with its `env` over it.
+ * - A server imported from Antigravity, OpenCode, or Grok CLI gets the SDK's safe default
+ *   environment with its configured `env` over it, keeping daemon credentials out of child
+ *   processes.
  *
  * Undefined leaves the SDK's default alone. A server on a runner never comes here: it inherits
  * the runner's own environment, where Codex's variables are read as well.
@@ -94,6 +97,9 @@ export function mcpServerEnvironment(
     const imported = config.imported;
     if (imported === undefined) return config.env === undefined ? undefined : { ...config.env };
     if (imported.source === "claude_code") return { ...daemonEnvironment(), ...config.env };
+    if (imported.source !== "codex") {
+        return config.env === undefined ? undefined : { ...config.env };
+    }
     const environment = new Map<string, readonly [string, string]>();
     const set = (name: string, value: string) => environment.set(variableKey(name), [name, value]);
     for (const name of [...CODEX_DEFAULT_VARIABLES, ...(imported.envVars ?? [])]) {

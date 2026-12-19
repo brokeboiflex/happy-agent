@@ -100,3 +100,13 @@ export {
     defaultModelUpdateSchema,
     type DefaultModelUpdate,
 } from "./DefaultModel.js";
+export {
+    CONFIG_IMPORT_SOURCE_LABELS,
+    ConfigImportsSettingsError,
+    configImportSourceLabel,
+    configImportsResolvedSchema,
+    configImportsTomlSchema,
+    type ConfigImportsInstructionsSource,
+    type ConfigImportsPreferences,
+    type ConfigImportsToml,
+} from "./ConfigImportsConfig.js";

@@ -68,10 +68,14 @@ describe("configuration imported from Claude Code and Codex", () => {
 
         expect(changed).toBe(false);
         expect(status.applyError).toBeNull();
+        expect(status.instructionsSource).toBe("auto");
         expect(status.sources).toEqual([
             {
                 source: "claude_code",
+                label: "Claude Code",
                 found: false,
+                enabled: true,
+                instructionsFile: null,
                 mcpServers: 0,
                 instructions: false,
                 skills: 0,
@@ -81,7 +85,49 @@ describe("configuration imported from Claude Code and Codex", () => {
             },
             {
                 source: "codex",
+                label: "Codex",
                 found: false,
+                enabled: true,
+                instructionsFile: null,
+                mcpServers: 0,
+                instructions: false,
+                skills: 0,
+                skillsImported: 0,
+                skipped: [],
+                error: null,
+            },
+            {
+                source: "antigravity",
+                label: "Antigravity",
+                found: false,
+                enabled: true,
+                instructionsFile: null,
+                mcpServers: 0,
+                instructions: false,
+                skills: 0,
+                skillsImported: 0,
+                skipped: [],
+                error: null,
+            },
+            {
+                source: "opencode",
+                label: "OpenCode",
+                found: false,
+                enabled: true,
+                instructionsFile: null,
+                mcpServers: 0,
+                instructions: false,
+                skills: 0,
+                skillsImported: 0,
+                skipped: [],
+                error: null,
+            },
+            {
+                source: "grok",
+                label: "Grok CLI",
+                found: false,
+                enabled: true,
+                instructionsFile: null,
                 mcpServers: 0,
                 instructions: false,
                 skills: 0,
@@ -148,10 +194,13 @@ describe("configuration imported from Claude Code and Codex", () => {
 
         expect(changed).toBe(true);
         expect(status.syncedAt).toBeGreaterThan(0);
-        expect(status.sources).toEqual([
+        expect(status.sources.slice(0, 2)).toEqual([
             {
                 source: "claude_code",
+                label: "Claude Code",
                 found: true,
+                enabled: true,
+                instructionsFile: "CLAUDE.md",
                 mcpServers: 2,
                 instructions: true,
                 skills: 2,
@@ -166,7 +215,10 @@ describe("configuration imported from Claude Code and Codex", () => {
             },
             {
                 source: "codex",
+                label: "Codex",
                 found: true,
+                enabled: true,
+                instructionsFile: "AGENTS.md",
                 mcpServers: 2,
                 instructions: false,
                 skills: 2,
@@ -180,6 +232,7 @@ describe("configuration imported from Claude Code and Codex", () => {
                 error: null,
             },
         ]);
+        expect(status.sources.slice(2).every((source) => !source.found)).toBe(true);
         expect(config.mcpServers).toEqual({
             mine: { command: "own", transport: "stdio" },
             shared: {
@@ -293,7 +346,9 @@ describe("configuration imported from Claude Code and Codex", () => {
 
         const { status } = await config.syncImports(ctx);
 
-        expect(status.sources.map((source) => [source.found, source.instructions])).toEqual([
+        expect(
+            status.sources.slice(0, 2).map((source) => [source.found, source.instructions]),
+        ).toEqual([
             [true, false],
             [true, true],
         ]);
@@ -847,7 +902,7 @@ describe("configuration imported from Claude Code and Codex", () => {
         const { status } = await config.syncImports(ctx);
 
         expect(Object.keys(config.mcpServers)).toEqual(["good"]);
-        expect(status.sources.map((source) => source.skipped)).toEqual([
+        expect(status.sources.slice(0, 2).map((source) => source.skipped)).toEqual([
             ["template", "templateHost", "bare", "files"].map((name) => ({
                 kind: "mcpServer",
                 name,
@@ -884,12 +939,14 @@ describe("configuration imported from Claude Code and Codex", () => {
 
         // Claude Code offers beta and epsilon; Codex offers gamma and zeta.
         expect(
-            status.sources.map(({ skills, skillsImported }) => ({ skills, skillsImported })),
+            status.sources
+                .slice(0, 2)
+                .map(({ skills, skillsImported }) => ({ skills, skillsImported })),
         ).toEqual([
             { skills: 5, skillsImported: 2 },
             { skills: 5, skillsImported: 2 },
         ]);
-        expect(status.sources.map((source) => source.skipped)).toEqual([
+        expect(status.sources.slice(0, 2).map((source) => source.skipped)).toEqual([
             [
                 { kind: "skill", name: "alpha", because: "hermit" },
                 { kind: "skill", name: "delta", because: "hermit" },
@@ -905,7 +962,10 @@ describe("configuration imported from Claude Code and Codex", () => {
             join(await realpath(join(home, ".agents", "skills", "alpha")), "SKILL.md"),
         ]);
         expect(
-            config.importsStatus(disabled)?.sources.map((source) => source.skillsImported),
+            config
+                .importsStatus(disabled)
+                ?.sources.slice(0, 2)
+                .map((source) => source.skillsImported),
         ).toEqual([3, 2]);
     });
 
@@ -929,8 +989,14 @@ describe("configuration imported from Claude Code and Codex", () => {
 
         const { status } = await config.syncImports(ctx);
 
-        expect(status.sources.map((source) => source.error)).toEqual([null, null]);
-        expect(status.sources.map((source) => source.mcpServers)).toEqual([1, 3]);
+        expect(status.sources.map((source) => source.error)).toEqual([
+            null,
+            null,
+            null,
+            null,
+            null,
+        ]);
+        expect(status.sources.slice(0, 2).map((source) => source.mcpServers)).toEqual([1, 3]);
         expect(Object.keys(config.mcpServers)).toEqual(["claude", "inherited", "named", "plain"]);
     });
 
@@ -986,7 +1052,7 @@ describe("configuration imported from Claude Code and Codex", () => {
 
             // Agents pass the disabled skill by wherever it is linked, and use Codex's foo.
             expect(
-                status.sources.map(({ skills, skillsImported, skipped }) => ({
+                status.sources.slice(0, 2).map(({ skills, skillsImported, skipped }) => ({
                     skills,
                     skillsImported,
                     skipped,
@@ -1032,7 +1098,7 @@ describe("configuration imported from Claude Code and Codex", () => {
             ".codex/skills/alpha/SKILL.md": skill("alpha"),
         });
         const { status } = await config.syncImports(ctx);
-        expect(status.sources.map((source) => source.skipped)).toEqual([
+        expect(status.sources.slice(0, 2).map((source) => source.skipped)).toEqual([
             [{ kind: "skill", name: "alpha", because: "hermit" }],
             [{ kind: "skill", name: "alpha", because: "hermit" }],
         ]);
@@ -1041,12 +1107,17 @@ describe("configuration imported from Claude Code and Codex", () => {
         const disabled = new Set([
             join(await realpath(join(home, ".agents", "skills", "alpha")), "SKILL.md"),
         ]);
-        expect(config.importsStatus(disabled)?.sources.map((source) => source.skipped)).toEqual([
-            [],
-            [{ kind: "skill", name: "alpha", because: "claude_code" }],
-        ]);
         expect(
-            config.importsStatus(disabled)?.sources.map((source) => source.skillsImported),
+            config
+                .importsStatus(disabled)
+                ?.sources.slice(0, 2)
+                .map((source) => source.skipped),
+        ).toEqual([[], [{ kind: "skill", name: "alpha", because: "claude_code" }]]);
+        expect(
+            config
+                .importsStatus(disabled)
+                ?.sources.slice(0, 2)
+                .map((source) => source.skillsImported),
         ).toEqual([1, 0]);
     });
 

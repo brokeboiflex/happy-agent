@@ -25,10 +25,12 @@ import { providerCredentialSchema } from "./providerSignIn.js";
  * A forced usage refresh with typed skip reasons requires protocol 36 or newer, and renaming an
  * agent requires protocol 37 or newer. Steering a queued message, the agent's `queueHeld`, and a
  * stop that takes up the queued messages require protocol 38 or newer. Syncing
- * configuration imported from Claude Code and Codex requires protocol 39 or newer.
+ * configuration imported from other coding agents requires protocol 39 or newer;
+ * per-source enablement, instructions-source selection, and the five-source catalog
+ * (`claude_code`, `codex`, `antigravity`, `opencode`, `grok`) require protocol 40 or newer.
  * Global skill management is additive and detected through its catalog endpoint.
  */
-export const HAPPY_AGENT_PROTOCOL_VERSION = 39;
+export const HAPPY_AGENT_PROTOCOL_VERSION = 40;
 
 /** The oldest additive protocol supported for existing capabilities. */
 export const HAPPY_AGENT_MIN_PROTOCOL_VERSION = 22;
@@ -311,15 +313,29 @@ export const configFeaturesSchema = Type.Object({
 });
 export type ConfigFeatures = Static<typeof configFeaturesSchema>;
 
-/**
- * Which configuration defines an MCP server: Happy Agent's own, or Claude Code's or Codex's,
- * imported on protocol 39 or newer.
- */
-export const mcpServerOriginSchema = Type.Union([
-    Type.Literal("hermit"),
+/** Known tools whose user-level configuration the daemon imports, in precedence order. */
+export const KNOWN_CONFIG_IMPORT_SOURCES = [
+    "claude_code",
+    "codex",
+    "antigravity",
+    "opencode",
+    "grok",
+] as const;
+
+export const knownConfigImportSourceSchema = Type.Union([
     Type.Literal("claude_code"),
     Type.Literal("codex"),
+    Type.Literal("antigravity"),
+    Type.Literal("opencode"),
+    Type.Literal("grok"),
 ]);
+export type KnownConfigImportSource = Static<typeof knownConfigImportSourceSchema>;
+
+/**
+ * Which configuration defines an MCP server: Happy Agent's own (`"hermit"`), or an imported
+ * source ID (`"claude_code"`, `"codex"`, `"antigravity"`, `"opencode"`, `"grok"`, or newer).
+ */
+export const mcpServerOriginSchema = Type.String({ minLength: 1, maxLength: 64 });
 export type McpServerOrigin = Static<typeof mcpServerOriginSchema>;
 
 /** A configured MCP server, stripped of everything private. */
@@ -331,12 +347,16 @@ export const mcpServerConfigSchema = Type.Object({
 });
 export type McpServerConfig = Static<typeof mcpServerConfigSchema>;
 
-/** A tool whose user-level configuration the daemon imports, protocol 39 or newer. */
-export const configImportSourceSchema = Type.Union([
-    Type.Literal("claude_code"),
-    Type.Literal("codex"),
-]);
+/**
+ * A tool whose user-level configuration the daemon imports, protocol 39 or newer.
+ * Open string on the wire so future sources do not break older clients.
+ */
+export const configImportSourceSchema = Type.String({ minLength: 1, maxLength: 64 });
 export type ConfigImportSource = Static<typeof configImportSourceSchema>;
+
+/** Which source supplies imported global instructions: `"auto"`, `"none"`, or a source ID. */
+export const configImportInstructionsSourceSchema = Type.String({ minLength: 1, maxLength: 64 });
+export type ConfigImportInstructionsSource = Static<typeof configImportInstructionsSourceSchema>;
 
 /** One item a source has that was not imported. */
 export const configImportSkippedSchema = Type.Object({
@@ -347,20 +367,25 @@ export const configImportSkippedSchema = Type.Object({
     ]),
     /** The server name, the skill name, or the instructions file name. */
     name: Type.String(),
-    /** The source that provides the name first, or `"unsupported"`. */
-    because: Type.Union([
-        Type.Literal("hermit"),
-        Type.Literal("claude_code"),
-        Type.Literal("unsupported"),
-    ]),
+    /** `"hermit"`, the source ID that provides the name first or won instructions, or `"unsupported"`. */
+    because: Type.String({ minLength: 1, maxLength: 64 }),
 });
 export type ConfigImportSkipped = Static<typeof configImportSkippedSchema>;
 
 /** What was imported from one source. A source that is not `found` imports nothing. */
 export const configImportSourceStatusSchema = Type.Object({
     source: configImportSourceSchema,
+    /** Daemon-owned human-readable English display name; protocol 40 or newer. */
+    label: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
     /** Whether any of the source's files exists. */
     found: Type.Boolean(),
+    /** Whether importing from this source is enabled; protocol 40 or newer. Absent means `true`. */
+    enabled: Type.Optional(Type.Boolean()),
+    /**
+     * Basename of the source's non-empty instructions file when present on disk (e.g. `"CLAUDE.md"`,
+     * `"AGENTS.md"`, `"GEMINI.md"`), or `null` when absent; never a host path. Protocol 40 or newer.
+     */
+    instructionsFile: Type.Optional(Nullable(Type.String({ minLength: 1, maxLength: 256 }))),
     /** How many of its MCP servers were imported, disabled ones included. */
     mcpServers: Type.Integer({ minimum: 0 }),
     /** Whether its instructions file was imported. */
@@ -369,8 +394,8 @@ export const configImportSourceStatusSchema = Type.Object({
     skills: Type.Integer({ minimum: 0 }),
     /**
      * How many of those skills agents are offered: each skill name in the folder that no earlier
-     * source provides, counted once. When the folder could not be counted completely, the count
-     * of what was read, and the source reports an `error`. Optional; absent means unknown.
+     * enabled source provides, counted once. When the folder could not be counted completely, the
+     * count of what was read, and the source reports an `error`. Optional; absent means unknown.
      */
     skillsImported: Type.Optional(Type.Integer({ minimum: 0 })),
     /** What was left out, at most 200 entries. */
@@ -381,8 +406,8 @@ export const configImportSourceStatusSchema = Type.Object({
 export type ConfigImportSourceStatus = Static<typeof configImportSourceStatusSchema>;
 
 /**
- * Configuration imported from Claude Code and Codex, protocol 39 or newer: `GET /v0/config`
- * `imports`. Absent means nothing was imported.
+ * Configuration imported from other coding agents on this machine, protocol 39 or newer:
+ * `GET /v0/config` `imports`. Absent means nothing was imported.
  */
 export const configImportsSchema = Type.Object({
     /** When the files were last read. */
@@ -394,10 +419,32 @@ export const configImportsSchema = Type.Object({
      * returns to `null` once one succeeds. Optional; absent means `null`.
      */
     applyError: Type.Optional(Nullable(Type.String())),
-    /** Always both sources, `claude_code` first. */
+    /**
+     * Which source supplies imported global instructions: `"auto"`, `"none"`, or a source ID.
+     * Protocol 40 or newer. Absent means `"auto"`.
+     */
+    instructionsSource: Type.Optional(configImportInstructionsSourceSchema),
+    /** Supported sources in precedence order. */
     sources: Type.Array(configImportSourceStatusSchema),
 });
 export type ConfigImports = Static<typeof configImportsSchema>;
+
+/** `PATCH /v0/config` `imports` body, protocol 40 or newer. */
+export const configImportsPatchSchema = Type.Object(
+    {
+        sources: Type.Optional(
+            Type.Record(
+                Type.String({ minLength: 1, maxLength: 64 }),
+                Type.Object({ enabled: Type.Boolean() }, { additionalProperties: false }),
+                { maxProperties: 64 },
+            ),
+        ),
+        /** `"auto"`, `"none"`, a source ID, or `null` to reset to `"auto"`. */
+        instructionsSource: Type.Optional(Nullable(configImportInstructionsSourceSchema)),
+    },
+    { additionalProperties: false, minProperties: 1 },
+);
+export type ConfigImportsPatch = Static<typeof configImportsPatchSchema>;
 
 /** `POST /v0/config/imports/sync`, protocol 39 or newer — the status after reading the files. */
 export const configImportsSyncResponseSchema = Type.Object({ imports: configImportsSchema });
@@ -731,7 +778,7 @@ export const daemonConfigSchema = Type.Object({
     node: Type.Optional(nodeConfigSchema),
     defaults: configDefaultsSchema,
     features: configFeaturesSchema,
-    /** What was imported from Claude Code and Codex; protocol 39 or newer. */
+    /** What was imported from other coding agents; protocol 39 or newer. */
     imports: Type.Optional(configImportsSchema),
     mcpServers: Type.Record(Type.String(), mcpServerConfigSchema),
     /** Every model the daemon knows, keyed by model ID. */
@@ -766,6 +813,7 @@ export const configPatchSchema = Type.Partial(
         api: apiConfigPatchSchema,
         defaults: Type.Partial(configDefaultsSchema),
         features: Type.Partial(configFeaturesSchema),
+        imports: configImportsPatchSchema,
         network: Type.Partial(networkConfigSchema),
         mobileConnector: mobileConnectorConfigPatchSchema,
         node: nodeConfigPatchSchema,

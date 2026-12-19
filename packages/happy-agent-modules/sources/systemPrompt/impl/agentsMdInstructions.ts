@@ -664,6 +664,14 @@ function formatInstructions(snapshot: AgentsMdSnapshot | undefined, paths: Platf
 }
 
 /** The documents' folders are named by `paths`, the rules of the machine they were read on. */
+const IMPORTED_SOURCE_LABELS: Readonly<Record<AgentsMdImportedDocument["source"], string>> = {
+    claude_code: "Claude Code",
+    codex: "Codex",
+    antigravity: "Antigravity",
+    opencode: "OpenCode",
+    grok: "Grok CLI",
+};
+
 function formatBody(snapshot: AgentsMdSnapshot | undefined, paths: PlatformPath): string {
     if (snapshot === undefined) return "";
     const sections: string[] = [];
@@ -673,10 +681,10 @@ function formatBody(snapshot: AgentsMdSnapshot | undefined, paths: PlatformPath)
         );
     }
     if (snapshot.imported !== undefined) {
-        // The same person's global instructions, as their Claude Code or Codex setup holds them.
+        // The same person's global instructions, as their imported coding agent holds them.
         sections.push(
             formatDocument(
-                `# Global instructions imported from ${snapshot.imported.source === "claude_code" ? "Claude Code" : "Codex"}`,
+                `# Global instructions imported from ${IMPORTED_SOURCE_LABELS[snapshot.imported.source]}`,
                 "INSTRUCTIONS",
                 snapshot.imported,
             ),

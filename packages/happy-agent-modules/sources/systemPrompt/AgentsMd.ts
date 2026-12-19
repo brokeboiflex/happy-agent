@@ -1,4 +1,5 @@
 import { Type, type Static } from "@sinclair/typebox";
+import { knownConfigImportSourceSchema } from "@slopus/happy-agent-client";
 
 export const MAX_AGENTS_MD_AGENT_ID_LENGTH = 256;
 export const MAX_AGENTS_MD_PATH_LENGTH = 4_096;
@@ -35,13 +36,13 @@ export const agentsMdGlobalDocumentSchema = Type.Object(
     { additionalProperties: false },
 );
 /**
- * The global instructions imported from the person's Claude Code or Codex setup, which follow the
+ * The global instructions imported from another supported coding agent, which follow the
  * global document. Configuration imports one only when it fits the global document's bound.
  */
 export const agentsMdImportedDocumentSchema = Type.Object(
     {
         path: agentsMdPathSchema,
-        source: Type.Union([Type.Literal("claude_code"), Type.Literal("codex")]),
+        source: knownConfigImportSourceSchema,
         text: Type.String({ maxLength: MAX_AGENTS_MD_GLOBAL_BYTES }),
     },
     { additionalProperties: false },

@@ -501,6 +501,14 @@ entry. Clients that offer a sync require protocol 39 or newer and offer none on 
 which answers the route with `404`. Clients treat an absent `imports` as nothing imported and an
 absent `origin` as `"hermit"`.
 
+Protocol 40 expands imported configuration to all five supported agents (`claude_code`, `codex`,
+`antigravity`, `opencode`, `grok`), adds optional daemon-owned `label`, `enabled`, and
+`instructionsFile` on each `imports.sources` entry and optional `instructionsSource` on `imports`,
+and adds the `imports` runtime patch group on `PATCH /v0/config` for toggling sources and choosing
+which source supplies global instructions. Clients that offer per-source toggles or the instructions
+picker require protocol 40 or newer; older daemons omit those fields and reject `imports` in
+`PATCH /v0/config` with `409`.
+
 Account provenance, configuration history blocks, and structured error details are additive output
 and do not increment the protocol version. Clients tolerate their absence and older clients keep
 their existing text rendering. Existing sends and idle-only compaction remain unchanged.
@@ -2099,10 +2107,11 @@ Field groups:
 - `mcpServers` — configured MCP servers by name. Only `enabled` and the transport kind
   (`"stdio"` or `"http"`) are exposed; commands, URLs, headers, and environment stay private.
   Protocol 39 adds the optional `origin`: `"hermit"` for a server Happy Agent's own configuration
-  defines, or `"claude_code"` or `"codex"` for one imported from that source (see "Imported Claude
-  Code and Codex configuration"). Absent means `"hermit"`.
-- `imports` — optional; protocol 39 or newer. What was imported from Claude Code and Codex; see
-  "Imported Claude Code and Codex configuration".
+  defines, or the importing source ID (`"claude_code"`, `"codex"`, and from protocol 40
+  `"antigravity"`, `"opencode"`, `"grok"`, or newer; see "Imported configuration"). Absent means
+  `"hermit"`.
+- `imports` — optional; protocol 39 or newer. What was imported from other coding agents on this
+  machine; see "Imported configuration".
 - `network` — the sandbox network policy: allowed and denied domains, allowed ports.
 - `node` — this installation's own display name and nullable avatar ThumbHash metadata, separate
   from P2P identity. Optional for older compatible daemons; current daemons include it. See node
@@ -2418,6 +2427,28 @@ exactly as it appears at `config.voice`, and a change emits `config.updated`. Ad
 is checked again at execution; ordinary agents, non-admin bots, and archived bots do not receive
 or cannot use these tools.
 
+Protocol 40 or newer: the optional `imports` object changes which imported sources are enabled and
+which source supplies imported global instructions:
+
+```json
+{
+    "imports": {
+        "sources": { "opencode": { "enabled": false } },
+        "instructionsSource": "antigravity"
+    }
+}
+```
+
+Both fields are optional, and at least one must be provided. Each key in `sources` must be a known
+import source ID (`"claude_code"`, `"codex"`, `"antigravity"`, `"opencode"`, `"grok"`);
+`instructionsSource` must be `"auto"`, `"none"`, a known import source ID, or `null` (which resets
+to `"auto"`). Any unknown source ID or invalid value returns `400 invalid_request` before mutating
+state. Changes are persisted in generated `runtime.toml` under `[imports]`, immediately re-applied
+(reloading user-wide MCP servers, imported instructions, and skill folders), and emit
+`config.updated` when effective configuration or `imports.applyError` changes. In team mode only
+the configured owner may patch `imports` (`403 forbidden` for another member, rejecting the entire
+patch without applying other fields).
+
 A daemon that does not support runtime reconfiguration answers `409` with
 `{ "error": "This daemon cannot change its settings at runtime." }`. Settings outside the
 daemon's mutable subset are changed by editing the configuration files and restarting the daemon.
@@ -2572,38 +2603,52 @@ Request: `{ "policy": "<text>" }`
 Response — `200`: `{ "policy": "<text>" }` — the document as persisted. Recording the change
 also emits a `config.updated` event.
 
-### Imported Claude Code and Codex configuration
+### Imported configuration
 
-Protocol 39 or newer. A person who already set up Claude Code or Codex on the daemon's machine
-gets the same MCP servers, global instructions, and skills in Happy Agent's own agents without
-configuring them a second time. The daemon reads these user-level files on its own machine — never
-a client's — and copies nothing:
+Protocol 39 or newer (expanded to five sources and runtime controls in protocol 40). A person who
+already set up another supported coding agent on the daemon's machine gets the same MCP servers,
+global instructions, and skills in Happy Agent's own agents without configuring them a second time.
+The daemon reads these user-level files on its own machine — never a client's — and copies nothing:
 
-| Source        | MCP servers                                | Instructions          | Skills            |
-| ------------- | ------------------------------------------ | --------------------- | ----------------- |
-| `claude_code` | top-level `mcpServers` of `~/.claude.json` | `~/.claude/CLAUDE.md` | `~/.claude/skills` |
-| `codex`       | `[mcp_servers.*]` of `~/.codex/config.toml` | `~/.codex/AGENTS.md`  | `~/.codex/skills`  |
+| Source        | Label         | MCP servers                                                                     | Instructions                                              | Skills                                                        |
+| ------------- | ------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------- |
+| `claude_code` | `Claude Code` | top-level `mcpServers` of `~/.claude.json`                                      | `~/.claude/CLAUDE.md`                                     | `~/.claude/skills`                                            |
+| `codex`       | `Codex`       | `[mcp_servers.*]` of `~/.codex/config.toml`                                     | `~/.codex/AGENTS.md`                                      | `~/.codex/skills`                                             |
+| `antigravity` | `Antigravity` | `mcpServers` of `~/.gemini/config/mcp_config.json` (else `~/.gemini/settings.json`) | `~/.gemini/GEMINI.md` (else `~/.gemini/AGENTS.md`)        | `~/.gemini/config/skills`, `~/.gemini/antigravity-cli/skills` |
+| `opencode`    | `OpenCode`    | `mcp` of `~/.config/opencode/opencode.jsonc` (else `opencode.json`)             | `~/.config/opencode/AGENTS.md`                            | `~/.config/opencode/skills`                                   |
+| `grok`        | `Grok CLI`    | `[mcp_servers.*]` of `~/.grok/config.toml`                                      | none                                                      | `~/.grok/skills`                                              |
 
-The files are read when the daemon starts and again on `POST /v0/config/imports/sync`; between
-those moments the daemon keeps what it last read, in memory only. Editing an imported item happens
-in Claude Code or Codex, followed by a sync; Happy Agent's own configuration routes never change
-these files.
+The files are read when the daemon starts, on `POST /v0/config/imports/sync`, and when `imports`
+settings change through `PATCH /v0/config`; between those moments the daemon keeps what it last
+read, in memory only. Editing an imported item happens in the source tool, followed by a sync;
+Happy Agent's own configuration routes never change those files.
 
-Precedence: Happy Agent's own configuration comes first, then `claude_code`, then `codex`. An item
-whose name an earlier source already provides is not imported and is listed in that source's
-`skipped`.
+Precedence: Happy Agent's own configuration comes first, then enabled sources in the table order
+above (`claude_code`, `codex`, `antigravity`, `opencode`, `grok`). A disabled source (`enabled:
+false`) imports no MCP servers, instructions, or skills and reports no `skipped` entries, while
+still reporting `found` and `instructionsFile` so clients can show it and toggle it back on. An
+item whose name an earlier enabled source already provides is not imported and is listed in that
+source's `skipped`.
 
-- MCP servers join the user-wide MCP servers with `origin` naming their source. An entry with
-  `enabled = false` in Codex is imported disabled. An entry whose transport Happy Agent does not
-  support, such as Claude Code's `sse`, is skipped with `because: "unsupported"`. A server that
-  signs in with OAuth signs in to Happy Agent separately; Claude Code's and Codex's stored logins
-  are not reused.
+- MCP servers join the user-wide MCP servers with `origin` naming their source. Entries explicitly
+  disabled in their source (`enabled = false` or `disabled = true`) are imported disabled. Entries
+  whose transport or features Happy Agent cannot execute faithfully — such as `sse`, variable
+  interpolation (`${VAR}`, `{env:...}`, `{{...}}`), header helpers, or pre-registered OAuth clients
+  — are skipped with `because: "unsupported"`. A server that signs in with OAuth signs in to Happy
+  Agent separately; other tools' stored OAuth logins are not reused.
 - Instructions are added to every agent's instructions after the global instructions document
-  (`GET /v0/config/instructions`, which stays Happy Agent's own and never includes them). One
-  instructions file is imported: Claude Code's when it exists and is not empty, otherwise Codex's.
-  A Codex file left out that way is listed as skipped because of `claude_code`. Each imported file
-  is bounded like the global instructions document; a larger one is not imported and the source
-  reports an `error`.
+  (`GET /v0/config/instructions`, which stays Happy Agent's own and never includes them). At most
+  one instructions file is imported, controlled by `instructionsSource`:
+  - `"auto"` (default): the first enabled source in precedence order whose instructions file exists
+    and is non-empty wins. Later enabled sources with a non-empty file list it in `skipped` with
+    `because` naming the winning source.
+  - `"none"`: no instructions file is imported from any source.
+  - a specific source ID (e.g. `"antigravity"`): instructions are imported only from that source
+    when it is enabled and its file exists and is readable, with no fallback to another source.
+    Other enabled sources with a non-empty file list it in `skipped` with `because` naming that
+    selected source.
+  Each imported file is bounded like the global instructions document; a larger one is not imported
+  and the source reports an `error`.
 - Skill folders are scanned for agents like folders configured in `[skills] directories`, after
   them, and read live, so skill edits need no sync. They are not part of the global skills catalog
   (`GET /v0/skills`), which remains `~/.agents/skills`.
@@ -2615,10 +2660,14 @@ The import status is the optional `imports` field of `GET /v0/config`:
     "imports": {
         "syncedAt": 1797542495412,
         "applyError": null,
+        "instructionsSource": "auto",
         "sources": [
             {
                 "source": "claude_code",
+                "label": "Claude Code",
                 "found": true,
+                "enabled": true,
+                "instructionsFile": "CLAUDE.md",
                 "mcpServers": 8,
                 "instructions": true,
                 "skills": 108,
@@ -2628,7 +2677,10 @@ The import status is the optional `imports` field of `GET /v0/config`:
             },
             {
                 "source": "codex",
+                "label": "Codex",
                 "found": true,
+                "enabled": true,
+                "instructionsFile": "AGENTS.md",
                 "mcpServers": 10,
                 "instructions": false,
                 "skills": 60,
@@ -2647,21 +2699,30 @@ The import status is the optional `imports` field of `GET /v0/config`:
   own `mcp.toml` is invalid; otherwise `null`. Agents keep the configuration they had. Every later
   sync tries again, even when the files did not change, and the field returns to `null` once one
   succeeds. Absent means `null`.
-- `sources` — always both sources, `claude_code` first.
+- `instructionsSource` — optional (protocol 40 or newer). `"auto"`, `"none"`, or a source ID
+  choosing which source supplies imported global instructions. Absent means `"auto"`.
+- `sources` — every supported source in precedence order. The set may grow; clients display unknown
+  sources using their `label`.
+- `label` — optional (protocol 40 or newer). Daemon-owned human-readable English display name.
 - `found` — whether any of the source's files exists. A source that is not found reports zero
-  counts, `instructions: false`, and no `skipped` entries.
+  counts, `instructions: false`, `instructionsFile: null`, and no `skipped` entries.
+- `enabled` — optional (protocol 40 or newer). Whether importing from this source is currently
+  enabled. Absent means `true`.
+- `instructionsFile` — optional (protocol 40 or newer). The basename of the source's non-empty
+  instructions file when present on disk (e.g. `"CLAUDE.md"`, `"AGENTS.md"`, `"GEMINI.md"`), or
+  `null` when absent or empty; never a full host path.
 - `mcpServers` — how many of the source's MCP servers were imported, including disabled ones.
 - `instructions` — whether the source's instructions file was imported.
 - `skills` — how many skills the source's skill folder holds, counted as directories containing a
   `SKILL.md`, before precedence is applied.
 - `skillsImported` — optional. How many of those skills agents are offered: each skill name in the
-  folder that no earlier source provides, counted once. When the folder could not be counted
+  folder that no earlier enabled source provides, counted once. When the folder could not be counted
   completely, this is the count of what was read and the source reports an `error`. Absent means
   unknown.
 - `skipped` — what was left out, at most 200 entries: `kind` is `"mcpServer"`, `"skill"`, or
   `"instructions"`; `name` is the server name, the skill name, or the instructions file name;
-  `because` is the source that provides the name first (`"hermit"` or `"claude_code"`) or
-  `"unsupported"`.
+  `because` is `"hermit"`, the source ID that provides the name first or was selected for
+  instructions, or `"unsupported"`.
 - `error` — a human-readable English explanation when a file of the source exists but could not be
   read or parsed, otherwise `null`. Whatever else the source provides is still imported.
 
