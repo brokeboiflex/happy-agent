@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +11,7 @@ import { createHappyCredentialFingerprint } from "./createHappyCredentialFingerp
 import { getHappyPaths } from "./getHappyPaths.js";
 import { loadOrCreateHappyMachineId } from "./loadOrCreateHappyMachineId.js";
 import { parseHappyCredentials } from "./parseHappyCredentials.js";
+import { readHappyJsonFile } from "./readHappyJsonFile.js";
 import { resolveHappyHome } from "./resolveHappyHome.js";
 import { resolveHappyServerUrl } from "./resolveHappyServerUrl.js";
 import { writeHappyJsonFile } from "./writeHappyJsonFile.js";
@@ -52,7 +53,9 @@ export async function importHappyCredentials(options: {
             ? undefined
             : await readCredential(sourceCredentialsPath);
     const sourceSettings =
-        sourceHome === undefined ? undefined : await readJson(join(sourceHome, "settings.json"));
+        sourceHome === undefined
+            ? undefined
+            : await readHappyJsonFile(join(sourceHome, "settings.json"));
     const sourceCredentialAllowed =
         sourceCredentials === undefined ||
         !options.blockedCredentialFingerprints?.has(sourceCredentials.fingerprint);
@@ -91,7 +94,7 @@ export async function importHappyCredentials(options: {
     ) {
         return undefined;
     }
-    const targetSettings = await readJson(targetPaths.settingsPath);
+    const targetSettings = await readHappyJsonFile(targetPaths.settingsPath);
     const sourceServerUrl = sourceCredentialAllowed
         ? readString(sourceSettings, "serverUrl")
         : undefined;
@@ -137,7 +140,7 @@ export async function inspectDaemonHappyCredentials(options: {
     ) {
         return undefined;
     }
-    const targetSettings = await readJson(targetPaths.settingsPath);
+    const targetSettings = await readHappyJsonFile(targetPaths.settingsPath);
     const targetServerUrl = readString(targetSettings, "serverUrl");
     return {
         credentialFingerprint: targetCredentials.fingerprint,
@@ -172,7 +175,7 @@ interface ReadHappyCredential {
 }
 
 async function readCredential(path: string): Promise<ReadHappyCredential | undefined> {
-    const value = await readJson(path);
+    const value = await readHappyJsonFile(path);
     if (value === undefined) return undefined;
     try {
         const parsed = parseHappyCredentials(value);
@@ -180,14 +183,6 @@ async function readCredential(path: string): Promise<ReadHappyCredential | undef
             ...parsed,
             fingerprint: createHappyCredentialFingerprint(parsed.stored),
         };
-    } catch {
-        return undefined;
-    }
-}
-
-async function readJson(path: string): Promise<unknown | undefined> {
-    try {
-        return JSON.parse(await readFile(path, "utf8")) as unknown;
     } catch {
         return undefined;
     }

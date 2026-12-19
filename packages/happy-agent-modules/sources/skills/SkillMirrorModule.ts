@@ -21,15 +21,17 @@ const LOCAL = "";
 /**
  * Copies this installation's documentation and skills to the machines runners serve, so an agent
  * working there can use them: the documentation and native skills this release ships, and the
- * installation's own skills — the installed global skills that are enabled, and the configured
- * skill folders.
+ * installation's own skills — the installed global skills that are enabled, the configured skill
+ * folders, and the skill folders imported from Claude Code and Codex.
  *
  * Skills are files the agent reads and runs on its own machine, scripts and references included,
  * so a skill living only on the daemon's disk is unusable on a runner. Each connected runner, and
  * the workload user's runner on this machine, holds a copy in its `synced-skills` folder, which
  * discovery there scans as user skills behind the runner's own `~/.agents/skills`, beside the
- * documentation and native skills, which every runner gets. A runner gets a copy when it connects, whenever the installed skills change, and on a periodic recheck that
- * also notices edits to configured folders; only skills it lacks are sent. A runner configured
+ * documentation and native skills, which every runner gets. A runner gets a copy when it
+ * connects, whenever the installed skills change, after a sync that imports skill folders or
+ * stops importing one, and on a periodic recheck that also notices edits inside configured and
+ * imported folders; only skills it lacks are sent. A runner configured
  * with `sync_skills = false` receives none of the installation's skills, and a copy it already had
  * is removed.
  */
@@ -88,6 +90,12 @@ export class SkillMirrorModule implements AgentModule {
                 for (const id of connected) this.#connected.add(id);
             }),
             this.#globalSkills.onUpdated(() => {
+                this.#markAll();
+            }),
+            // A sync that imports skill folders from Claude Code or Codex, or stops importing
+            // one, can change what runners should hold now, not at the next recheck; a pass
+            // that finds nothing changed costs a comparison of content hashes.
+            this.#config.onImportedSkillsSynced(() => {
                 this.#markAll();
             }),
         );
@@ -175,6 +183,7 @@ export class SkillMirrorModule implements AgentModule {
                   [this.#config.globalSkillsRoot, ...this.#config.globalSkillDirectories],
                   await this.#globalSkills.unavailableLocations(ctx),
                   this.#hashes,
+                  this.#config.importedSkillDirectories,
               )
             : { skills: [], skipped: [] };
         for (const skipped of collected.skipped) {

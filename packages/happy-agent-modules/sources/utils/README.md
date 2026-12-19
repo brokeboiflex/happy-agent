@@ -33,3 +33,13 @@ wrote that names this installation, including a pasted share link, from one nami
 Windows never flashes a console window. Each package that starts programs carries an identical
 copy; `scripts/windows/hiddenChildProcess.test.ts` keeps them identical and rejects any other way
 to start one.
+
+`readRegularFile` is how a module reads a file a person edits on this machine within a byte bound:
+opened without blocking, so a FIFO is refused instead of waited on, checked to be a regular file on
+the opened file, and read into a buffer sized by the file rather than by the bound; a file over the
+bound is refused or truncated, as the caller asks. It reports the opened file's modification time
+too, for a reader that shows when a credential was last written. `readComputeRegularFile` reads such a file
+through a machine's filesystem, a runner's or the host compute, which opens files in blocking mode:
+it asks the machine about the path first and refuses anything but a regular file, or one over the
+bound, before opening it. Neither decodes; configuration files are decoded strictly by their
+readers.

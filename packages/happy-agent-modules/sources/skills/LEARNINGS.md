@@ -146,3 +146,22 @@ the daemon the agent actually talks to, and a stdio runner started by a test no 
 into the real account's home. Copying hands a runner whatever the person put in their skills, so
 it is on by default and `sync_skills = false` turns it off for a runner that should not have them;
 the documentation and native skills are the product's own and always go.
+
+## An imported skill folder never stops the mirror
+
+The runner mirror fails a whole pass when a folder cannot be scanned, so a passing failure never
+looks like every skill in it was removed. Applied to the folders imported from Claude Code and
+Codex, that let another tool's folder, one too large for the mirror's walk or unreadable since the
+last sync, keep every runner from receiving Happy Agent's own skills. Imported folders are now
+scanned after Happy Agent's own, and one that fails is left out of that pass and logged, while a
+failing folder of Happy Agent's own still fails the pass. The mirror is also woken by every
+configuration sync that imports a folder, because a skill added inside a folder already imported
+changes no folder list.
+
+## A project's `happy.toml` is never waited on
+
+`[skills] directories` was read from a project's root `happy.toml` straight through the compute,
+which opens in blocking mode, so a FIFO there held skill discovery, and every turn and API call
+behind it, forever. The file is now read through `utils/readComputeRegularFile`, which refuses
+anything but a regular file before opening it, and decoded strictly; either way the project adds no
+folders, as a missing or invalid file never did.

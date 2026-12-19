@@ -13,6 +13,7 @@ vendor/model prompt
         │
         └── AGENTS.md specification
               ├── global AGENTS.md
+              ├── global instructions imported from Claude Code or Codex
               ├── project-root AGENTS_SECURITY.md
               └── project AGENTS.md files, Git root → working directory
 ```
@@ -86,6 +87,13 @@ every inference, so editing that file reaches the next turn. Configuration owns 
 reading; this module owns the byte bound and checks what comes back, encoding only a bounded
 prefix and dropping a code point split at the boundary. A missing, blank, or whitespace-only
 document is no document at all.
+
+The global instructions imported from the person's Claude Code or Codex setup follow the global
+document, under a heading naming that tool. They come from `ConfigModule.importedInstructions`,
+which holds what its last sync read rather than the file now and imports only a file within the
+global document's bound. A document that still does not fit is left out with a warning instead of
+failing the turn. A sync that changes them reaches agents through the same superseding notice as
+an edited AGENTS.md.
 
 `readAgentsMd` accepts agent IDs up to `MAX_AGENTS_MD_AGENT_ID_LENGTH`, rejects blank IDs and
 control-line characters, and validates the ID before reading configuration or looking up a machine.

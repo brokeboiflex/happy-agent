@@ -18,9 +18,13 @@ hook already refused.
 
 The user's `hooks.json`, `[hooks]` in the user's `happy.toml`, and `[hooks]` in a project's root
 `happy.toml` when the user's `hooks.json` lists that folder or one above it under
-`trustedProjects`, matched by the path the folder was opened at or its real path (`impl/isTrustedProject.ts`). Each file is parsed again only when its size or modification time changes; a
-broken file is reported once per version and contributes nothing. Parsing is lenient per handler: a
-hook type other than `command`, or Claude's `if` filter, skips that handler with a warning.
+`trustedProjects`, matched by the path the folder was opened at or its real path
+(`impl/isTrustedProject.ts`). Each file is parsed again only when its size or modification time changes; a
+broken file is reported once per version and contributes nothing. So is anything but a regular
+file, such as a FIFO, which is never waited on, a file over 1 MB, and one that is not UTF-8 text.
+The report gives the line and column of a TOML mistake, never the parser's message, which quotes
+the lines around it, and those can hold a provider key. Parsing is lenient per handler: a hook type other than `command`, or
+Claude's `if` filter, skips that handler with a warning.
 
 ## Events and the hooks they ride on
 

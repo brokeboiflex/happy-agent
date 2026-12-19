@@ -14,7 +14,14 @@ private `.happy/agent` state does not move.
 Repository settings come only from `happy.toml`. Repository values win where
 both are allowed. MCP is separate: user-wide servers live in `~/Happy/Config/mcp.toml` on macOS
 or `~/happy/config/mcp.toml` on Linux, and a project workspace, bot folder, or task folder can
-add servers in its root `mcp.toml`. Provider configuration files are not imported.
+add servers in its root `mcp.toml`.
+
+The MCP servers, global instructions (`~/.claude/CLAUDE.md`, otherwise `~/.codex/AGENTS.md`), and
+skill folders (`~/.claude/skills`, `~/.codex/skills`) of the Claude Code and Codex set up on the
+daemon's machine are an extra layer under Happy Agent's own configuration. They are read when the
+daemon starts and when the person syncs them, kept in memory, and never copied; Happy Agent's own
+configuration wins a name clash, then Claude Code, then Codex. Imported instructions follow the
+global `AGENTS.md`, and imported skill folders are scanned after `[skills] directories`.
 
 Happy Agent keeps daemon state in `~/.happy/agent`, including its databases, logs, and runtime
 configuration. A standalone deployment also keeps its private API token and socket there; team

@@ -289,3 +289,14 @@ already carry vendor-worded descriptions and are unchanged.
 
 The retired chat UI component contribution has been removed. `present_files`, image readers,
 and generated-image snapshots retain their existing file permissions and media presentations.
+
+## A search opens only regular files
+
+A content search read each directory's `.gitignore` through the compute filesystem, which opens
+files in blocking mode, and read every entry the walk found that was not a directory or a link. A
+FIFO there, as a `.gitignore` or anywhere in the searched tree, waited forever for a writer and
+held the search tool's call. The walk now skips anything that is neither a directory nor a regular
+file, using the `lstat` it already makes, and `.gitignore` goes through
+`utils/readComputeRegularFile`, which asks the machine about the path before opening it; a
+`.gitignore` that is not a regular file adds no rules, like one that cannot be read. A path the
+model names itself as the search root is still searched as it is.

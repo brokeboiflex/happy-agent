@@ -15,7 +15,21 @@ Parsing MCP entries from general project or provider configuration without insta
 client lifecycle left servers visible in configuration but unusable by models. MCP configuration
 now comes from dedicated `mcp.toml` files: one in the user's config directory and one optionally at
 a workspace root. `McpModule` owns SDK clients, transports, child processes, failures, session
-demand, and online reconciliation. Provider-specific MCP files are deliberately ignored.
+demand, and online reconciliation. Provider-specific MCP files are not parsed here: the servers
+configuration imports from Claude Code and Codex arrive as part of the user-wide catalog. A sync
+that changes them used to reconcile that catalog in the background, so it answered, and a turn
+could start, while removed or disabled servers were still offered. The sync now waits until the
+new catalogs are in place; only the servers' own startups continue in the background. A reload
+that fails there is thrown back to the sync unwrapped, so the configuration module, which retries
+it at the next sync, can tell from its own `McpConfigurationFileError` that `mcp.toml` was why
+and say so in the import status's `applyError`. Configuration used to show the servers a sync read
+whether or not MCP had them, and only a sync could clear that error, so after a reload tool loaded
+the servers it stayed. Every reload of the user-wide catalog, by any route, now goes through the
+configuration module's `applyMcpServers`, which counts the servers as in use only once this module
+has put them in place, so what configuration shows, and its error, follow what agents have. A
+first load that fails, such as at start while `mcp.toml` is mid-edit, used to be logged and
+forgotten: configuration still counted the startup sync's servers as in use, so no later sync
+reloaded them. `applyMcpServers` now records the failure, so the next sync reloads them.
 
 Workspace demand follows durable session lifecycle. The first session in a workspace loads its
 catalog; the last archived session releases it, and workspace archival releases it immediately.
@@ -147,7 +161,10 @@ close only after the catalog swap and final-reference check.
 
 Malformed workspace catalogs are isolated from global and healthy-workspace reconciliation. Their
 last valid catalog remains live, a new failure is logged once, and a catalog that has never loaded
-is retried on later session use. Archival, path reuse, queued reloads, and shutdown all pass through
+is retried on later session use. The failure logged, and the one the reload and configuration
+tools give the agent, is the configuration module's `McpConfigurationFileError`, which names the
+file and the line and column of a syntax mistake. It used to be the TOML parser's message, which
+quotes the lines around the mistake, tokens included. Archival, path reuse, queued reloads, and shutdown all pass through
 the same serialized lifecycle boundary so stale work cannot resurrect a released process.
 
 ## Stdio servers follow the folder's machine
@@ -158,8 +175,39 @@ would read a different file, or none, and start the server beside the database i
 the code. A workspace's catalog key now includes its runner, its catalog is read through the
 runner's filesystem, and its stdio servers start through the runner's product processes behind a
 small stdio transport. Pool keys include the runner for stdio servers. Folders on this machine
-keep the SDK's own stdio transport, because it limits the inherited environment to a safe subset,
-and the daemon's environment can hold provider credentials; a runner's environment holds none.
+keep the SDK's own stdio transport; what environment a server gets there is below.
+
+## A server's environment follows where it was configured
+
+The SDK's stdio transport was relied on to limit a server on this machine to a safe subset of
+the daemon's environment, which can hold provider credentials. That held only for a server without
+`env`: one with `env` was started with the daemon's whole `process.env` beneath it, so every
+variable of the daemon reached it. Imported servers made it worse: Codex's `env_vars` were
+resolved from the daemon at the sync and then shipped to runners. A server now starts on this
+machine by its typed `imported` marker (`impl/mcpServerEnvironment.ts`), and the SDK's safe default
+(`HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`) is always beneath it:
+
+- Happy's own server gets that default and its `env`, with or without `env`. This changed what
+  existing `mcp.toml` servers with `env` receive: one that needs another variable of the daemon
+  has to name it, with its value, in `env`.
+- A server imported from Codex gets what Codex gives it (`create_env_for_mcp_server` in
+  `codex-rs/rmcp-client/src/utils.rs`, whose command starts from an empty environment): Codex's
+  default variables, the ones `env_vars` names, the certificate settings made absolute, then
+  `env`, read from the daemon's environment when it starts.
+- A server imported from Claude Code gets what Claude Code gives it: the whole environment of the
+  program that starts it, here the daemon's, with `env` over it. Claude Code also lays its
+  `settings.json` `env` and its own session variables over it, which Happy does not.
+
+On a runner every server inherits the runner's own environment, which holds no Happy credentials,
+plus its literal `env`; a Codex server's `env_vars` are read there by that inheritance, so no value
+from the daemon's machine travels to a runner.
+
+A Codex HTTP server's `env_http_headers` are read when the daemon connects, like
+`bearer_token_env_var`, and a header whose variable is not set is left out, as Codex leaves it out.
+A daemon started outside a shell often lacks those variables, and the refusal that followed was
+reported as `needs_auth`, asking the person to log in to a server that wanted the missing key. A
+refusal now names the headers and variables that were not set and fails the server, and a
+Codex header named `Authorization` counts as configured authorization, so a refused one fails too.
 
 ## User-wide stdio servers start on each agent's runner
 
@@ -196,6 +244,16 @@ used. A reload that got there first, a released catalog, or shutdown closes the 
 instead. The retry is in-memory, like the connections it restores: after a restart, the initial
 reload starts every server again, so durable execution would add nothing.
 
+## A user-wide catalog that never loaded is retried on use
+
+When the first load of the user-wide catalog failed, such as when `mcp.toml` was mid-edit at
+start, only a sync, `reload_mcp_servers`, `configure_mcp_server`, or a restart tried it again, so a
+person without Claude Code or Codex who never synced kept no user-wide servers after fixing the
+file. Until that catalog has loaded once, an agent's next use of its session, through the same
+hooks that retry a folder's catalog that never loaded, starts one background reload in its own
+lifetime, never more than one at a time, and a reason already logged is not logged again. Once the
+catalog has loaded, a failed reload keeps what it had, as before, and nothing retries it.
+
 ## Elicitation must reach a person and nothing else
 
 A printer server that will not start a print without a person's approval never got one: every
@@ -228,3 +286,12 @@ user's runner. A bot given a user of its own, typically one that strangers talk 
 have driven processes running as the default user, with that user's files. Its agents now see
 those servers as failed with a message naming the reason, and connecting refuses; the catalog
 records which user each active agent runs as.
+
+## An HTTP server's address is parsed once, where it is used
+
+`mcp.toml` only requires a server's `url` to be text, and the module built `new URL(url)` wherever
+it needed one, so an address such as `docs.example/mcp` threw from the approval description of a
+login, outside anything that expected it. Every use now goes through `mcpServerUrl`, which accepts
+only absolute http and https URLs: a connection fails with a readable reason that does not repeat
+the address, a login is refused before anything is contacted, and the approval says the login
+will fail. Imported servers are held to the same rule before they are imported.

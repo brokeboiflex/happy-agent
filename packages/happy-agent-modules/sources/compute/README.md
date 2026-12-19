@@ -140,7 +140,9 @@ The vendors differ in names and shapes, not in what the machine does. Every tool
 vendor-shaped skin over one shared helper in `impl/`, so behavior cannot drift between surfaces:
 
 - `readComputeTextFile`, `listComputeDirectory`, `findComputeFiles`, `searchComputeFileContents` —
-  paged, size-bounded reads that report their own truncation.
+  paged, size-bounded reads that report their own truncation. The walk behind finding and
+  searching yields only regular files, so a FIFO in the tree is never opened, and a `.gitignore`
+  is read with `utils/readComputeRegularFile`.
 - `writeComputeTextFile`, `editComputeText`, `deleteComputeFile`, `moveComputeFile` — the write
   path, each checking remembered freshness unless a caller proves current contents another way.
 - `startComputeCommand`, `readComputeCommand`, `writeComputeCommandInput`, `stopComputeCommand` —

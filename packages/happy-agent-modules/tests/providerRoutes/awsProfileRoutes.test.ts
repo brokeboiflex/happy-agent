@@ -5,10 +5,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { awsProfileRoutes } from "../../sources/providerRoutes/impl/awsProfileRoutes.js";
+import { Fifos, fifosExist } from "../support/fifo.js";
 
 const homes: string[] = [];
+const fifos = new Fifos();
 
 afterEach(async () => {
+    await fifos.release();
     await Promise.all(homes.splice(0).map(async (home) => await rm(home, { recursive: true })));
 });
 
@@ -100,4 +103,23 @@ describe("AWS profiles for Bedrock", () => {
             ),
         ).resolves.toEqual([]);
     });
+
+    it.runIf(fifosExist)(
+        "finds nothing, without waiting, where a FIFO stands at the AWS config file",
+        async () => {
+            const home = await mkdtemp(join(tmpdir(), "aws-"));
+            homes.push(home);
+            await mkdir(join(home, ".aws"));
+            await fifos.make(join(home, ".aws", "config"));
+
+            await expect(
+                awsProfileRoutes(
+                    { platform: process.platform, env: { HOME: home }, programDirectories: [] },
+                    { providerId: "bedrock", available: false },
+                    () => undefined,
+                ),
+            ).resolves.toEqual([]);
+        },
+        5_000,
+    );
 });

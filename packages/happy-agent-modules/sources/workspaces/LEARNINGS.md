@@ -180,3 +180,14 @@ only on an archived workspace, after archival has stopped its agents, and remove
 when keep-on-archive settings kept it, then deletes the worktree's branch. Those settings describe
 archival, which is reversible in spirit; deletion is not. A branch Git refuses to delete because
 another worktree has it checked out stays, and the purge retries rather than forcing it.
+
+## A project's `happy.toml` is never waited on and never read past its bound
+
+The folder settings were read through the machine's `readFile`, which opens in blocking mode and
+reads the whole file before the 1 MB check. A FIFO at a project's `happy.toml` held provisioning
+and the project's sync pass forever, and a file of any size was read whole, on a runner shipped
+whole over its link. `loadWorkspaceFolderSettings` now takes the machine and reads through
+`utils/readComputeRegularFile`, which refuses anything but a regular file, or one over the bound,
+before opening it, and decodes strictly, so a file that is not UTF-8 text is invalid and gives the
+defaults like any other invalid file. The compute package, consumed from npm, still opens in
+blocking mode, so a FIFO swapped in between the check and the read can still hold it.

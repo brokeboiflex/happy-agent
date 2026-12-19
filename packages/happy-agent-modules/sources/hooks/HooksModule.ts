@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -28,12 +28,13 @@ import {
 } from "@slopus/happy-agent-base";
 import type { SessionSystemMessage } from "@slopus/happy-providers";
 import { detach, withLifetime, type Context } from "@steve.kite/stdlib";
-import { parse as parseToml } from "smol-toml";
+import { parse as parseToml, TomlError } from "smol-toml";
 
 import type { AbortModule } from "../abort/index.js";
 import type { ComputeModule } from "../compute/index.js";
 import type { ConfigModule } from "../config/index.js";
 import type { UserInputEvent, UserInputModule } from "../userInput/index.js";
+import { readRegularFile } from "../utils/readRegularFile.js";
 import {
     HOOK_EVENTS_WITH_MATCHERS,
     parseHookFile,
@@ -60,6 +61,8 @@ const STOP_HOOK_ACTIVE_KEY = "stopHookActive";
 const MAX_STOP_CONTINUATIONS = 8;
 /** A new agent whose first loop has not run yet, in the shared store, by agent ID. */
 const FRESH_AGENT_PREFIX = "fresh:";
+/** The largest hook file read, the bound of every Happy Agent configuration file. */
+const MAX_HOOK_FILE_BYTES = 1_048_576;
 
 interface PendingContext {
     readonly event: string;
@@ -731,7 +734,8 @@ export class HooksModule implements AgentModule {
     /**
      * Reads and parses one file, again only when its size or modification time changed. A
      * missing file has no hooks; a broken one is reported once per version and contributes
-     * nothing, so one bad edit never stops the hooks in the other files.
+     * nothing, so one bad edit never stops the hooks in the other files. So does anything but a
+     * regular file, such as a FIFO, which is never waited on, and a file over the bound.
      */
     async #cachedFile<Parsed extends ParsedHookTable>(
         ctx: Context,
@@ -750,12 +754,17 @@ export class HooksModule implements AgentModule {
         if (cached?.stamp === stamp) return cached.parsed as Parsed | undefined;
         let parsed: Parsed | undefined;
         try {
-            parsed = parse(await readFile(path, "utf8"), path);
+            const text = await readHookFile(path);
+            if (text === undefined) {
+                this.#fileCache.delete(path);
+                return undefined;
+            }
+            parsed = parse(text, path);
         } catch (error) {
             this.#reportOnce(
                 ctx,
                 `${path}@${stamp}`,
-                `Hooks in ${path} were skipped: ${errorMessage(error)}`,
+                `Hooks in ${path} were skipped: ${parseFailure(error)}`,
             );
             parsed = undefined;
         }
@@ -779,6 +788,28 @@ export class HooksModule implements AgentModule {
         if (this.#reported.has(key)) return;
         this.#reported.add(key);
         ctx.log.warn(message);
+    }
+}
+
+/**
+ * The text of one hook file, or undefined when it is not there. Only a regular file within the
+ * bound is read, and the open never waits, so a FIFO there cannot hold every event's hooks.
+ */
+async function readHookFile(path: string): Promise<string | undefined> {
+    const read = await readRegularFile(path, MAX_HOOK_FILE_BYTES, "refuse");
+    switch (read.state) {
+        case "missing":
+            return undefined;
+        case "not_a_file":
+            throw new Error("it is not a regular file.");
+        case "too_large":
+            throw new Error(`it is larger than the ${String(MAX_HOOK_FILE_BYTES)}-byte limit.`);
+        case "read":
+            try {
+                return new TextDecoder("utf-8", { fatal: true }).decode(read.bytes);
+            } catch {
+                throw new Error("it is not valid UTF-8 text.");
+            }
     }
 }
 
@@ -821,4 +852,17 @@ function systemNotice(text: string): SessionSystemMessage {
 
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Why a hook file was not used, without repeating it: the TOML parser's message quotes the lines
+ * around its mistake, and `happy.toml` holds provider keys, so a syntax mistake is told by where
+ * it is. A JSON parser may quote the text too, so `hooks.json` is only said to be invalid.
+ */
+function parseFailure(error: unknown): string {
+    if (error instanceof TomlError) {
+        return `it is not valid TOML at line ${String(error.line)}, column ${String(error.column)}.`;
+    }
+    if (error instanceof SyntaxError) return "it is not valid JSON.";
+    return errorMessage(error);
 }

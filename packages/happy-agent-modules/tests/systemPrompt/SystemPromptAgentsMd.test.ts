@@ -245,6 +245,24 @@ describe("SystemPromptModule AGENTS.md instructions", () => {
         );
     });
 
+    it("leaves out imported instructions past the global bound instead of failing the turn", async () => {
+        const world = await systemPromptWorld({ globalInstructions: "Global rules." });
+        // Within the bound in UTF-16 code units, past it in UTF-8 bytes.
+        Object.defineProperty(world.config, "importedInstructions", {
+            value: {
+                source: "claude_code",
+                path: "/home/person/.claude/CLAUDE.md",
+                text: "é".repeat(MAX_AGENTS_MD_GLOBAL_BYTES / 2 + 1),
+            },
+        });
+        const hooks = await hooksOf(world);
+
+        const snapshot = await world.module.readAgentsMd(ctx, "agent-a");
+        expect(snapshot?.global?.text).toBe("Global rules.");
+        expect(snapshot).not.toHaveProperty("imported");
+        await expect(hooks.instructions!(ctx, scope)).resolves.toContain("Global rules.");
+    });
+
     it("inserts a durable replacement or removal notice when instructions change", async () => {
         const compute = new FakeCompute("/workspace");
         compute.directories.add("/workspace/.git");

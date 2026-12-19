@@ -1,8 +1,8 @@
-import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { getHappyPaths } from "./getHappyPaths.js";
+import { readHappyJsonFile } from "./readHappyJsonFile.js";
 import { resolveHappyHome } from "./resolveHappyHome.js";
 import { resolveHappyServerUrl } from "./resolveHappyServerUrl.js";
 
@@ -26,8 +26,8 @@ export async function resolveHappyConnectionTarget(options: {
     const [sourceSettings, targetSettings] = await Promise.all([
         options.adoptExternalSettings === false
             ? undefined
-            : readJson(join(sourceHome, "settings.json")),
-        readJson(targetPaths.settingsPath),
+            : readHappyJsonFile(join(sourceHome, "settings.json")),
+        readHappyJsonFile(targetPaths.settingsPath),
     ]);
     const sourceServerUrl = readString(sourceSettings, "serverUrl");
     const targetServerUrl = readString(targetSettings, "serverUrl");
@@ -40,14 +40,6 @@ export async function resolveHappyConnectionTarget(options: {
         }),
         settingsPath: targetPaths.settingsPath,
     };
-}
-
-async function readJson(path: string): Promise<unknown | undefined> {
-    try {
-        return JSON.parse(await readFile(path, "utf8")) as unknown;
-    } catch {
-        return undefined;
-    }
 }
 
 function readString(value: unknown, key: string): string | undefined {

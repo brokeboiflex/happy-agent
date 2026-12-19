@@ -5,10 +5,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { claudeCodeRouterRoutes } from "../../sources/providerRoutes/impl/claudeCodeRouterRoutes.js";
+import { Fifos, fifosExist } from "../support/fifo.js";
 
 const homes: string[] = [];
+const fifos = new Fifos();
 
 afterEach(async () => {
+    await fifos.release();
     await Promise.all(homes.splice(0).map(async (home) => await rm(home, { recursive: true })));
 });
 
@@ -126,4 +129,23 @@ describe("Claude Code Router's upstream providers", () => {
             [],
         );
     });
+
+    it.runIf(fifosExist)(
+        "finds nothing, without waiting, where a FIFO stands at its configuration",
+        async () => {
+            const path = await mkdtemp(join(tmpdir(), "ccr-"));
+            homes.push(path);
+            await mkdir(join(path, ".claude-code-router"));
+            await fifos.make(join(path, ".claude-code-router", "config.json"));
+
+            await expect(
+                claudeCodeRouterRoutes({
+                    platform: process.platform,
+                    env: { HOME: path },
+                    programDirectories: [],
+                }),
+            ).resolves.toEqual([]);
+        },
+        5_000,
+    );
 });

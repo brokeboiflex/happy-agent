@@ -29,10 +29,12 @@ import {
     agentsMdAgentIdSchema,
     agentsMdDocumentSchema,
     agentsMdGlobalDocumentSchema,
+    agentsMdImportedDocumentSchema,
     agentsMdPathSchema,
     agentsMdSnapshotSchema,
     type AgentsMdDocument,
     type AgentsMdGlobalDocument,
+    type AgentsMdImportedDocument,
     type AgentsMdSnapshot,
 } from "../AgentsMd.js";
 
@@ -146,15 +148,18 @@ export class AgentsMdInstructions {
             throw new Error("AGENTS.md agent ID is invalid.");
         }
         const global = await this.#readGlobal(ctx);
+        const imported = this.#readImported(ctx);
         const computeModule = this.#compute;
         const compute = await computeModule.resolve(ctx, agentId);
         if (compute === undefined) {
-            if (global === undefined) return undefined;
+            const outside = global ?? imported;
+            if (outside === undefined) return undefined;
             const snapshot = {
-                cwd: dirname(global.path) || ".",
+                cwd: dirname(outside.path) || ".",
                 documents: [],
-                global,
-                ...(global.truncated === true ? { truncated: true } : {}),
+                ...(global === undefined ? {} : { global }),
+                ...(imported === undefined ? {} : { imported }),
+                ...(global?.truncated === true ? { truncated: true } : {}),
             };
             if (!Value.Check(agentsMdSnapshotSchema, snapshot)) {
                 throw new Error("AGENTS.md filesystem snapshot is invalid.");
@@ -206,6 +211,7 @@ export class AgentsMdInstructions {
             cwd: compute.cwd,
             documents,
             ...(global === undefined ? {} : { global }),
+            ...(imported === undefined ? {} : { imported }),
             ...(security.document === undefined ? {} : { security: security.document }),
             ...(truncated ? { truncated: true } : {}),
         };
@@ -413,6 +419,28 @@ export class AgentsMdInstructions {
         }
         return document;
     }
+
+    /**
+     * The global instructions imported from Claude Code or Codex. Configuration keeps what its
+     * last sync read and imports only a file within the global document's bound, so this reads no
+     * file. Should a document still not fit, it is left out rather than failing every agent's
+     * turn: the person's import is optional, the turn is not.
+     */
+    #readImported(ctx: Context): AgentsMdImportedDocument | undefined {
+        const imported = this.#config.importedInstructions;
+        if (imported === undefined) return undefined;
+        const text = imported.text.trim();
+        if (text.length === 0) return undefined;
+        const document = { path: imported.path, source: imported.source, text };
+        if (
+            !Value.Check(agentsMdImportedDocumentSchema, document) ||
+            new TextEncoder().encode(text).byteLength > MAX_AGENTS_MD_GLOBAL_BYTES
+        ) {
+            ctx.log.warn("The imported global instructions do not fit and were left out.");
+            return undefined;
+        }
+        return document;
+    }
 }
 
 /**
@@ -429,6 +457,12 @@ function isSoundStoredSnapshot(snapshot: AgentsMdSnapshot | null): boolean {
     if (
         snapshot.global !== undefined &&
         encoder.encode(snapshot.global.text).byteLength > MAX_AGENTS_MD_GLOBAL_BYTES
+    ) {
+        return false;
+    }
+    if (
+        snapshot.imported !== undefined &&
+        encoder.encode(snapshot.imported.text).byteLength > MAX_AGENTS_MD_GLOBAL_BYTES
     ) {
         return false;
     }
@@ -638,6 +672,16 @@ function formatBody(snapshot: AgentsMdSnapshot | undefined, paths: PlatformPath)
             formatDocument(`# Global AGENTS.md instructions`, "INSTRUCTIONS", snapshot.global),
         );
     }
+    if (snapshot.imported !== undefined) {
+        // The same person's global instructions, as their Claude Code or Codex setup holds them.
+        sections.push(
+            formatDocument(
+                `# Global instructions imported from ${snapshot.imported.source === "claude_code" ? "Claude Code" : "Codex"}`,
+                "INSTRUCTIONS",
+                snapshot.imported,
+            ),
+        );
+    }
     if (snapshot.security !== undefined) {
         sections.push(
             formatDocument(
@@ -663,9 +707,10 @@ function formatBody(snapshot: AgentsMdSnapshot | undefined, paths: PlatformPath)
 function formatDocument(
     heading: string,
     tag: "INSTRUCTIONS" | "SECURITY_RULES",
-    document: AgentsMdDocument | AgentsMdGlobalDocument,
+    document: AgentsMdDocument | AgentsMdGlobalDocument | AgentsMdImportedDocument,
 ): string {
-    return `${heading}\n\n<${tag}>\n${document.text}${document.truncated === true ? `\n\n${DOCUMENT_TRUNCATION_NOTICE}` : ""}\n</${tag}>`;
+    const truncated = "truncated" in document && document.truncated === true;
+    return `${heading}\n\n<${tag}>\n${document.text}${truncated ? `\n\n${DOCUMENT_TRUNCATION_NOTICE}` : ""}\n</${tag}>`;
 }
 
 function joinWithinBudget(sections: readonly string[], maxCharacters: number): string {

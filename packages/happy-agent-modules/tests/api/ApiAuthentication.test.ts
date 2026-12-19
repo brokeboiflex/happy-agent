@@ -69,6 +69,7 @@ async function harness(mode: "standalone" | "jwt"): Promise<Harness> {
             : { authentication: "workos", enabled: false, host: "127.0.0.1", port: 0 };
     const config = {
         onDefaultModelChanged: () => () => undefined,
+        onMcpConfigurationStatusChanged: () => () => undefined,
         onForeignAgentModelsChanged: () => () => undefined,
         onProviderServiceTiersChanged: () => () => undefined,
         configuration: {
@@ -228,7 +229,7 @@ describe("GET /v0/health", () => {
         const { call, token } = await harness("standalone");
 
         expect((await call("/v0/health", `Bearer ${token!}`)).body).toMatchObject({
-            version: { protocol: 38 },
+            version: { protocol: 39 },
         });
     });
 });

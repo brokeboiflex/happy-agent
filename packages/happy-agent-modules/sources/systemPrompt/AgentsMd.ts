@@ -34,11 +34,24 @@ export const agentsMdGlobalDocumentSchema = Type.Object(
     },
     { additionalProperties: false },
 );
+/**
+ * The global instructions imported from the person's Claude Code or Codex setup, which follow the
+ * global document. Configuration imports one only when it fits the global document's bound.
+ */
+export const agentsMdImportedDocumentSchema = Type.Object(
+    {
+        path: agentsMdPathSchema,
+        source: Type.Union([Type.Literal("claude_code"), Type.Literal("codex")]),
+        text: Type.String({ maxLength: MAX_AGENTS_MD_GLOBAL_BYTES }),
+    },
+    { additionalProperties: false },
+);
 export const agentsMdSnapshotSchema = Type.Object(
     {
         cwd: Type.String({ minLength: 1, maxLength: MAX_AGENTS_MD_PATH_LENGTH }),
         documents: Type.Array(agentsMdDocumentSchema, { maxItems: MAX_AGENTS_MD_DOCUMENTS }),
         global: Type.Optional(agentsMdGlobalDocumentSchema),
+        imported: Type.Optional(agentsMdImportedDocumentSchema),
         security: Type.Optional(agentsMdDocumentSchema),
         truncated: Type.Optional(Type.Boolean()),
     },
@@ -47,6 +60,7 @@ export const agentsMdSnapshotSchema = Type.Object(
 export type AgentsMdDocument = Static<typeof agentsMdDocumentSchema>;
 export type AgentsMdAgentId = Static<typeof agentsMdAgentIdSchema>;
 export type AgentsMdGlobalDocument = Static<typeof agentsMdGlobalDocumentSchema>;
+export type AgentsMdImportedDocument = Static<typeof agentsMdImportedDocumentSchema>;
 export type AgentsMdSnapshot = Static<typeof agentsMdSnapshotSchema>;
 
 /**

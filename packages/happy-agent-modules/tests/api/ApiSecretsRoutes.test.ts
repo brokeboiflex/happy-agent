@@ -327,6 +327,7 @@ async function secretsApiFixture() {
     );
     const config = {
         onDefaultModelChanged: () => () => undefined,
+        onMcpConfigurationStatusChanged: () => () => undefined,
         onForeignAgentModelsChanged: () => () => undefined,
         onProviderServiceTiersChanged: () => () => undefined,
         configuration: {

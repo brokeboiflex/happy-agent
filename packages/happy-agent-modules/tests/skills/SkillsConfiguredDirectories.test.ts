@@ -1,13 +1,26 @@
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { createHostCompute } from "@slopus/happy-agent-compute";
 import { createRootContext } from "@steve.kite/stdlib";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SkillsModule } from "../../sources/skills/index.js";
 import { FakeCompute } from "../compute/support/FakeCompute.js";
 import { scriptedComputeModule } from "../support/computeModule.js";
 import { temporaryTestConfig } from "../support/configModule.js";
+import { Fifos, fifosExist } from "../support/fifo.js";
 
 const ctx = createRootContext().named("skills-configured-directories-test");
 const agentId = "agent";
+const fifos = new Fifos();
+const roots: string[] = [];
+
+afterEach(async () => {
+    await fifos.release();
+    await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+});
 
 function skill(name: string, description: string, body: string): string {
     return `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}`;
@@ -99,6 +112,42 @@ describe("configured skill directories", () => {
             skills: [{ name: "review" }],
         });
     });
+
+    it.runIf(fifosExist)(
+        "discovers skills without waiting on a FIFO at the project's happy.toml",
+        async () => {
+            const config = await temporaryTestConfig();
+            const root = await realpath(await mkdtemp(join(tmpdir(), "skills-project-fifo-")));
+            roots.push(root);
+            const project = join(root, "project");
+            await mkdir(join(project, ".git"), { recursive: true });
+            await mkdir(join(project, ".agents", "skills", "review"), { recursive: true });
+            await writeFile(
+                join(project, ".agents", "skills", "review", "SKILL.md"),
+                skill("review", "Review.", "Instructions."),
+            );
+            await fifos.make(join(project, "happy.toml"));
+            const machineCtx = createRootContext().named("skills-project-machine");
+            const machine = createHostCompute({
+                ctx: machineCtx,
+                cwd: project,
+                home: join(root, "home"),
+            });
+            const module = new SkillsModule(
+                scriptedComputeModule(async () => machine),
+                undefined,
+                config,
+            );
+            try {
+                await expect(module.list(ctx, agentId)).resolves.toMatchObject({
+                    skills: [{ name: "review", source: "project" }],
+                });
+            } finally {
+                await machine.dispose(machineCtx);
+            }
+        },
+        5_000,
+    );
 
     it("scans machine-configured folders only on the daemon's native filesystem", async () => {
         const config = await temporaryTestConfig('[skills]\ndirectories = ["/opt/skills"]\n', {

@@ -2,10 +2,11 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { createRootContext } from "@steve.kite/stdlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ConfigModule } from "../../sources/config/index.js";
 import { readSecurityDocument } from "../../sources/config/impl/readSecurityDocument.js";
+import { Fifos, fifosExist } from "../support/fifo.js";
 
 /**
  * The security documents an automatic permission review judges against are configuration's to
@@ -17,8 +18,10 @@ import { readSecurityDocument } from "../../sources/config/impl/readSecurityDocu
 const MAX_BYTES = 32 * 1024;
 const ctx = createRootContext().named("read-security-document-test");
 const createdDirectories = new Set<string>();
+const fifos = new Fifos();
 
 afterEach(async () => {
+    await fifos.release();
     await Promise.all(
         [...createdDirectories].map(async (directory) => {
             await rm(directory, { force: true, recursive: true });
@@ -65,6 +68,38 @@ describe("readSecurityDocument", () => {
         const text = await readSecurityDocument(path, MAX_BYTES);
 
         expect(text).toHaveLength(MAX_BYTES);
+    });
+
+    it.runIf(fifosExist)(
+        "treats a FIFO as an absent policy without waiting for a writer",
+        async () => {
+            const directory = await createTestDirectory();
+            const path = await fifos.make(join(directory, "SECURITY.md"));
+
+            await expect(readSecurityDocument(path, MAX_BYTES)).resolves.toBeUndefined();
+        },
+        5_000,
+    );
+
+    it("sizes its read by the policy rather than by the bound", async () => {
+        const directory = await createTestDirectory();
+        const path = join(directory, "SECURITY.md");
+        await writeFile(path, "Never touch the production database.");
+        const sizes: number[] = [];
+        const allocUnsafe = Buffer.allocUnsafe.bind(Buffer);
+        const spy = vi.spyOn(Buffer, "allocUnsafe").mockImplementation((size) => {
+            sizes.push(size);
+            return allocUnsafe(size);
+        });
+        let policy: string | undefined;
+        try {
+            policy = await readSecurityDocument(path, MAX_BYTES);
+        } finally {
+            spy.mockRestore();
+        }
+
+        expect(policy).toBe("Never touch the production database.");
+        expect(Math.max(0, ...sizes)).toBeLessThan(1_024);
     });
 
     it("raises a read failure that is not an absent file, rather than reporting no policy", async () => {

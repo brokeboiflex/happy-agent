@@ -22,8 +22,13 @@ down to `compute.cwd`. A deeper project skill with the same name replaces an ear
 folders come after those: the project root's `happy.toml` is read through the compute and its
 `[skills] directories` entries are resolved against the project root and scanned as project skills;
 the machine's configured folders are scanned as user skills, but only on the daemon's native
-filesystem, since they name paths on this machine. A configured folder never outranks a standard
-root for a same-named skill, and a missing or invalid project file simply adds nothing. The native
+filesystem, since they name paths on this machine. The skill folders configuration imports from
+Claude Code and Codex (`~/.claude/skills`, then `~/.codex/skills`, when they existed at the last
+sync) come right after the configured folders, as user skills read live; they are not part of the
+global skills catalog. A configured or imported folder never outranks a standard root for a
+same-named skill, and a missing or invalid project file simply adds nothing; so does one that is not
+UTF-8 text or not a regular file, such as a FIFO, which `utils/readComputeRegularFile` refuses
+before opening it rather than wait on it. The native
 skills Happy Agent ships, which daemon startup installs in the config module's `paths.skillsHome`,
 are scanned last as `builtin` skills, again only on the daemon's native filesystem; any project or
 user skill of the same name replaces one. Apart from
@@ -92,14 +97,19 @@ read the daemon's folders, so discovery scans copies there instead, found throug
 
 - `docs/` and `skills/` hold this daemon's documentation and native skills. Every runner gets them;
   the skills are scanned as `builtin`, and the prompt points at the documentation there.
-- `synced-skills/` holds this installation's enabled global skills and configured skill folders,
-  scanned as user skills after the runner's own `~/.agents/skills`, so a skill installed on the
-  runner wins a name collision.
+- `synced-skills/` holds this installation's enabled global skills, configured skill folders,
+  and the skill folders imported from Claude Code and Codex, scanned as user skills after the
+  runner's own `~/.agents/skills`, so a skill installed on the runner wins a name collision.
 
 `SkillMirrorModule` takes the config, runners, global skills, and Durable Functions modules. A
 durable loop syncs each connected runner, and the workload user's runner, when it connects, when
-the installed skills change, and every five minutes, which also notices edits to configured
-folders. The documentation and native skills are each copied as a whole folder carrying a hash of
+the installed skills change, after every configuration sync that imports a skill folder or stops
+importing one, and every five minutes, which also notices edits inside configured and imported
+folders. A pass fails as a whole when one of Happy Agent's own folders cannot be scanned, so a
+passing failure never removes a runner's copies. An imported folder that cannot be scanned is left
+out of the pass instead, and logged, so another tool's folder never keeps Happy Agent's own skills
+from a runner.
+The documentation and native skills are each copied as a whole folder carrying a hash of
 its content, so an unchanged folder costs one small read. Each of the installation's skills lands
 in a folder named for its content (`<name>-<hash>`), so only a skill the runner lacks is sent.
 New content is assembled under a dot-name discovery skips and moved into place, its files made

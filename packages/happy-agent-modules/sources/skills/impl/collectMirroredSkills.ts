@@ -3,7 +3,11 @@ import { stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { readGlobalSkillFile } from "./readGlobalSkillFile.js";
-import { scanGlobalSkills, type ScannedGlobalSkill } from "./scanGlobalSkills.js";
+import {
+    scanGlobalSkills,
+    type GlobalSkillScan,
+    type ScannedGlobalSkill,
+} from "./scanGlobalSkills.js";
 
 /** The most skills one machine receives. */
 export const MAX_MIRRORED_SKILLS = 100_000;
@@ -42,24 +46,38 @@ export type MirroredSkillHashes = Map<string, string>;
 
 /**
  * The skills this machine offers its own agents, in the order discovery ranks them: the installed
- * global skills that are enabled and ready, then each configured folder's. A name already taken
- * is left out, so a machine receives exactly the skill this machine's agents would use.
+ * global skills that are enabled and ready, then each configured folder's, then each folder
+ * imported from Claude Code and Codex. A name already taken is left out, so a machine receives
+ * exactly the skill this machine's agents would use.
  *
- * Collection fails as a whole when a folder cannot be scanned, so a passing failure never looks
- * like every skill in it was removed.
+ * Collection fails as a whole when one of `roots`, Happy Agent's own folders, cannot be scanned,
+ * so a passing failure never looks like every skill in it was removed. An imported folder that
+ * cannot be scanned is left out and reported in `skipped` instead: it belongs to another tool, and
+ * must not keep Happy Agent's own skills from reaching a machine.
  */
 export async function collectMirroredSkills(
     roots: readonly string[],
     unavailable: ReadonlySet<string>,
     hashes: MirroredSkillHashes,
+    importedRoots: readonly string[] = [],
 ): Promise<MirroredSkillSet> {
     const skills: MirroredSkill[] = [];
     const skipped: string[] = [];
     const names = new Set<string>();
     const stamps = new Set<string>();
     let bytes = 0;
-    for (const root of roots) {
-        const scan = await scanGlobalSkills(root);
+    for (const [root, imported] of [
+        ...roots.map((root) => [root, false] as const),
+        ...importedRoots.map((root) => [root, true] as const),
+    ]) {
+        let scan: GlobalSkillScan;
+        try {
+            scan = await scanGlobalSkills(root);
+        } catch (error) {
+            if (!imported) throw error;
+            skipped.push(`${root}: the imported skill folder could not be scanned`);
+            continue;
+        }
         for (const scanned of scan.skills) {
             if (scanned.status !== "ready" || names.has(scanned.name)) continue;
             if (unavailable.has(join(scanned.canonical, "SKILL.md"))) continue;

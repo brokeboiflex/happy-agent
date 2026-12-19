@@ -590,3 +590,31 @@ failed" instead, and clients learned an agent was waiting only on a refetch, so 
 Happy Desktop's status-light hooks never showed it. The update now runs from the module's
 background scope, as usage refreshes already do, while the question is still pending; one queue
 per agent keeps "pending" ahead of "settled". The question gym test asserts the event.
+
+## The configuration response reads configuration after its waits
+
+`GET /v0/config` read the import status, then waited for the node's name, then read the MCP
+servers and their origins, so a sync landing during that wait could report one sync's counts
+beside another sync's servers. The response now does every wait first (node, voice, then the
+global skills agents pass by) and reads all configuration in one synchronous step. Any response
+assembled from several configuration reads keeps them on one side of its awaits.
+
+A sync still running could also be seen half done: its new `syncedAt` beside the previous
+`applyError`, and its servers beside the previous counts. The imports and servers shown now come
+together from `ConfigModule.mcpConfigurationStatus`, which reports the last finished sync until a
+running one has told its listeners, and the servers MCP has in use rather than the ones read. Its
+`applyError` can name Happy's own `mcp.toml` by an absolute host path, so the response asks for the
+owner's wording only when the reader may see host details (standalone, or the proven team owner, as
+for credential sources); another member is told only that the owner has to fix Happy's MCP
+settings. A reload outside a sync, such as an agent's `reload_mcp_servers`, can change both, so the
+API announces `config.updated` when the configuration module reports it through
+`onMcpConfigurationStatusChanged`.
+
+## The import status asks the global skills module which skills are Happy Agent's
+
+The configuration module reported an imported skill skipped whenever `~/.agents/skills` had one of
+the same name, even one the person had disabled; agents pass a disabled or broken global skill by
+and use the imported one. The configuration module cannot depend on the global skills module,
+which depends on it, so the API, which has both, asks the global skills module for the skills
+agents pass by and hands them to `syncImports` and `importsStatus`. While that module is absent or
+still starting, every global skill counts as Happy Agent's, as before.

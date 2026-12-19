@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { open } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -8,6 +7,7 @@ import { Type, type TSchema, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 
 import { execFileHidden } from "../../utils/hiddenChildProcess.js";
+import { readRegularFile } from "../../utils/readRegularFile.js";
 
 const execFileAsync = promisify(execFileHidden);
 
@@ -115,24 +115,26 @@ export async function readProviderLogin(
     }
 }
 
+/**
+ * One credential file, parsed and checked, with when it was last written. Anything but a regular
+ * file, such as a FIFO, is unreadable and is never waited on.
+ */
 async function readJsonFile<Schema extends TSchema>(
     path: string,
     schema: Schema,
 ): Promise<{ readonly value: Static<Schema>; readonly modifiedAt: number } | undefined> {
-    let handle: Awaited<ReturnType<typeof open>> | undefined;
     try {
-        handle = await open(path, "r");
-        const stats = await handle.stat();
-        if (!stats.isFile() || stats.size > MAX_CREDENTIAL_FILE_BYTES) return undefined;
-        const value: unknown = JSON.parse(await handle.readFile("utf8"));
+        const read = await readRegularFile(path, MAX_CREDENTIAL_FILE_BYTES, "refuse");
+        if (read.state !== "read") return undefined;
+        const value: unknown = JSON.parse(
+            new TextDecoder("utf-8", { fatal: true }).decode(read.bytes),
+        );
         if (!Value.Check(schema, value)) return undefined;
-        return { value, modifiedAt: Math.trunc(stats.mtimeMs) };
+        return { value, modifiedAt: Math.trunc(read.mtimeMs) };
     } catch {
         // A missing, unreadable, or malformed credential has no login to describe. Its contents
         // must never reach an error message.
         return undefined;
-    } finally {
-        await handle?.close().catch(() => undefined);
     }
 }
 

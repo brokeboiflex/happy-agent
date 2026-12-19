@@ -61,6 +61,7 @@ it("lets team members read an account's sign-in but only the owner change it", a
         passive,
         {
             onDefaultModelChanged: subscribe,
+            onMcpConfigurationStatusChanged: subscribe,
             onForeignAgentModelsChanged: subscribe,
             onProviderServiceTiersChanged: subscribe,
             configuration: {

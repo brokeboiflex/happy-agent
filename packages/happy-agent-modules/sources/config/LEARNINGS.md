@@ -492,6 +492,61 @@ Provider runtime state uses `auto_enable` for automatic scan enablement and `ena
 explicit override. Provider tables merge field-by-field across configuration layers so writing
 those runtime fields cannot erase credentials, endpoints, or model filters configured globally.
 
+## A configuration file is named, never quoted, and never waited on
+
+A syntax mistake in `happy.toml`, a project's `happy.toml`, or `runtime.toml` stopped the daemon
+with `Could not read Happy Agent configuration '<path>'.` followed by the TOML parser's message,
+which quotes the lines around the mistake, such as a provider's `api_key`, into the start error, the
+CLI's output, the log, and, through the network policy every restricted command rereads, an agent's
+tool result. Every read of these files now throws `ConfigurationFileError`, which keeps that first
+sentence and adds only the system error's code, `It is not a regular file.`, the size bound, the
+line and column of a syntax mistake, or this module's own sentence about the setting at fault,
+which names the setting; it keeps no cause. An `mcp.toml` read the same way still becomes a
+`McpConfigurationFileError`, which takes those facts from it.
+
+The reader opened files in blocking mode and allocated more than a megabyte for each, so a FIFO at
+a folder's `mcp.toml` held MCP's reload lock, and every reload, folder activation, and
+configuration call behind it, forever. Every other reader of a file a person edits did the same:
+the global instructions and security documents, which also allocated their whole bound on every
+turn and review; Claude Code's `settings.json`, Codex's `config.toml`, and the AWS credentials
+files, read while building or probing a provider; the hooks module's files; and a project's
+`happy.toml` as the workspaces and skills modules read it. All of them now read through
+`utils/readRegularFile`, which opens without blocking, refuses anything but a regular file on the
+opened file, and sizes its buffer by the file within the bound. An instructions or security
+document, or another tool's file, that is not a regular file is absent, as a folder there already
+was.
+
+The stored logins were missed at first. The Ultrafast tier cache read Codex's `auth.json` for the
+ChatGPT plan whole, and only then compared its length in characters with a byte bound; the reader
+behind `providerLogin` and the background renewal check of a shared Codex login opened Codex's and
+Grok's `auth.json` and Claude's `.credentials.json` in blocking mode. A FIFO at any of them waited
+forever. Both read through `readRegularFile` now and decode strictly; such a file names no plan
+and has no login, as a missing or unreadable one already did. `readRegularFile` reports the opened
+file's modification time, which stands in for Grok's and Claude's renewal time.
+
+A runner's files, and a project's files that the workspaces and skills modules read through the
+host compute, go through `@slopus/happy-agent-compute`, which opens files in blocking mode and is
+consumed from its published version, so this fork cannot fix it there. `utils/readComputeRegularFile`
+asks the machine about the path first and refuses anything but a regular file, or one over the
+bound, before opening it. A FIFO swapped in between the two calls can still hold the read; closing
+that window needs the compute package to open without blocking, which is the owner's call to make
+by moving it to the workspace.
+
+Decoding was lossy, so a byte that is not UTF-8 became a three-byte replacement character: a value
+silently held something the file does not say, and a file within the 1 MB bound was reported as
+over it. Configuration files are now decoded strictly, on this machine and on a runner, and such a
+file fails with `It is not valid UTF-8 text.`; the workspaces and skills modules treat it as the
+invalid file it is and use their defaults.
+
+## The `mcp.toml` the daemon starts with is one MCP can load
+
+Loading at start took only `mcp_servers` from the user's `mcp.toml`, while every later read refuses
+a file with anything else, such as `[settings]`. The daemon therefore started, and MCP's first load,
+and every reload or configuration call after it, failed on every start. The load now makes the same
+check and refuses to start with that `McpConfigurationFileError`, as it does for a syntax mistake in
+the file: settings belong in `happy.toml`, and the documentation says the file holds only
+`[mcp_servers]` tables.
+
 ## Scripted providers own their complete catalog
 
 A test-supplied inference override replaces both accounts and their model catalogs. Runtime state
@@ -515,10 +570,149 @@ cannot set it, since a repository must not choose which account this installatio
 Combining MCP records into `happy.toml` made MCP look configured while provider and runtime wiring
 could disagree about discovery. MCP now comes from dedicated files: user-wide `mcp.toml` in
 `~/Happy/Config` on macOS or `~/happy/config` on Linux and Windows, and root `mcp.toml` for a
-workspace catalog. Runtime, Codex, Claude, and other
-provider MCP settings do not enter the Happy MCP catalog. The config module owns parsing, bounded
-validation, the global path, and atomic global one-server updates, while the MCP module owns live
-clients, workspace demand, sharing, and reconciliation.
+workspace catalog. Runtime and provider-account MCP settings do not enter the Happy MCP catalog;
+the only outside servers are the ones imported from Claude Code and Codex, below. The config
+module owns parsing, bounded validation, the global path, and atomic global one-server updates,
+while the MCP module owns live clients, workspace demand, sharing, and reconciliation.
+
+## Claude Code and Codex configuration is imported, never copied
+
+People who had set up Claude Code or Codex had to configure MCP servers, global instructions, and
+skills a second time for Happy's own agents. The owner approved protocol 39: the daemon reads
+`~/.claude.json` `mcpServers`, `~/.claude/CLAUDE.md`, `~/.claude/skills`, `~/.codex/config.toml`
+`[mcp_servers.*]`, `~/.codex/AGENTS.md`, and `~/.codex/skills` under its own `HOME` when it starts
+and on `POST /v0/config/imports/sync`, and keeps the result in memory only. Nothing is written to
+Happy's files: `updateMcpServer` rewrites `mcp.toml` from that file alone, so an imported server
+never lands there. `CODEX_HOME` and `CLAUDE_CONFIG_DIR` are not consulted, because the specification
+names the files under `~`. A test process that names no `HOME` reads nothing, like the CLI probe.
+
+Happy's own configuration wins, then Claude Code, then Codex. MCP precedence is applied whenever the
+own catalog is read, and a sync reads `mcp.toml` again before it compares anything: comparing
+against the catalog as last read reported a server imported that `mcp.toml` now outranked, and kept
+one outranked after it was removed there. Skill-name clashes are decided from the folders as the
+sync read them, but a global skill the person disabled, or one that is broken, is passed by wherever
+agents find it, and the global skills module says which those are, through the API (see the API
+module's learnings). The status first applied that only to Happy's own folders, so a Claude Code
+skill that was a link to a disabled `~/.agents/skills` skill was counted imported, and outranked
+Codex's skill of the name that agents actually got. The scan now keeps each skill's canonical
+`SKILL.md`, and every source's offered names leave such skills out; a name whose only skills are
+disabled global ones is reported skipped because of Happy, whose setting decides it. One
+instructions file is imported: Claude Code's when it exists and is not empty, even when it is too
+large to import, otherwise Codex's. Skill names in the status are folder names, because frontmatter
+parsing belongs to the skills module. `skillsImported`, the owner's addition to protocol 39, counts
+the names agents are offered from the same scan and precedence that produce `skipped`, disabled
+global skills included, so it never depends on the 200-entry cap of that list. Parser messages quote
+the file, which can hold tokens, so errors name the file and not the parser's reason.
+
+A server is never imported while leaving out something that changes how it runs or signs in. The
+first version read Codex tables with `mcp.toml`'s reader and silently dropped keys it did not know,
+so a server whose headers came from `env_http_headers` was reported imported and connected without
+its credentials; it also refused `transport = "stdio"`, a key Codex ignores. Codex tables are now
+translated key by key from Codex's own `RawMcpServerConfig` (`codex-rs/config/src/ mcp_types.rs`):
+keys Codex ignores are ignored, keys about Codex's own approval or presentation are left out because
+Happy reviews every MCP call itself, and a headers helper, `auth` other than `oauth`, a
+pre-registered `oauth` client, `oauth_resource`, or a remote environment makes the server
+`unsupported`. Claude Code entries are held to the same rule: `headersHelper`, `oauth` settings
+other than scopes and the callback port, and `${VAR}` references, which Claude Code fills in
+(leaving some credential variables out of remote servers) and Happy would send as written, make them
+unsupported, and its `streamable-http` alias is accepted. An HTTP address must parse as an http or
+https URL, or the server would be imported only to fail at every connection.
+
+What Codex reads from its environment is read where Codex would read it, never at the sync. The sync
+used to resolve `env_vars` and `env_http_headers` from the daemon's environment into literal values.
+That shipped the daemon's values to runners with the user-wide catalog, kept credentials in memory
+as configuration, and, because `process.env` answers inherited object properties, made
+`env_http_headers = { X = "toString" }` throw and fail the whole sync, at start and on every
+request. Imported servers now carry a typed `imported` marker, `{ source: "claude_code" }` or `{
+source: "codex", envVars, envHttpHeaders }` with variable names only, which the MCP module starts
+them by (see its learnings). Every lookup of a variable checks it is an own string property, an
+entry that fails to translate is `unsupported` rather than failing its file, and Codex's own
+credential variables (`NON_INHERITABLE_ENV_VARS`) are dropped from `env` and `env_vars`, as Codex
+drops them. An imported server is never written to `mcp.toml`: `updateMcpServer` and
+`updateWorkspaceMcpServer` refuse one that carries the marker.
+
+`config.updated` and the MCP reload follow only a change in what agents receive. Comparing each
+source's raw servers made editing an outranked server, or reordering a file, reload MCP; servers are
+now compared after precedence, with keys sorted. A sync awaits its listeners before it answers and
+before the next sync starts: MCP puts its new catalog in place, so a turn started after the sync
+never sees a removed server.
+
+The servers in use and what a sync read are kept apart. `GET /v0/config` showed the catalog as read,
+so when MCP could not reload (its own `mcp.toml` mid-edit) it listed servers agents did not have,
+against the specification's "agents keep the configuration they had"; and a sync compared only the
+imported servers, so an edit of `mcp.toml` alone, which the sync rereads, showed up there while MCP
+never reloaded it. MCP now reloads its user-wide catalog, by every route (a sync, a reload or
+configuration tool, a runner's return), through `applyMcpServers`, which marks what it loaded as in
+use only once it is in place. `mcpServers` and the top-level servers of `GET /v0/config` are the
+servers in use; the `imports` status is what the last sync read, counted against the own servers in
+use. A sync tells the MCP listeners whenever what it read, own servers included, differs from what
+is in use, so a listener that failed is told again at every later sync, even of unchanged files,
+until MCP has it; the skill listeners keep a mark of what they still owe.
+
+The sync still answers `200` when a listener fails, since the files were read, so the owner extended
+protocol 39 with `imports.applyError`: a sentence the configuration module writes itself, because a
+listener's message can quote a file, a header, or a token. Happy's own `mcp.toml` is the one cause
+it names, and it knows that from a typed error, not from the message: `readMcpServers()` throws
+`McpConfigurationFileError`, which MCP's reload passes through. The field is `null` again once MCP
+has what the last sync read, whether a later sync or another reload put it there; it stayed stuck
+until the next sync when only the sync could clear it. Every change of what `GET /v0/config` shows
+announces `config.updated`: a sync's through its `changed` answer, a reload's outside a sync through
+`onMcpConfigurationStatusChanged`, which the API turns into the event. The sentence is kept as a
+typed cause and written for its reader: the owner is told where `mcp.toml` is, which is an absolute
+host path when the configuration home is outside `HOME`, and another team member only that the
+owner has to fix Happy's MCP settings.
+
+Nothing a sync does is seen half done. It published its reread of `mcp.toml` before reading the
+imports, and its imports before their `applyError`, so `GET /v0/config` paired new own servers with
+old imports, or a new `syncedAt` with the previous `applyError`, which a client keyed on `syncedAt`
+took for the final answer. A sync now stages what it read, which agents and its listeners already
+get through `readMcpServers()`, collects what MCP puts in place meanwhile, and publishes the servers
+in use, the imports, and their `applyError` in one step when its listeners are done.
+
+`mcp.toml` can hold a token beside a typo, and the TOML parser's message quotes the lines around its
+mistake, so the daemon logged them whenever a sync or MCP could not read the file.
+`McpConfigurationFileError` now holds only the path, whether the file could be read, the system
+error's code, and the line and column of a syntax mistake, and keeps no cause; a failed reread logs
+that error, and a failed listener only its kind, name, code, and that error's sentence. Fixing only
+those two routes left the others quoting the file: a folder's `mcp.toml` in the MCP module's log
+and in what `reload_mcp_servers` and `configure_mcp_server` told the agent, the user's file in
+`configure_mcp_server` and in the error that stopped the daemon from starting. Every read of an
+`mcp.toml`, the user's or a folder's, on this machine or a runner, now throws that error itself,
+with its `scope` saying which file; only the user's file is ever named as the cause of
+`applyError`.
+
+The startup sync has no listeners, because it runs before modules exist, and an unreadable own
+`mcp.toml` already stops the daemon from loading its configuration; a module reads the imports
+itself when it starts. The file can still break between that load and MCP's own first load. The
+startup sync counted what it read as in use, so `GET /v0/config` listed servers no agent had,
+`applyError` stayed `null`, and a later sync of unchanged files found nothing owed, so MCP never
+loaded them until someone reloaded it. `applyMcpServers` now records a failure too: MCP keeps what
+it had, which before its first success is nothing, so the servers in use are none, a later sync is
+owed MCP's servers because what it reads differs, and while imported servers the last sync read are
+not in use, `applyError` gives the failure as its cause. A failure during a sync is recorded when
+the sync publishes. The runner skill mirror hears every sync that
+imports a skill folder, not only one that changes the folder list, because a skill added inside a
+folder changes no folder and runners would otherwise wait for the five-minute recheck.
+
+`applyError` ended with "It will try again at the next sync." once MCP also retried a user-wide
+catalog whose first load failed when an agent next takes a turn. Saying it always retries by itself
+would be wrong too: once MCP has servers it keeps them when a load fails and waits for a sync, and
+the skills are only ever retried by a sync. The sentence now names the next turn only while MCP has
+no user-wide servers because its first load failed.
+
+These files belong to another tool, so reading them must never cost Happy more than the file. The
+first version decoded with Buffer's lossy UTF-8, where each invalid byte becomes a three-byte
+replacement character: a `CLAUDE.md` within the 256 KB bound became instructions past it, and the
+system prompt then threw on every agent's turn. Files are now decoded strictly, invalid text is the
+source's error, and the system prompt leaves out a document that does not fit instead of throwing.
+It also allocated each file's whole bound, about 20 MB a sync, and opened paths in blocking mode, so
+a FIFO would have held the imports lock, and daemon startup, forever; buffers now follow the file's
+size and anything but a regular file is refused at a non-blocking open. A skill folder that cannot
+be read is reported but not handed out, since agents could find nothing in it; one too large to
+count completely is handed out, because discovery and the runner mirror walk it under their own
+bounds, and the mirror keeps an imported folder's failure from stopping Happy's own skills. The
+skill count tracks every walked folder by its canonical path, as discovery does, so a link to a
+sibling folder is one skill.
 
 ## Smart routing is a virtual provider with concrete accounting
 

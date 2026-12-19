@@ -51,7 +51,10 @@ A snapshot compares the branch with the first base that exists: its merge base w
 `origin/<default branch>`, its merge base with the local default branch when the remote has none,
 HEAD itself, or the empty tree for a repository without commits. It combines committed, staged, unstaged, conflicted and untracked work, detects binary files,
 keeps totals separate from the capped display list, omits files larger than the display limit, and
-carries both old and new bytes for binary deltas that remain displayable.
+carries both old and new bytes for binary deltas that remain displayable. On this machine a working
+file is opened once without blocking and proved a regular file on that descriptor, so a FIFO
+swapped in after Git listed the path is refused, and its new bytes are kept in a buffer the size
+of the file rather than of the display limit.
 
 Watching is a subscription, not a scan. Worktrees share physical watchers for their common Git
 directory and refs, while ref events fan out only to worktrees whose branch, upstream, or

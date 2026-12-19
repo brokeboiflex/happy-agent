@@ -575,6 +575,7 @@ async function apiFixture(
     );
     const config = {
         onDefaultModelChanged: () => () => undefined,
+        onMcpConfigurationStatusChanged: () => () => undefined,
         onForeignAgentModelsChanged: () => () => undefined,
         onProviderServiceTiersChanged: () => () => undefined,
         configuration: {
@@ -633,6 +634,7 @@ async function actualCloudApiFixture() {
     );
     const config = {
         onDefaultModelChanged: () => () => undefined,
+        onMcpConfigurationStatusChanged: () => () => undefined,
         onForeignAgentModelsChanged: () => () => undefined,
         onProviderServiceTiersChanged: () => () => undefined,
         configuration: {

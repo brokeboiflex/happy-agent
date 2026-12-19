@@ -187,3 +187,13 @@ configuration point at `NUL`, not `/dev/null`, or every scan fails.
 
 The `.git/` filter on tree events is case-insensitive everywhere, because a runner on macOS or
 Windows can report `.GIT/` paths whatever the daemon's own platform is.
+
+## A working file is opened without blocking and kept at its own size
+
+The display reader's comment promised that a FIFO swapped in after Git listed a path could not
+hold the scan, but the open had no `O_NONBLOCK`, so it waited on that FIFO before the descriptor
+could be proved; the untracked line counter did the same. Git itself does not list a FIFO, so
+this needs a swap between Git's answer and the open, but then the tracker stayed `scanning`
+forever. Both opens are now non-blocking. The display reader also allocated its full 1 MiB limit
+for every binary file it read and kept that whole buffer in the snapshot for as long as the change
+was listed; its buffer now starts one byte past the file's size and grows only for a file that grew.

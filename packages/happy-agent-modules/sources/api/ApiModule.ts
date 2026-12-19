@@ -510,7 +510,7 @@ import {
 } from "./projectCredentialDiagnostics.js";
 import { SubtaskInputError, SubtasksModule } from "../subtasks/index.js";
 
-const API_PROTOCOL_VERSION = 38;
+const API_PROTOCOL_VERSION = 39;
 
 const addServerConnectionRequestSchema = Type.Object(
     {
@@ -530,6 +530,8 @@ const BIBLE_FILES_ID = "bible";
 // --- bible: end ---
 /** `POST /v0/mesh/nodes/:nodeId/wake` takes no fields; an absent body is the same request. */
 const meshWakeRequestSchema = Type.Object({}, { additionalProperties: false });
+/** `POST /v0/config/imports/sync` takes no fields; an absent body is the same request. */
+const configImportsSyncRequestSchema = Type.Object({}, { additionalProperties: false });
 /** `POST /v0/mesh/pairing/invitations` takes no fields; an absent body is the same request. */
 const meshInvitationRequestSchema = Type.Object({}, { additionalProperties: false });
 /** `POST /v0/mesh/pairing/accept` */
@@ -2001,6 +2003,27 @@ export class ApiModule implements AgentModule {
                 });
                 return;
             }
+            if (request.method === "POST" && url.pathname === "/v0/config/imports/sync") {
+                if (this.#team.enabled && teamUser(ctx)?.isOwner !== true)
+                    throw new ApiError(
+                        403,
+                        "forbidden",
+                        "Only the team owner can sync the configuration imported from Claude Code and Codex.",
+                    );
+                await optionalBodyAs(
+                    request,
+                    configImportsSyncRequestSchema,
+                    "sync request",
+                    1_024,
+                );
+                const { status, changed } = await this.#config.syncImports(
+                    ctx,
+                    await this.#unavailableGlobalSkills(ctx),
+                );
+                if (changed) this.#journal.append("config.updated", {});
+                sendJson(response, 200, { imports: status });
+                return;
+            }
             if (request.method === "PUT" && url.pathname === "/v0/config/instructions") {
                 const body = await bodyAs(request, documentBodySchema, "instructions document");
                 await this.#withMutationId(body.mutationId, async () => {
@@ -3418,6 +3441,11 @@ export class ApiModule implements AgentModule {
             // The default model changes through `PATCH /v0/config` and through chat UI.
             this.#config.onDefaultModelChanged(() => {
                 this.#journal.append("config.updated", {});
+            }),
+            // An MCP reload outside a sync changed the servers shown, or put in place what a sync
+            // could not, clearing the import status's `applyError`.
+            this.#config.onMcpConfigurationStatusChanged(() => {
+                this.#journal.appendOutsideMutation("config.updated", {});
             }),
             this.#node.onUpdated(() => {
                 this.#journal.append("config.updated", {});
@@ -12953,12 +12981,39 @@ export class ApiModule implements AgentModule {
         };
     }
 
+    /**
+     * The installed global skills agents pass by, disabled or broken, by `SKILL.md`, which the
+     * global skills module decides. An imported skill of the same name is the one agents use, so
+     * the import status does not call it skipped. Nothing is passed by while that module is
+     * absent or still starting.
+     */
+    async #unavailableGlobalSkills(ctx: Context): Promise<ReadonlySet<string>> {
+        if (this.#globalSkills === undefined) return new Set();
+        try {
+            return await this.#globalSkills.unavailableLocations(ctx);
+        } catch (error: unknown) {
+            ctx.log.warn("The global skills could not be read for the import status.", {}, error);
+            return new Set();
+        }
+    }
+
     async #sanitizedConfig(ctx: Context): Promise<Record<string, unknown>> {
+        // Every wait comes first, so the configuration below is read in one synchronous step: a
+        // sync landing mid-request cannot pair one sync's imports with another's servers.
+        const node = await this.#node.get(ctx);
+        const voice = this.#live === undefined ? undefined : await this.#live.voiceSettings();
+        const unavailableSkills = await this.#unavailableGlobalSkills(ctx);
         const values = this.#config.configuration.values;
         const { models, providers } = this.#sanitizedCatalog();
         const defaultModel = this.#config.models[0] ?? this.#config.offeredModels[0];
+        // The import status and the servers come from the same finished sync. A team member other
+        // than the owner is told no path on the daemon's machine.
+        const { imports, mcpServers } = this.#config.mcpConfigurationStatus(
+            unavailableSkills,
+            this.#canDiscloseCredentialSource(ctx) ? "owner" : "member",
+        );
         return {
-            node: await this.#node.get(ctx),
+            node,
             defaults: {
                 providerId: defaultModel?.providerId ?? values.defaults.providerId,
                 modelId: defaultModel?.id ?? values.defaults.modelId,
@@ -12966,12 +13021,8 @@ export class ApiModule implements AgentModule {
                 permissionMode: values.defaults.permissionMode,
             },
             features: values.features,
-            mcpServers: Object.fromEntries(
-                Object.entries(this.#config.mcpServers).map(([name, server]) => [
-                    name,
-                    { enabled: server.enabled !== false, transport: server.transport },
-                ]),
-            ),
+            ...(imports === undefined ? {} : { imports }),
+            mcpServers,
             network: {
                 allowedDomains: values.network?.allowedDomains ?? [],
                 deniedDomains: values.network?.deniedDomains ?? [],
@@ -13008,7 +13059,7 @@ export class ApiModule implements AgentModule {
                 publicUrl: this.#config.publicApiUrl,
                 localPort: this.#config.publicApiPort,
             },
-            ...(this.#live === undefined ? {} : { voice: await this.#live.voiceSettings() }),
+            ...(voice === undefined ? {} : { voice }),
             workspace: values.workspace,
         };
     }

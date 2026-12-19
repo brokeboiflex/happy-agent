@@ -101,6 +101,7 @@ async function createFixture(teamMode = false) {
     };
     const config = {
         onDefaultModelChanged: subscribe,
+        onMcpConfigurationStatusChanged: subscribe,
         onForeignAgentModelsChanged: subscribe,
         onProviderServiceTiersChanged: subscribe,
         configuration: {

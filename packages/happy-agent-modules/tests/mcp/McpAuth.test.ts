@@ -29,6 +29,20 @@ afterEach(async () => {
 });
 
 describe("logging in to an MCP server", () => {
+    it("describes and refuses a login to a server whose address is not a web address", async () => {
+        const world = await authWorld({
+            user: '[mcp_servers.docs]\nurl = "docs.example/mcp"\n',
+            agents: { "agent-a": "folder-a" },
+        });
+        await world.status("agent-a", "docs", "failed");
+
+        expect(world.module.describeAuthAction("agent-a", "docs")).toContain("“docs”");
+        await expect(world.startAuth("agent-a", "docs")).resolves.toMatchObject({
+            server: "docs",
+            status: "failed",
+        });
+    });
+
     it("signs in through a pasted address, shares the login user-wide, and keeps it across restarts", async () => {
         const fixture = await oauthServer();
         const world = await authWorld({

@@ -40,3 +40,13 @@ Hiding them would hide the extra Claude accounts of most Mac users.
 
 Grok's `auth.json` keeps one record per sign-in client. Happy's Grok provider reads only its own,
 so the other records are not accounts Happy could use, and routes do not count them.
+
+## Another tool's file is read only when it is a regular file
+
+The Claude Code Router, AWS config, and account-folder detectors checked a file's size with `stat`
+and then read it with `readFile`. A FIFO reports size 0, so it passed and the read waited forever,
+holding `GET /v0/provider-routes`, whose detectors run together; a link to `/dev/zero` passed too
+and was read until Node gave up. They now read through `utils/readRegularFile`, which opens without
+blocking, refuses anything but a regular file on the opened file, and stops at the bound. Such a
+file reads as no file, as a missing or unreadable one already did. JSON is decoded strictly; the
+AWS config, of which only profile names and regions are taken, is not.

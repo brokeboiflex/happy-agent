@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
-import { access, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -24,6 +24,7 @@ import {
     type BibleStatus,
 } from "./Bible.js";
 import { DEFAULT_BIBLE_RULES } from "./impl/bibleRules.js";
+import { excludeSystemFiles } from "./impl/excludeSystemFiles.js";
 import {
     bibleMigrations,
     deleteBibleMerges,
@@ -46,8 +47,6 @@ const CLONE_TIMEOUT_MS = 15 * 60_000;
 const HINT_TIMEOUT_MS = 5_000;
 /** Git leaves these behind while a rebase or merge is unfinished. */
 const OPERATION_MARKERS = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"];
-/** What the operating systems write into folders on their own; see `#excludeSystemFiles`. */
-const SYSTEM_FILES = [".DS_Store", "Thumbs.db", "desktop.ini"];
 const MERGE_TASK_NAME = "Merge Bible changes";
 const MERGE_AUTHOR = { id: "hermit/bible", description: "Hermit Agent, keeping the Bible in sync" };
 /** Model runs the Bible asks one conflict's task for by itself: the first, and one more. */
@@ -333,7 +332,7 @@ export class BibleModule implements AgentModule {
             return;
         }
         if (!(await this.#ensureClone(path, remote))) return;
-        await this.#excludeSystemFiles(path);
+        await excludeSystemFiles(path);
         this.#ensureWatcher(path);
         // The merging agent pushes with git itself, so no peer has been told yet.
         let announce = false;
@@ -642,22 +641,6 @@ export class BibleModule implements AgentModule {
             if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
             throw error;
         }
-    }
-
-    /**
-     * Files the operating system leaves in every folder a person opens, such as Finder's
-     * `.DS_Store`, differ on every computer: committed, they would conflict between computers on
-     * their own. They are excluded in this clone only, so the repository itself stays the person's.
-     */
-    async #excludeSystemFiles(path: string): Promise<void> {
-        const exclude = join(path, ".git", "info", "exclude");
-        const current = await readFile(exclude, "utf8").catch(() => "");
-        const lines = new Set(current.split("\n").map((line) => line.trim()));
-        const missing = SYSTEM_FILES.filter((name) => !lines.has(name));
-        if (missing.length === 0) return;
-        await mkdir(dirname(exclude), { recursive: true });
-        const separator = current === "" || current.endsWith("\n") ? "" : "\n";
-        await writeFile(exclude, `${current}${separator}${missing.join("\n")}\n`);
     }
 
     /** The merge of the conflict found last, forgetting one that belongs to another repository. */

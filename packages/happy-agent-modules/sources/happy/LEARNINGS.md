@@ -366,3 +366,13 @@ stalled unrelated requests for seconds:
 - AgentGym must enforce its isolated `HAPPY_HOME_DIR` after merging caller-supplied environment values. A default placed before that merge can be overridden accidentally, causing an API test to import the developer's real Happy credentials and register persistent machines against the production backend. The harness prevents the connection rather than relying on remote teardown.
 - Build package `dist` output before running AgentGym because the harness imports package exports, not sibling TypeScript source. A stale build can make a correct source change appear absent at the public boundary.
 - Exercise the independent Happy protocol fixture through `HappyAgentClient`: successful authorization and current-agent attachment, concurrent start joining, lifecycle controls, restart ordering, rejection suppression and changed-login recovery, socket-auth revalidation, server affinity, expiry, and disabled isolation are release-risk behavior rather than optional unit coverage.
+
+## Happy CLI's files never hold the daemon
+
+Happy CLI's `access.key` and `settings.json` were read with a plain `readFile`, with no size bound
+and no check of what stands at the path. A FIFO there waited forever for a writer: credential import
+runs in the module's start hook, which daemon start awaits, so the daemon never finished starting,
+and the same reads behind each pairing and machine registration never answered. Every read of
+those files, and of this daemon's copies, now goes through `readHappyJsonFile`, which opens without
+blocking and parses only a regular UTF-8 file up to 1 MB. Anything else reads as no file, exactly
+as a missing or malformed one already did.

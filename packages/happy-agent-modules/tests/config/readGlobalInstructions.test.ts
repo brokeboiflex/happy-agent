@@ -2,14 +2,17 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { createRootContext } from "@steve.kite/stdlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { readGlobalInstructions } from "../../sources/config/impl/readGlobalInstructions.js";
+import { Fifos, fifosExist } from "../support/fifo.js";
 
 const createdDirectories = new Set<string>();
 const ctx = createRootContext().named("read-global-instructions-test");
+const fifos = new Fifos();
 
 afterEach(async () => {
+    await fifos.release();
     await Promise.all(
         [...createdDirectories].map(async (directory) => {
             await rm(directory, { force: true, recursive: true });
@@ -37,6 +40,38 @@ describe("readGlobalInstructions", () => {
         await expect(
             readGlobalInstructions(ctx, instructionsDirectory, 1_024),
         ).resolves.toBeUndefined();
+    });
+
+    it.runIf(fifosExist)(
+        "treats a FIFO as absent without waiting for a writer",
+        async () => {
+            const directory = await createTestDirectory();
+            const path = await fifos.make(join(directory, "AGENTS.md"));
+
+            await expect(readGlobalInstructions(ctx, path, 1_024)).resolves.toBeUndefined();
+        },
+        5_000,
+    );
+
+    it("sizes its read by the document rather than by the bound", async () => {
+        const directory = await createTestDirectory();
+        const path = join(directory, "AGENTS.md");
+        await writeFile(path, "Keep answers short.");
+        const sizes: number[] = [];
+        const allocUnsafe = Buffer.allocUnsafe.bind(Buffer);
+        const spy = vi.spyOn(Buffer, "allocUnsafe").mockImplementation((size) => {
+            sizes.push(size);
+            return allocUnsafe(size);
+        });
+        let instructions: string | undefined;
+        try {
+            instructions = await readGlobalInstructions(ctx, path, 256 * 1_024);
+        } finally {
+            spy.mockRestore();
+        }
+
+        expect(instructions).toBe("Keep answers short.");
+        expect(Math.max(0, ...sizes)).toBeLessThan(1_024);
     });
 
     it("keeps ordinary read failures visible", async () => {

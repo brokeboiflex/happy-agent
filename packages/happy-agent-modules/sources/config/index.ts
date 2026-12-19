@@ -7,6 +7,7 @@ export {
     happyAgentConfigurationSchema,
     loadHappyAgentConfiguration,
     parseHappyAgentConfigToml,
+    type ConfigImportsAudience,
     type ConfigInferenceFactory,
     type ConfigInferenceOverride,
     type ConfigModuleLoadOptions,

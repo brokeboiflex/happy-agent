@@ -89,6 +89,7 @@ import {
     type McpLoginKey,
 } from "./impl/McpLoginStore.js";
 import { McpNeedsAuthError } from "./impl/McpNeedsAuthError.js";
+import { INVALID_MCP_SERVER_URL, mcpServerUrl } from "./impl/mcpServerUrl.js";
 import { createMcpConfigurationTools } from "./createMcpConfigurationTools.js";
 import { createMcpProtocolTools } from "./createMcpProtocolTools.js";
 import { createMcpTool } from "./createMcpTool.js";
@@ -310,6 +311,7 @@ export class McpModule implements AgentModule {
     readonly #workspaceFailures = new Map<string, string>();
     readonly #unsubscribeWorkspaceEvents: () => void;
     readonly #unsubscribeRunnerUpdates: () => void;
+    readonly #unsubscribeImportedServers: () => void;
     /** Runners connected at the last update, so a runner coming back retries its servers once. */
     readonly #connectedRunners = new Set<string>();
     #agents: AgentSystemRef | undefined;
@@ -320,6 +322,10 @@ export class McpModule implements AgentModule {
     #serversContext: Context | undefined;
     #retriesContext: Context | undefined;
     #initialReload: Promise<void> | undefined;
+    /** The retry of a user-wide catalog whose first load failed, while one runs. */
+    #userCatalogRetry: Promise<void> | undefined;
+    /** Why the user-wide catalog last failed to load, so a retry logs only a new reason. */
+    #userCatalogFailure: string | undefined;
     #closePromise: Promise<void> | undefined;
     #closed = false;
 
@@ -381,6 +387,21 @@ export class McpModule implements AgentModule {
             void this.reload(reloadCtx).catch((error: unknown) => {
                 reloadCtx.log.warn(
                     `MCP servers could not start on a runner: ${errorMessage(error)}`,
+                );
+            });
+        });
+        // Servers imported from Claude Code and Codex are user-wide servers, so a sync that
+        // changes them reconciles the user-wide catalog. The sync waits for the new catalog, so a
+        // turn started after it never sees a removed or disabled server; the servers' own
+        // startups continue in the background. Before the first reload there is nothing to
+        // reconcile: that reload reads them itself.
+        this.#unsubscribeImportedServers = config.onImportedMcpServersChanged(async (ctx) => {
+            if (this.#closed || this.#initialReload === undefined) return;
+            const started = await this.#reloadCatalogs(ctx);
+            const settleCtx = detach(ctx).named("mcp-imported-servers");
+            void this.#settled(started).catch((error: unknown) => {
+                settleCtx.log.warn(
+                    `Imported MCP servers could not be started: ${errorMessage(error)}`,
                 );
             });
         });
@@ -523,6 +544,7 @@ export class McpModule implements AgentModule {
         this.#context ??= ctx;
         this.#database ??= agentDatabase(ctx);
         this.#initialReload ??= this.reload(ctx).catch((error: unknown) => {
+            this.#userCatalogFailure = errorMessage(error);
             ctx.log.warn(`Initial MCP discovery failed: ${errorMessage(error)}`);
         });
         return this.#hooks;
@@ -530,55 +552,65 @@ export class McpModule implements AgentModule {
 
     /** Reconcile the global mcp.toml without restarting unchanged shared connections. */
     async reload(ctx: Context): Promise<void> {
+        await this.#settled(await this.#reloadCatalogs(ctx));
+    }
+
+    /**
+     * Put the user-wide and workspace catalogs read now in place, returning the connection
+     * attempts that started without waiting for them.
+     */
+    async #reloadCatalogs(ctx: Context): Promise<readonly McpStartedConnection[]> {
         this.#rememberContext(ctx);
         this.#assertOpen();
-        const started = await this.#reloadLock.runInLock(ctx, async () => {
+        return await this.#reloadLock.runInLock(ctx, async () => {
             this.#assertOpen();
-            const servers = await this.#config.readMcpServers();
-            const globalNames = new Set(Object.keys(servers));
-            const workspaceServers = await Promise.all(
-                [...this.#workspaceAgents.keys()].map(async (workspace) => {
-                    try {
-                        const workspaceCatalogServers = withoutServerNames(
-                            await this.#readWorkspaceServers(workspace),
-                            globalNames,
-                        );
-                        this.#workspaceFailures.delete(workspace);
-                        return { workspace, servers: workspaceCatalogServers };
-                    } catch (error) {
-                        this.#recordWorkspaceFailure(ctx, workspace, error);
-                        const current = this.#catalogs.get(workspaceCatalog(workspace));
-                        return current === undefined
-                            ? undefined
-                            : {
-                                  workspace,
-                                  servers: withoutServerNames(
-                                      catalogServerConfigs(current),
-                                      globalNames,
-                                  ),
-                              };
-                    }
-                }),
-            );
-            // A server that changes its tools without saying so shows them after a reload.
-            this.#toolGeneration += 1;
-            return await this.#reconcileCatalogs(
-                ctx,
-                new Map([
-                    [GLOBAL_CATALOG, servers],
-                    ...[...this.#activeRunners()].map(
-                        (runnerId) => [runnerGlobalCatalog(runnerId), servers] as const,
-                    ),
-                    ...workspaceServers.flatMap((entry) =>
-                        entry === undefined
-                            ? []
-                            : [[workspaceCatalog(entry.workspace), entry.servers] as const],
-                    ),
-                ]),
-                { recheck: true },
-            );
+            // Configuration learns which user-wide servers are in use only once they are in
+            // place, so what it shows, and the import status's error, follow what agents have.
+            return await this.#config.applyMcpServers(ctx, async (servers) => {
+                const globalNames = new Set(Object.keys(servers));
+                const workspaceServers = await Promise.all(
+                    [...this.#workspaceAgents.keys()].map(async (workspace) => {
+                        try {
+                            const workspaceCatalogServers = withoutServerNames(
+                                await this.#readWorkspaceServers(workspace),
+                                globalNames,
+                            );
+                            this.#workspaceFailures.delete(workspace);
+                            return { workspace, servers: workspaceCatalogServers };
+                        } catch (error) {
+                            this.#recordWorkspaceFailure(ctx, workspace, error);
+                            const current = this.#catalogs.get(workspaceCatalog(workspace));
+                            return current === undefined
+                                ? undefined
+                                : {
+                                      workspace,
+                                      servers: withoutServerNames(
+                                          catalogServerConfigs(current),
+                                          globalNames,
+                                      ),
+                                  };
+                        }
+                    }),
+                );
+                // A server that changes its tools without saying so shows them after a reload.
+                this.#toolGeneration += 1;
+                return await this.#reconcileCatalogs(
+                    ctx,
+                    new Map([
+                        [GLOBAL_CATALOG, servers],
+                        ...[...this.#activeRunners()].map(
+                            (runnerId) => [runnerGlobalCatalog(runnerId), servers] as const,
+                        ),
+                        ...workspaceServers.flatMap((entry) =>
+                            entry === undefined
+                                ? []
+                                : [[workspaceCatalog(entry.workspace), entry.servers] as const],
+                        ),
+                    ]),
+                    { recheck: true },
+                );
+            });
         });
-        await this.#settled(started);
     }
 
     /** Reconcile only the workspace catalog used by the calling agent. */
@@ -690,10 +722,17 @@ export class McpModule implements AgentModule {
         if (hasConfiguredAuthorization(config)) {
             return result(
                 "not_needed",
-                `MCP server "${name}" signs in with the credential configured for it in mcp.toml, so Happy does not log in to it. If that credential is refused, it has to be changed there.`,
+                `MCP server "${name}" signs in with the credential configured for it, so Happy does not log in to it. If that credential is refused or missing, it has to be changed where the server is configured.`,
             );
         }
         if (server.unavailable !== undefined) return result("failed", server.unavailable);
+        const serverUrl = mcpServerUrl(config.url);
+        if (serverUrl === undefined) {
+            return result(
+                "failed",
+                `MCP server "${name}" has an address that is not an http or https URL, so Happy cannot log in to it. The address has to be corrected where the server is configured.`,
+            );
+        }
         const loginCatalog = server.loginCatalog;
         const pooled =
             server.connectionId === undefined ? undefined : this.#pool.get(server.connectionId);
@@ -721,7 +760,7 @@ export class McpModule implements AgentModule {
             const callback = await McpLoginCallback.open(state);
             try {
                 const pending = await beginMcpLogin({
-                    serverUrl: new URL(config.url),
+                    serverUrl,
                     redirectUri: callback.redirectUri,
                     state,
                     scope: config.oauthScopes?.join(" ") ?? challenge?.scope,
@@ -781,7 +820,11 @@ export class McpModule implements AgentModule {
         if (server?.config.transport !== "http" || server.loginCatalog === undefined) {
             return `explaining how to log in to MCP server “${name}”`;
         }
-        return `logging in to MCP server “${name}” at ${new URL(server.config.url).origin} through the authorization server it names; the person signs in in their own browser, and the saved login is used for ${loginAudience(server.loginCatalog)}`;
+        const origin = mcpServerUrl(server.config.url)?.origin;
+        if (origin === undefined) {
+            return `trying to log in to MCP server “${name}”, whose address is not an http or https URL, so the login fails without contacting anything`;
+        }
+        return `logging in to MCP server “${name}” at ${origin} through the authorization server it names; the person signs in in their own browser, and the saved login is used for ${loginAudience(server.loginCatalog)}`;
     }
 
     /**
@@ -896,8 +939,10 @@ export class McpModule implements AgentModule {
         const id = mcpLoginKeyId(key);
         let session = this.#loginSessions.get(id);
         if (session !== undefined) return session;
+        const serverUrl = mcpServerUrl(config.url);
+        if (serverUrl === undefined) throw new Error(INVALID_MCP_SERVER_URL);
         session = new McpLoginSession({
-            serverUrl: new URL(config.url),
+            serverUrl,
             read: () => this.#logins.get(id)?.login,
             // The new login is used at once; saving it is for the next daemon, so a failure to
             // save is logged rather than failing the request that refreshed it.
@@ -953,6 +998,7 @@ export class McpModule implements AgentModule {
         this.#closed = true;
         this.#unsubscribeWorkspaceEvents();
         this.#unsubscribeRunnerUpdates();
+        this.#unsubscribeImportedServers();
         this.#scheduleRetries();
         const close = async (): Promise<void> => {
             const connections = [...this.#pool.values()].flatMap((entry) =>
@@ -1608,9 +1654,48 @@ export class McpModule implements AgentModule {
         return this.#activate(agents, agentId);
     }
 
-    /** Start attaching an agent's folder from a turn without making the turn wait for it. */
+    /**
+     * Start attaching an agent's folder, and loading the user-wide catalog if it never loaded, from
+     * a turn without making the turn wait for either.
+     */
     #attachInBackground(ctx: Context, agentId: string): void {
+        this.#retryUserCatalogInBackground();
         this.#logActivationFailure(ctx, agentId, this.#ensureAgentWorkspace(agentId));
+    }
+
+    /**
+     * Load the user-wide catalog again when its first load failed, as when `mcp.toml` was invalid
+     * or mid-edit at start, so fixing the file is enough. Like a folder's catalog that never
+     * loaded, it is retried when an agent next uses its session, one attempt at a time, in a
+     * lifetime of its own. Once it has loaded it is reloaded only on purpose or by a sync, and
+     * keeps what it had when that fails.
+     */
+    #retryUserCatalogInBackground(): void {
+        const initial = this.#initialReload;
+        const root = this.#context;
+        if (
+            this.#closed ||
+            initial === undefined ||
+            root === undefined ||
+            this.#userCatalogRetry !== undefined ||
+            this.#catalogs.has(GLOBAL_CATALOG)
+        )
+            return;
+        const retryCtx = detach(root).named("mcp-user-catalog-retry");
+        this.#userCatalogRetry = (async () => {
+            await initial;
+            if (this.#closed || this.#catalogs.has(GLOBAL_CATALOG)) return;
+            await this.reload(retryCtx);
+        })()
+            .catch((error: unknown) => {
+                const message = errorMessage(error);
+                if (this.#closed || message === this.#userCatalogFailure) return;
+                this.#userCatalogFailure = message;
+                retryCtx.log.warn(`User-wide MCP servers could not be loaded: ${message}`);
+            })
+            .finally(() => {
+                this.#userCatalogRetry = undefined;
+            });
     }
 
     #logActivationFailure(ctx: Context, agentId: string, activation: Promise<void>): void {

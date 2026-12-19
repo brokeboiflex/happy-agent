@@ -53,6 +53,14 @@ vendor's own check against that folder decides success, and only then does one w
 The folder being replaced is not deleted while this daemon runs, because Codex renews into the
 same file a running session read from.
 
+## A stored sign-in is read only when it is a regular file
+
+The Codex and Grok checks read `auth.json` after a `stat` size check. A FIFO reports size 0, so it
+passed, and the blocking read that followed waited forever for a writer: that assistant's status
+refresh, which every later refresh of it joins, never finished, and a sign-in stayed at checking. Both files are now read through `utils/readRegularFile`,
+which opens without blocking and refuses anything but a regular file on the opened file, and
+decoded strictly. Such a file reads as no file, exactly as a missing or unreadable one already did.
+
 ## Never run a real vendor sign-in in tests or on a developer's computer
 
 Probing `agy` and `codex` sign-ins on a developer Mac opened real browser sign-in pages. Tests use

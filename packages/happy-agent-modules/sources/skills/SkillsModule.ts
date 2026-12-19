@@ -21,6 +21,7 @@ import type { ConfigModule } from "../config/index.js";
 import { isUserOriginMetadata, USER_MESSAGE_ORIGIN_METADATA } from "../impl/messageOrigin.js";
 import type { SlashCommandDefinition } from "../slashCommands/index.js";
 import type { TeamModule } from "../team/index.js";
+import { readComputeRegularFile } from "../utils/readComputeRegularFile.js";
 import {
     MAX_SKILL_COUNT,
     MAX_SKILL_DOCUMENT_BYTES,
@@ -390,8 +391,10 @@ export class SkillsModule implements AgentModule {
                 ? undefined
                 : {
                       builtin: native ? config.configuration.paths.skillsHome : runnerFiles?.skills,
+                      // The folders imported from Claude Code and Codex come after the configured
+                      // ones, so a configured skill keeps its name.
                       global: native
-                          ? config.globalSkillDirectories
+                          ? [...config.globalSkillDirectories, ...config.importedSkillDirectories]
                           : runnerFiles === undefined
                             ? []
                             : [runnerFiles.syncedSkills],
@@ -1066,7 +1069,9 @@ async function filesystemSkillRoots(
  * The `[skills] directories` a project's root `happy.toml` names, or nothing at all.
  *
  * The file is read through the compute because it lives on the agent's machine. A missing,
- * oversized, or invalid file hides no skills: discovery simply proceeds without extra folders.
+ * oversized, or invalid file hides no skills: discovery simply proceeds without extra folders. So
+ * does a file that is not UTF-8 text, and anything but a regular file, such as a FIFO, which is
+ * never waited on.
  */
 async function projectSkillDirectories(
     compute: HostCompute,
@@ -1076,16 +1081,14 @@ async function projectSkillDirectories(
     configured: ConfiguredSkillRoots,
 ): Promise<readonly string[]> {
     try {
-        const bytes = await compute.fs.readFileBuffer(
+        const bytes = await readComputeRegularFile(
+            compute.fs,
             permissions,
             paths.join(projectRoot, "happy.toml"),
-            {
-                maxBytes: MAX_PROJECT_CONFIG_BYTES,
-                noFollow: true,
-            },
+            { maxBytes: MAX_PROJECT_CONFIG_BYTES, noFollow: true },
         );
-        if (bytes.byteLength > MAX_PROJECT_CONFIG_BYTES) return [];
-        return configured.project(new TextDecoder().decode(bytes));
+        if (bytes === undefined || bytes.byteLength > MAX_PROJECT_CONFIG_BYTES) return [];
+        return configured.project(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     } catch {
         return [];
     }

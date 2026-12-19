@@ -1682,7 +1682,7 @@ export class WorkspacesModule implements AgentModule {
         return await loadWorkspaceFolderSettings(
             folder,
             this.#config.workspaceSettings,
-            async (path) => await machine.fs.readFile(PRODUCT, path),
+            machine,
             this.#runners.paths(runnerId),
         );
     }

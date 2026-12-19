@@ -115,12 +115,13 @@ export const localGitWorkingFiles: GitWorkingFiles = {
 
 /**
  * Opens once, then proves and reads that descriptor. A path replacement after this point cannot
- * redirect the read to a FIFO, device, symlink target, or newly enlarged file.
+ * redirect the read to a FIFO, device, symlink target, or newly enlarged file. The open itself
+ * never blocks, so a FIFO swapped in before it is refused rather than waited on.
  */
 async function openLocalWorkingFile(path: string, maximumBytes: number): Promise<GitWorkingFile> {
     let handle: FileHandle;
     try {
-        handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+        handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === "ENOENT" || code === "ENOTDIR") return { kind: "missing" };
@@ -141,7 +142,7 @@ async function openLocalWorkingFile(path: string, maximumBytes: number): Promise
             kind: "file",
             mtimeMs: details.mtimeMs,
             size: details.size,
-            read: async () => await readBounded(handle, maximumBytes),
+            read: async () => await readBounded(handle, details.size, maximumBytes),
             close: async () => await handle.close().catch(() => undefined),
         };
     } catch {
@@ -150,10 +151,25 @@ async function openLocalWorkingFile(path: string, maximumBytes: number): Promise
     }
 }
 
-async function readBounded(handle: FileHandle, maximumBytes: number): Promise<Buffer | null> {
-    const bytes = Buffer.allocUnsafe(maximumBytes + 1);
+/**
+ * The file's bytes, or null once it holds more than `maximumBytes`. The buffer starts one byte past
+ * the measured size, to notice a file that grew, and grows towards the limit only then: the scan
+ * keeps these bytes as long as the change is listed, so they must cost the file, not the limit.
+ */
+async function readBounded(
+    handle: FileHandle,
+    size: number,
+    maximumBytes: number,
+): Promise<Buffer | null> {
+    const limit = maximumBytes + 1;
+    let bytes = Buffer.allocUnsafe(Math.min(size + 1, limit));
     let offset = 0;
-    while (offset < bytes.byteLength) {
+    while (offset < limit) {
+        if (offset === bytes.byteLength) {
+            const grown = Buffer.allocUnsafe(Math.min(offset * 2, limit));
+            bytes.copy(grown, 0, 0, offset);
+            bytes = grown;
+        }
         const result = await handle.read(bytes, offset, bytes.byteLength - offset, null);
         if (result.bytesRead === 0) return bytes.subarray(0, offset);
         offset += result.bytesRead;

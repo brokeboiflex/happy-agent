@@ -1,9 +1,9 @@
-import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 
+import { readRegularFile } from "../../utils/readRegularFile.js";
 import type { DetectedRoute } from "./DetectedRoute.js";
 import { homeOf, providerIdFrom, type RouteMachine } from "./RouteMachine.js";
 
@@ -49,8 +49,11 @@ export async function claudeCodeRouterRoutes(machine: RouteMachine): Promise<Det
     const path = join(homeOf(machine), ".claude-code-router", "config.json");
     let text: string;
     try {
-        if ((await stat(path)).size > MAX_CONFIG_BYTES) return [];
-        text = await readFile(path, "utf8");
+        // Only a regular file, read within the bound: a FIFO or a link to a device there passes a
+        // size check of the path and would hold the detection or be read without end.
+        const read = await readRegularFile(path, MAX_CONFIG_BYTES, "refuse");
+        if (read.state !== "read") return [];
+        text = new TextDecoder("utf-8", { fatal: true }).decode(read.bytes);
     } catch {
         return [];
     }

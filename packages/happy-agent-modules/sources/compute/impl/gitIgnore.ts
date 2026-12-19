@@ -1,3 +1,4 @@
+import { readComputeRegularFile } from "../../utils/readComputeRegularFile.js";
 import type { ComputeFileSystem, ComputePermissions } from "../Compute.js";
 import {
     isPathInside,
@@ -21,21 +22,31 @@ export interface GitIgnoreScope {
     readonly rules: readonly GitIgnoreRule[];
 }
 
-/** Read one directory's optional `.gitignore` file. */
+/**
+ * Read one directory's optional `.gitignore` file.
+ *
+ * A `.gitignore` that is missing, unreadable, over the bound, or not a regular file, such as a
+ * FIFO, contributes no rules; the machine is asked about the path before it is opened, so a FIFO
+ * never holds the search. The text is decoded leniently, as it always was, so a byte that is not
+ * UTF-8 spoils only the pattern it is in rather than every rule in the file.
+ */
 export async function readGitIgnoreScope(
     fs: ComputeFileSystem,
     permissions: ComputePermissions,
     directory: string,
 ): Promise<GitIgnoreScope | undefined> {
-    let bytes: Uint8Array;
+    let bytes: Uint8Array | undefined;
     try {
-        bytes = await fs.readFileBuffer(permissions, joinComputePath(directory, ".gitignore"), {
-            maxBytes: MAX_GIT_IGNORE_BYTES + 1,
-        });
+        bytes = await readComputeRegularFile(
+            fs,
+            permissions,
+            joinComputePath(directory, ".gitignore"),
+            { maxBytes: MAX_GIT_IGNORE_BYTES },
+        );
     } catch {
         return undefined;
     }
-    if (bytes.byteLength > MAX_GIT_IGNORE_BYTES) return undefined;
+    if (bytes === undefined) return undefined;
     const content = new TextDecoder().decode(bytes);
     const rules: GitIgnoreRule[] = [];
     for (const line of content.split(/\r?\n/)) {

@@ -45,3 +45,20 @@ through a link inside a trusted project: predictable and permissive beats strict
 only decides whether a project's own `[hooks]` run, not what agents may do. The folder a link points
 to is still not trusted when opened at its own place, and a path that does not exist trusts
 nothing.
+
+## A broken hook file is named, not quoted
+
+A syntax mistake in a `happy.toml` was logged as `Hooks in <path> were skipped:` followed by the
+TOML parser's message, which quotes the lines around the mistake, such as a provider's `api_key` in
+the same file. The report now gives the line and column of a TOML mistake, and says only that
+`hooks.json` is not valid JSON, since a JSON parser may quote the text too.
+
+## A hook file is read only when it is a regular file within the bound
+
+The module stat'ed each file for its cache stamp, which a FIFO passes, then read it whole and in
+blocking mode, so a FIFO at `hooks.json` or a trusted project's `happy.toml` held every hook
+dispatch that read it forever, and a file of any size was read into memory. Hook files are now read
+through `utils/readRegularFile`: anything but a regular file is never waited on, a file over 1 MB,
+the bound of every configuration file, is not read, and a file that is not UTF-8 text is not
+decoded with replacement characters. Each is reported once per version and contributes nothing,
+like a broken file.

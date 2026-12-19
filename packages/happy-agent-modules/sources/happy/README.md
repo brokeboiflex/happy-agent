@@ -45,7 +45,10 @@ Happy signs a person in once, on the phone, and the CLI stores the result in
 `~/.happy/access.key`. `importHappyCredentials` adopts that file into the
 agent's own data directory whenever the CLI's copy is newer, so signing in with
 Happy anywhere on the machine signs this agent in too. No credentials means
-Happy is simply not connected; it is never an error.
+Happy is simply not connected; it is never an error. Every read of a Happy
+`access.key` or `settings.json` goes through `readHappyJsonFile`, which opens
+without blocking and reads only a regular UTF-8 file up to 1 MB, so whatever
+Happy CLI's home holds never stalls daemon start, a pairing, or a registration.
 
 Clients can also pair this daemon directly through the Happy integration API.
 Starting the integration creates a two-minute, process-local authorization

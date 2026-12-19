@@ -1,10 +1,10 @@
-import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { checkAntigravitySignIn } from "@slopus/happy-providers";
 import { Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 
+import { readRegularFile } from "../../utils/readRegularFile.js";
 import type { ProviderCliId, ProviderCliSignIn } from "../ProviderCli.js";
 import { homeOf, type ProviderCliMachine } from "./providerCliCatalog.js";
 import { runProviderCliCommand } from "./runProviderCliCommand.js";
@@ -186,10 +186,15 @@ function parseJson(source: string | undefined): unknown {
     }
 }
 
+/**
+ * A vendor's stored sign-in as text, or undefined when it is missing, unreadable, too large, or
+ * not UTF-8. Anything but a regular file, such as a FIFO, is unreadable and is never waited on.
+ */
 async function readSmallFile(path: string): Promise<string | undefined> {
     try {
-        if ((await stat(path)).size > MAX_AUTH_FILE_BYTES) return undefined;
-        return await readFile(path, "utf8");
+        const read = await readRegularFile(path, MAX_AUTH_FILE_BYTES, "refuse");
+        if (read.state !== "read") return undefined;
+        return new TextDecoder("utf-8", { fatal: true }).decode(read.bytes);
     } catch {
         return undefined;
     }

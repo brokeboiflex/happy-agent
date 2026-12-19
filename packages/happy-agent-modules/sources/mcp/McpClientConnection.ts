@@ -16,6 +16,8 @@ import type { HappyAgentConfigValues } from "../config/index.js";
 import type { McpElicitationResult } from "./Mcp.js";
 import { MachineStdioTransport } from "./impl/MachineStdioTransport.js";
 import { McpNeedsAuthError } from "./impl/McpNeedsAuthError.js";
+import { daemonVariable, mcpServerEnvironment } from "./impl/mcpServerEnvironment.js";
+import { INVALID_MCP_SERVER_URL, mcpServerUrl } from "./impl/mcpServerUrl.js";
 import { McpToolDeadline } from "./impl/McpToolDeadline.js";
 
 type ServerConfig = HappyAgentConfigValues["mcpServers"][string];
@@ -100,6 +102,15 @@ export class McpClientConnection {
             { capabilities: { elicitation: { form: {} } } },
         );
         const connection = new McpClientConnection(name, config, client);
+        const serverUrl = config.transport === "http" ? mcpServerUrl(config.url) : undefined;
+        if (config.transport === "http" && serverUrl === undefined) {
+            throw new Error(INVALID_MCP_SERVER_URL);
+        }
+        const headers = config.transport === "http" ? httpHeaders(config) : undefined;
+        const environment =
+            config.transport === "stdio" && runner === undefined
+                ? mcpServerEnvironment(config)
+                : undefined;
         /*
          * No auth provider is given to the SDK. With one, a 401 makes the SDK discover the
          * authorization server and register a client before it would ask for a login, so a
@@ -109,7 +120,9 @@ export class McpClientConnection {
          */
         const transport =
             config.transport === "stdio" && runner !== undefined
-                ? new MachineStdioTransport(runner.ctx, runner.machine, {
+                ? // The server inherits the runner's own environment, where the variables a Codex
+                  // server's `env_vars` names are read too; only configured values travel there.
+                  new MachineStdioTransport(runner.ctx, runner.machine, {
                       command: config.command,
                       args: config.args ?? [],
                       ...(config.cwd === undefined ? {} : { cwd: config.cwd }),
@@ -120,13 +133,11 @@ export class McpClientConnection {
                         command: config.command,
                         ...(config.args === undefined ? {} : { args: [...config.args] }),
                         ...(config.cwd === undefined ? {} : { cwd: config.cwd }),
-                        ...(config.env === undefined
-                            ? {}
-                            : { env: { ...definedEnvironment(), ...config.env } }),
+                        ...(environment === undefined ? {} : { env: environment }),
                         stderr: "pipe",
                     })
-                  : new StreamableHTTPClientTransport(new URL(config.url), {
-                        requestInit: { headers: httpHeaders(config) },
+                  : new StreamableHTTPClientTransport(serverUrl!, {
+                        requestInit: { headers: headers!.headers },
                         fetch: connection.#watchChallenges(authorizedFetch ?? fetch),
                     });
         if (transport instanceof StdioClientTransport) {
@@ -140,10 +151,15 @@ export class McpClientConnection {
             return connection;
         } catch (error) {
             await client.close().catch(() => undefined);
-            // A server with its own configured credential that refuses it has simply failed: a
-            // Happy login would be sent beside that credential, not instead of it.
-            if (connection.#challenge !== undefined && !hasConfiguredAuthorization(config)) {
-                throw connection.#challenge;
+            if (connection.#challenge !== undefined) {
+                // Refused without a header its configuration reads from a variable that is not
+                // set here: the person is told that, not asked for a login it may not need.
+                if (headers !== undefined && headers.unset.length > 0) {
+                    throw new Error(unsetHeaderVariablesMessage(name, headers.unset));
+                }
+                // A server with its own configured credential that refuses it has simply failed:
+                // a Happy login would be sent beside that credential, not instead of it.
+                if (!hasConfiguredAuthorization(config)) throw connection.#challenge;
             }
             throw error;
         }
@@ -215,21 +231,41 @@ function authChallenge(response: Response): McpNeedsAuthError | undefined {
     });
 }
 
-/** Whether mcp.toml already gives the server an Authorization header of its own. */
+/**
+ * Whether the server's configuration gives it an Authorization header of its own: a static one,
+ * a bearer token variable, or, for a server imported from Codex, a header read from a variable.
+ */
 export function hasConfiguredAuthorization(config: ServerConfig): boolean {
+    if (config.transport !== "http") return false;
+    const environmentHeaders =
+        config.imported?.source === "codex" ? (config.imported.envHttpHeaders ?? {}) : {};
     return (
-        config.transport === "http" &&
-        (config.bearerTokenEnvVar !== undefined ||
-            Object.keys(config.headers ?? {}).some(
-                (name) => name.toLowerCase() === "authorization",
-            ))
+        config.bearerTokenEnvVar !== undefined ||
+        [...Object.keys(config.headers ?? {}), ...Object.keys(environmentHeaders)].some(
+            (name) => name.toLowerCase() === "authorization",
+        )
     );
 }
 
-function httpHeaders(config: Extract<ServerConfig, { transport: "http" }>): Headers {
+/** A header the configuration reads from a variable that is not set, by their names. */
+interface UnsetHeaderVariable {
+    readonly header: string;
+    readonly variable: string;
+}
+
+/**
+ * The headers sent to an HTTP server, read now from this machine's environment where the
+ * configuration names a variable, and the headers left out because their variable is not set.
+ * A Codex header read from a variable replaces a static one of the same name, and is left out,
+ * as Codex leaves it out, when the variable is not set or is blank.
+ */
+function httpHeaders(config: Extract<ServerConfig, { transport: "http" }>): {
+    readonly headers: Headers;
+    readonly unset: readonly UnsetHeaderVariable[];
+} {
     const headers = new Headers(config.headers);
     if (config.bearerTokenEnvVar !== undefined) {
-        const token = process.env[config.bearerTokenEnvVar]?.trim();
+        const token = daemonVariable(config.bearerTokenEnvVar)?.trim();
         if (token === undefined || token.length === 0) {
             throw new Error(
                 `MCP bearer token environment variable ${config.bearerTokenEnvVar} is missing.`,
@@ -237,13 +273,31 @@ function httpHeaders(config: Extract<ServerConfig, { transport: "http" }>): Head
         }
         headers.set("Authorization", `Bearer ${token}`);
     }
-    return headers;
+    const unset: UnsetHeaderVariable[] = [];
+    if (config.imported?.source === "codex") {
+        for (const [header, variable] of Object.entries(config.imported.envHttpHeaders ?? {})) {
+            const value = daemonVariable(variable);
+            if (value === undefined || value.trim().length === 0) {
+                unset.push({ header, variable });
+                continue;
+            }
+            headers.set(header, value);
+        }
+    }
+    return { headers, unset };
 }
 
-function definedEnvironment(): Record<string, string> {
-    return Object.fromEntries(
-        Object.entries(process.env).filter(
-            (entry): entry is [string, string] => entry[1] !== undefined,
-        ),
-    );
+/** Why a server refused a connection that left out headers whose variables are not set. */
+function unsetHeaderVariablesMessage(name: string, unset: readonly UnsetHeaderVariable[]): string {
+    const headers = list(unset.map(({ header }) => `"${header}"`));
+    const variables = list(unset.map(({ variable }) => variable));
+    return unset.length === 1
+        ? `MCP server "${name}" refused the connection. Its configuration reads the ${headers} header from the environment variable ${variables}, which is not set where Hermit runs.`
+        : `MCP server "${name}" refused the connection. Its configuration reads the ${headers} headers from the environment variables ${variables}, which are not set where Hermit runs.`;
+}
+
+function list(items: readonly string[]): string {
+    return items.length <= 1
+        ? (items[0] ?? "")
+        : `${items.slice(0, -1).join(", ")} and ${items.at(-1)!}`;
 }

@@ -1,9 +1,10 @@
-import { open } from "node:fs/promises";
 import { join } from "node:path";
 
 import { Type, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import { parse } from "smol-toml";
+
+import { readRegularFile } from "../../utils/readRegularFile.js";
 
 // Codex's own configuration is small; a file far larger than this is not one worth parsing.
 const MAX_CONFIG_BYTES = 1024 * 1024;
@@ -118,15 +119,10 @@ function customProvider(table: CodexModelProviderTable, path: string): CodexMode
 async function readConfig(path: string): Promise<Static<typeof codexConfigSchema> | null> {
     let text: string;
     try {
-        const file = await open(path, "r");
-        try {
-            const buffer = Buffer.alloc(MAX_CONFIG_BYTES + 1);
-            const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-            if (bytesRead > MAX_CONFIG_BYTES) return null;
-            text = buffer.subarray(0, bytesRead).toString("utf8");
-        } finally {
-            await file.close();
-        }
+        // Only a regular file, so a FIFO there never holds the provider being built.
+        const read = await readRegularFile(path, MAX_CONFIG_BYTES, "refuse");
+        if (read.state !== "read") return null;
+        text = read.bytes.toString("utf8");
     } catch {
         return null;
     }

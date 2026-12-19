@@ -39,13 +39,14 @@ const DIRECTORY_PAGE_SIZE = 512;
  * Breadth first because a search that runs out of budget should have spent it near the top of the
  * tree, where the answer usually is, rather than deep inside the first branch it happened to
  * enter. Symbolic links are skipped and never followed, which keeps a cycle from turning the
- * walk into a loop. Git's own directory is skipped: it is large, it is never what was meant, and
- * finding a loose object by name helps nobody. Each directory is read a page at a time and only
- * as far as the walk's own budget reaches, so one enormous directory cannot be materialized in
- * full before the bound that was supposed to contain it applies. The bounds belong to the walk
- * rather than to what
- * the caller means to show, so a search keeps its whole budget for finding matches, and a walk
- * that stopped early says so — nothing should read a short answer as proof that nothing matches.
+ * walk into a loop. Anything else that is neither a directory nor a regular file, such as a FIFO
+ * a search would wait on forever, is skipped too. Git's own directory is skipped: it is large, it
+ * is never what was meant, and finding a loose object by name helps nobody. Each directory is
+ * read a page at a time and only as far as the walk's own budget reaches, so one enormous
+ * directory cannot be materialized in full before the bound that was supposed to contain it
+ * applies. The bounds belong to the walk rather than to what the caller means to show, so a
+ * search keeps its whole budget for finding matches, and a walk that stopped early says so —
+ * nothing should read a short answer as proof that nothing matches.
  */
 export async function walkComputeFiles(
     fs: ComputeFileSystem,
@@ -128,6 +129,9 @@ export async function walkComputeFiles(
                 }
                 continue;
             }
+            // A FIFO, socket, or device found on the way is not a file anyone asked for, and
+            // opening a FIFO to search it waits for a writer that never comes.
+            if (!stat.isFile) continue;
             if (respectGitIgnore && isGitIgnored(path, false, currentScopes)) continue;
             files.push({ path, mtimeMs: stat.mtimeMs, size: stat.size });
             if (files.length >= MAX_COLLECTED_FILES) return { files, truncated: true };

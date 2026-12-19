@@ -1,9 +1,9 @@
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import type { HappyCredentials } from "../HappyCredentials.js";
 import { parseHappyCredentials } from "./parseHappyCredentials.js";
+import { readHappyJsonFile } from "./readHappyJsonFile.js";
 
 const settingsSchema = Type.Object(
     {
@@ -25,13 +25,11 @@ export async function readHappyCliMachineId(
     account?: { credentials: HappyCredentials; serverUrl: string },
 ): Promise<string | undefined> {
     try {
-        const stored: unknown = JSON.parse(
-            await readFile(join(happyHome, "settings.json"), "utf8"),
-        );
+        const stored = await readHappyJsonFile(join(happyHome, "settings.json"));
         if (!Value.Check(settingsSchema, stored)) return undefined;
         if (account !== undefined) {
             const { credentials } = parseHappyCredentials(
-                JSON.parse(await readFile(join(happyHome, "access.key"), "utf8")),
+                await readHappyJsonFile(join(happyHome, "access.key")),
             );
             const cliServer = stored.serverUrl ?? "https://api.cluster-fluster.com";
             if (

@@ -6,9 +6,12 @@ import { createRootContext } from "@steve.kite/stdlib";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ConfigModule, type ProviderLoginChange } from "../../sources/config/index.js";
+import { Fifos, fifosExist } from "../support/fifo.js";
 
 const folders: string[] = [];
+const fifos = new Fifos();
 afterEach(async () => {
+    await fifos.release();
     await Promise.all(folders.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 
@@ -179,6 +182,31 @@ describe("an account's stored login", () => {
             expiresAt: 1_800_000_000_000,
         });
     });
+
+    it.runIf(fifosExist)(
+        "has no login, without waiting, where a FIFO stands at the credential file",
+        async () => {
+            const { config, root } = await load((root) =>
+                [
+                    "[providers.codex_work]",
+                    'type = "codex"',
+                    `auth_file = "${join(root, "codex", "auth.json")}"`,
+                    "",
+                    "[providers.grok_work]",
+                    'type = "grok"',
+                    `auth_file = "${join(root, "grok", "auth.json")}"`,
+                ].join("\n"),
+            );
+            for (const folder of ["codex", "grok"]) {
+                await mkdir(join(root, folder), { recursive: true });
+                await fifos.make(join(root, folder, "auth.json"));
+            }
+
+            expect(await config.providerLogin("codex_work")).toBeNull();
+            expect(await config.providerLogin("grok_work")).toBeNull();
+        },
+        5_000,
+    );
 
     it("tells login listeners when an account is given a new credential", async () => {
         const { config } = await load('[providers.claude_work]\ntype = "claude"\n');

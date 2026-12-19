@@ -514,6 +514,7 @@ async function createFixture(tracing = false) {
         passive as never,
         {
             onDefaultModelChanged: () => () => undefined,
+            onMcpConfigurationStatusChanged: () => () => undefined,
             onForeignAgentModelsChanged: () => () => undefined,
             onProviderServiceTiersChanged: (listener: () => void) => {
                 serviceTierListeners.add(listener);
@@ -536,6 +537,7 @@ async function createFixture(tracing = false) {
             offeredModels: [],
             catalog: [],
             mcpServers: {},
+            mcpConfigurationStatus: () => ({ imports: undefined, mcpServers: {} }),
         } as never,
         events as never,
         { onUpdated: subscribe, status: () => ({}) } as never,

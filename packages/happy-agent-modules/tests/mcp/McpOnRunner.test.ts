@@ -41,6 +41,8 @@ async function runnerWorld(
     options: {
         readonly runnerIds?: readonly string[];
         readonly defaultId?: string | undefined;
+        /** The daemon's configuration environment, such as a `HOME` whose files it imports. */
+        readonly environment?: NodeJS.ProcessEnv;
     } = {},
 ) {
     const runnerIds = options.runnerIds ?? ["build-box"];
@@ -121,7 +123,10 @@ async function runnerWorld(
     const runner = await startRunner();
     for (const runnerId of runnerIds.slice(1)) await startRunner(runnerId);
 
-    const config = await ConfigModule.load(join(root, ".happy"));
+    const config = await ConfigModule.load(
+        join(root, ".happy"),
+        options.environment === undefined ? {} : { environment: options.environment },
+    );
     const module = new McpModule(
         config,
         new UserInputModule(new PresenceModule(config)),
@@ -214,6 +219,39 @@ describe("MCP servers on a runner", () => {
         ]);
     });
 
+    it("tells an agent where a runner folder's mcp.toml is broken without quoting it", async () => {
+        const { home, module } = await runnerWorld();
+        const workspace = join(home, "workspace");
+        // A typo right below a token: the TOML parser quotes the lines around its mistake.
+        await write(
+            join(workspace, "mcp.toml"),
+            [
+                "[mcp_servers.remote]",
+                'url = "https://remote.example/mcp"',
+                'bearer_token = "sk-secret-in-the-file"',
+                "[mcp_servers.half",
+                "",
+            ].join("\n"),
+        );
+        const agents = agentOnRunner(workspace);
+        const hooks = await resolveModuleHooks(ctx, module, agents);
+        await created(hooks, agents, "agent");
+        await expect
+            .poll(() => module.workspaceMcpConfigLocation("agent"))
+            .toBe(`${join(workspace, "mcp.toml")} on the runner build-box`);
+
+        const failure = await module.reloadWorkspace(ctx, "agent").catch((error) => error);
+
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as Error).message).toBe(
+            `The folder's MCP settings file ${join(workspace, "mcp.toml")} is not valid TOML at line 4, column 2.`,
+        );
+        expect(
+            JSON.stringify({ ...failure, message: failure.message, stack: failure.stack }),
+        ).not.toContain("sk-secret-in-the-file");
+        expect(failure.cause).toBeUndefined();
+    });
+
     it("fails a server at once while its runner is away and restarts it when it returns", async () => {
         const { home, module, runner, startRunner, started } = await runnerWorld();
         const workspace = join(home, "workspace");
@@ -269,6 +307,45 @@ describe("MCP servers on a runner", () => {
         await connected(module);
         await expect(echo(module, "hi")).resolves.toBe("global:hi");
         expect(started.map((options) => options.args?.at(-1))).toEqual(["global"]);
+    });
+
+    it("starts an imported Codex server on the runner without values read on the daemon's machine", async () => {
+        // Codex reads `env_vars` where it starts the server; here that is the runner, so a value
+        // from the daemon's own environment never travels to it.
+        const before = process.env["HAPPY_TEST_DAEMON_ONLY"];
+        process.env["HAPPY_TEST_DAEMON_ONLY"] = "daemon-only-value";
+        cleanups.push(() => {
+            if (before === undefined) delete process.env["HAPPY_TEST_DAEMON_ONLY"];
+            else process.env["HAPPY_TEST_DAEMON_ONLY"] = before;
+        });
+        const importsHome = await realpath(await mkdtemp(join(tmpdir(), "happy-mcp-imports-")));
+        cleanups.push(async () => await rm(importsHome, { force: true, recursive: true }));
+        await write(
+            join(importsHome, ".codex", "config.toml"),
+            [
+                "[mcp_servers.tools]",
+                `command = ${JSON.stringify(process.execPath)}`,
+                `args = ${JSON.stringify([fixture, "imported"])}`,
+                'env = { LITERAL = "from-the-file" }',
+                'env_vars = ["HAPPY_TEST_DAEMON_ONLY"]',
+                "startup_timeout_sec = 10",
+            ].join("\n"),
+        );
+        const { config, home, module, started } = await runnerWorld({
+            environment: { HOME: importsHome },
+        });
+        await config.syncImports(ctx);
+        const workspace = join(home, "imported-workspace");
+        await mkdir(workspace);
+        const agents = agentOnRunner(workspace);
+        const hooks = await resolveModuleHooks(ctx, module, agents);
+        await module.reload(ctx);
+        await created(hooks, agents, "agent");
+
+        await connected(module);
+        await expect(echo(module, "hi")).resolves.toBe("imported:hi");
+        expect(started).toHaveLength(1);
+        expect(started[0]?.environment).toEqual({ LITERAL: "from-the-file" });
     });
 
     it("starts the user's own stdio servers on each agent's runner, once per runner", async () => {

@@ -14,8 +14,21 @@ the configuration directory stays beside it; the configuration tools show the re
 Happy Agent creates this file with commented examples when it initializes the user configuration
 directory. Any session's folder may add servers of its own in `mcp.toml` at its root: a project
 workspace, a bot's folder (`~/Happy/Bots/<bot>`), or a task's folder (`~/Happy/Tasks/<task>`).
-Entries in `happy.toml`, Codex configuration, Claude configuration, or another provider's files are
-intentionally ignored.
+Entries in `happy.toml` or a provider account's files are intentionally ignored. The servers the
+person configured for Claude Code (top-level `mcpServers` in `~/.claude.json`) and Codex
+(`[mcp_servers.*]` in `~/.codex/config.toml`) on the daemon's machine join the user-wide servers
+instead: they are read when Happy Agent starts and when the person syncs them, never copied, and
+a server of the same name in Happy Agent's own `mcp.toml` wins, then Claude Code's, then Codex's.
+Change them in Claude Code or Codex and sync again; Happy Agent's tools never edit those files. A
+server Happy Agent cannot run the way that tool would is listed as skipped instead of imported:
+one that gets its headers from a helper command, signs in through ChatGPT or a pre-registered
+OAuth client, runs in a remote environment, uses a Claude Code `${VAR}` reference, or has an
+address that is not an `http` or `https` URL. An imported server starts with the environment its
+own tool gives it: a Codex server gets Codex's default variables (such as `HOME`, `PATH`, `LANG`,
+and `TZ`), the ones its `env_vars` names, and its `env`, read on the machine where it starts; a
+Claude Code server gets Happy Agent's whole environment and its `env`. Codex's `env_http_headers`
+are read when Happy Agent connects; when the server refuses a connection that left out a header
+because its variable is not set, the server's error names that variable.
 
 User-wide servers are available in every session: project workspaces, bots, tasks, subtasks,
 collaborators, and exported-bot conversations alike. A folder's servers are available to every
@@ -29,7 +42,10 @@ A folder's `mcp.toml` is read when the first session in that folder starts, incl
 Agent restarts. Edits made while sessions are running take effect after a reload, described below.
 
 Each table below `[mcp_servers]` defines one server. The table name is the server's display name and
-may be quoted when it contains spaces.
+may be quoted when it contains spaces. The file holds nothing else: settings such as `[settings]`
+belong in `happy.toml`, and an `mcp.toml` with them is invalid. Happy Agent does not start with an
+invalid user-wide `mcp.toml`, and the error names the file and, for a syntax mistake, the line and
+column, without quoting the file.
 
 ## Local stdio server
 
@@ -45,6 +61,11 @@ enabled = true
 startup_timeout_sec = 10
 tool_timeout_sec = 30
 ```
+
+The process gets a small default environment (`HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, and
+`USER`; on Windows the system and profile folders) plus its `env`, never the rest of Happy Agent's
+environment, which can hold credentials. A server that needs another variable must list it, with its
+value, in `env`. A server that starts on a runner inherits that runner's environment plus its `env`.
 
 `command` may be an absolute executable path or a command available in Happy Agent's environment.
 Use absolute paths for script arguments and `cwd` when the daemon's working directory should not
@@ -128,7 +149,9 @@ After editing `mcp.toml`, ask the agent to reload the MCP servers. Models can ca
 workspace, bot folder, or task folder. Pass `global = true` to reconcile
 the user-wide `mcp.toml`. Unchanged shared connections remain live;
 only added or changed connections start, and only connections with no remaining owner stop. The
-next model inference sees the updated tool list.
+next model inference sees the updated tool list. If the user-wide `mcp.toml` could not be loaded
+when Happy Agent started, for example because it was being edited, it is loaded again in the
+background the next time an agent works, once the file is valid.
 
 Models can also call `configure_mcp_server` to add, replace, or remove one named entry. By default
 it changes the user-wide `mcp.toml`; with `scope = "folder"` it changes `mcp.toml` at the root of

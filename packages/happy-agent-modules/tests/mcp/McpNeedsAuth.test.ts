@@ -67,9 +67,65 @@ describe("an HTTP MCP server that needs a login", () => {
             .toMatchObject([{ name: "docs", status: "failed" }]);
         expect(fixture.authRequests()).toEqual([]);
     });
+
+    it("fails naming the variable, rather than needing a login, when an imported Codex header's variable is not set", async () => {
+        const fixture = await startOAuthMcpServer();
+        cleanups.push(async () => await fixture.close());
+        delete process.env["HAPPY_TEST_UNSET_MCP_TOKEN"];
+        const module = await moduleWith("", {
+            ".codex/config.toml": [
+                "[mcp_servers.docs]",
+                `url = "${fixture.url}"`,
+                'env_http_headers = { Authorization = "HAPPY_TEST_UNSET_MCP_TOKEN" }',
+            ].join("\n"),
+        });
+        await resolveModuleHooks(ctx, module);
+
+        await expect
+            .poll(async () => (await module.listServerPage(ctx, "agent-a")).servers)
+            .toMatchObject([{ name: "docs", status: "failed" }]);
+        const [server] = (await module.listServerPage(ctx, "agent-a")).servers;
+        expect(server?.errorMessage).toContain("HAPPY_TEST_UNSET_MCP_TOKEN");
+        expect(server?.errorMessage).toContain("is not set");
+        expect(fixture.authRequests()).toEqual([]);
+    });
+
+    it("fails, rather than needing a login, when an imported Codex header's credential is refused", async () => {
+        const fixture = await startOAuthMcpServer();
+        cleanups.push(async () => await fixture.close());
+        const before = process.env["HAPPY_TEST_WRONG_MCP_TOKEN"];
+        process.env["HAPPY_TEST_WRONG_MCP_TOKEN"] = "Bearer wrong";
+        cleanups.push(() => {
+            if (before === undefined) delete process.env["HAPPY_TEST_WRONG_MCP_TOKEN"];
+            else process.env["HAPPY_TEST_WRONG_MCP_TOKEN"] = before;
+        });
+        const module = await moduleWith("", {
+            ".codex/config.toml": [
+                "[mcp_servers.docs]",
+                `url = "${fixture.url}"`,
+                'env_http_headers = { Authorization = "HAPPY_TEST_WRONG_MCP_TOKEN" }',
+            ].join("\n"),
+        });
+        await resolveModuleHooks(ctx, module);
+
+        await expect
+            .poll(async () => (await module.listServerPage(ctx, "agent-a")).servers)
+            .toMatchObject([{ name: "docs", status: "failed" }]);
+        const [server] = (await module.listServerPage(ctx, "agent-a")).servers;
+        expect(server?.errorMessage).not.toContain("is not set");
+        expect(fixture.authRequests()).toEqual([]);
+        expect(fixture.mcpRequests().at(-1)?.headers.authorization).toBe("Bearer wrong");
+    });
 });
 
-async function moduleWith(mcpToml: string): Promise<McpModule> {
+/**
+ * An MCP module whose user-wide catalog is `mcpToml`, beside the Claude Code and Codex files in
+ * `imported`, relative to the daemon's home, as a sync read them.
+ */
+async function moduleWith(
+    mcpToml: string,
+    imported: Record<string, string> = {},
+): Promise<McpModule> {
     const root = await mkdtemp(join(tmpdir(), "happy-mcp-needs-auth-"));
     cleanups.push(async () => await rm(root, { force: true, recursive: true }));
     const path = join(
@@ -79,7 +135,13 @@ async function moduleWith(mcpToml: string): Promise<McpModule> {
     );
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, mcpToml, "utf8");
-    const config = await ConfigModule.load(join(root, ".happy"));
+    const home = join(root, "home");
+    for (const [relative, content] of Object.entries(imported)) {
+        await mkdir(dirname(join(home, relative)), { recursive: true });
+        await writeFile(join(home, relative), content, "utf8");
+    }
+    const config = await ConfigModule.load(join(root, ".happy"), { environment: { HOME: home } });
+    await config.syncImports(ctx);
     const runners = new RunnersModule(config);
     const module = new McpModule(
         config,

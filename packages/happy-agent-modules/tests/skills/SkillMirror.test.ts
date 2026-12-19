@@ -148,6 +148,62 @@ describe("skills copied to a runner", { timeout: 30_000 }, () => {
         );
     });
 
+    it("copies an imported skill folder as soon as a sync adds it", async () => {
+        const world = await mirrorWorld();
+        await world.install(world.root, "review");
+        world.start();
+        await world.waitForFolders(["review"]);
+
+        await world.install(world.claudeSkills, "imported");
+        await world.config.syncImports(world.ctx);
+
+        await world.waitForFolders(["imported", "review"]);
+    });
+
+    it("copies a skill added to an imported folder as soon as a sync runs", async () => {
+        const world = await mirrorWorld();
+        await world.install(world.claudeSkills, "first");
+        await world.config.syncImports(world.ctx);
+        world.start();
+        await world.waitForFolders(["first"]);
+
+        // The folder itself is the one imported before, so only its contents changed.
+        await world.install(world.claudeSkills, "second");
+        await world.config.syncImports(world.ctx);
+
+        await world.waitForFolders(["first", "second"]);
+    });
+
+    it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+        "copies Happy Agent's own skills when an imported folder stops being readable after the sync",
+        async () => {
+            const world = await mirrorWorld();
+            await world.install(world.root, "review");
+            await world.install(world.claudeSkills, "imported");
+            await world.config.syncImports(world.ctx);
+            await chmod(world.claudeSkills, 0o000);
+            cleanups.push(() => chmod(world.claudeSkills, 0o755));
+            world.start();
+
+            await world.waitForFolders(["review"]);
+        },
+    );
+
+    it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+        "copies the other skills when an imported skill folder cannot be read",
+        async () => {
+            const world = await mirrorWorld();
+            await world.install(world.root, "review");
+            await world.install(world.claudeSkills, "imported");
+            await chmod(world.claudeSkills, 0o000);
+            cleanups.push(() => chmod(world.claudeSkills, 0o755));
+            await world.config.syncImports(world.ctx);
+            world.start();
+
+            await world.waitForFolders(["review"]);
+        },
+    );
+
     it("gives a runner that opted out none of the installation's skills, and removes its copy", async () => {
         const world = await mirrorWorld();
         await world.install(world.root, "review");
@@ -224,8 +280,11 @@ async function mirrorWorld() {
 
     return {
         ctx: database.context,
+        config,
         root,
         configured,
+        /** Claude Code's skill folder under the daemon's home, which a sync imports. */
+        claudeSkills: join(home, ".claude", "skills"),
         synced,
         runner,
         globalSkills,

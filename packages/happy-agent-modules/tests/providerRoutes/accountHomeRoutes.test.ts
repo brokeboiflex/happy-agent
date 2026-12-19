@@ -5,10 +5,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { accountHomeRoutes } from "../../sources/providerRoutes/impl/accountHomeRoutes.js";
+import { Fifos, fifosExist } from "../support/fifo.js";
 
 const homes: string[] = [];
+const fifos = new Fifos();
 
 afterEach(async () => {
+    await fifos.release();
     await Promise.all(homes.splice(0).map(async (home) => await rm(home, { recursive: true })));
 });
 
@@ -126,4 +129,25 @@ describe("other Claude and Codex account folders", () => {
             ),
         ).resolves.toEqual([]);
     });
+
+    it.runIf(fifosExist)(
+        "finds no account, without waiting, where FIFOs stand at the account files",
+        async () => {
+            const path = await home({ ".claude/.claude.json": "{}" });
+            for (const folder of [".claude-work", ".codex-work"]) {
+                await mkdir(join(path, folder));
+            }
+            await fifos.make(join(path, ".claude-work", ".claude.json"));
+            await fifos.make(join(path, ".codex-work", "auth.json"));
+
+            await expect(
+                accountHomeRoutes(
+                    { platform: "darwin", env: { HOME: path }, programDirectories: [] },
+                    () => null,
+                    () => undefined,
+                ),
+            ).resolves.toEqual([]);
+        },
+        5_000,
+    );
 });

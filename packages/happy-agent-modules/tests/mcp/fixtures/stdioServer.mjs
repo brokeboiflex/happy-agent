@@ -65,6 +65,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (request.params.arguments?.text === "__tool_listings__") {
         return { content: [{ type: "text", text: String(toolListings) }] };
     }
+    // The environment the server was started with, so a test can see what it was given.
+    if (request.params.arguments?.text === "__environment__") {
+        return { content: [{ type: "text", text: JSON.stringify(process.env) }] };
+    }
     if (request.params.arguments?.text === "__add_tool__") {
         addedTool = true;
         await server.sendToolListChanged();

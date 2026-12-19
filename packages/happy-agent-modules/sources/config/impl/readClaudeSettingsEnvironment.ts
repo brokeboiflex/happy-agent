@@ -1,8 +1,9 @@
-import { open } from "node:fs/promises";
 import { join } from "node:path";
 
 import { Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
+
+import { readRegularFile } from "../../utils/readRegularFile.js";
 
 // A settings file is a few kilobytes; anything far larger is not one Claude Code would read.
 const MAX_SETTINGS_BYTES = 1024 * 1024;
@@ -22,7 +23,8 @@ export interface ClaudeSettingsEnvironment {
  * The `env` block of Claude Code's user settings, which is where people put a gateway's
  * `ANTHROPIC_BASE_URL` and token. Rig starts Claude Code without setting sources, so it never
  * reads this file itself. A missing, unreadable, or invalid file contributes nothing, exactly as
- * an absent block would; only string values are kept.
+ * an absent block would, and so does anything but a regular file, which is never waited on; only
+ * string values are kept.
  */
 export async function readClaudeSettingsEnvironment(
     configDirectory: string,
@@ -30,15 +32,10 @@ export async function readClaudeSettingsEnvironment(
     const path = join(configDirectory, "settings.json");
     let text: string;
     try {
-        const file = await open(path, "r");
-        try {
-            const buffer = Buffer.alloc(MAX_SETTINGS_BYTES + 1);
-            const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-            if (bytesRead > MAX_SETTINGS_BYTES) return { path, env: {} };
-            text = buffer.subarray(0, bytesRead).toString("utf8");
-        } finally {
-            await file.close();
-        }
+        // Only a regular file, so a FIFO there never holds the provider being built.
+        const read = await readRegularFile(path, MAX_SETTINGS_BYTES, "refuse");
+        if (read.state !== "read") return { path, env: {} };
+        text = read.bytes.toString("utf8");
     } catch {
         return { path, env: {} };
     }

@@ -211,11 +211,13 @@ export {
     agentsMdAgentIdSchema,
     agentsMdDocumentSchema,
     agentsMdGlobalDocumentSchema,
+    agentsMdImportedDocumentSchema,
     agentsMdPathSchema,
     agentsMdSnapshotSchema,
     type AgentsMdAgentId,
     type AgentsMdDocument,
     type AgentsMdGlobalDocument,
+    type AgentsMdImportedDocument,
     type AgentsMdSnapshot,
 } from "./systemPrompt/AgentsMd.js";
 export {

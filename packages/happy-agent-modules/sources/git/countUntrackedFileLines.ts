@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 
 import { Type, type Static } from "@sinclair/typebox";
@@ -27,7 +28,8 @@ export async function countUntrackedFileLines(
     }
     let handle;
     try {
-        handle = await open(path, "r");
+        // Never blocks, so a FIFO swapped in after Git listed the path is refused below.
+        handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
     } catch {
         return { binary: false, inexact: true };
     }

@@ -85,3 +85,9 @@ Finder writes `.DS_Store` into every folder a person opens, and it differs on ev
 it would conflict between computers and start merges no one asked for. Each clone excludes it,
 `Thumbs.db`, and `desktop.ini` in its own `.git/info/exclude`, leaving the repository's own
 `.gitignore` to the person.
+
+Git and the person both write that exclude file, and every pass read it with a plain `readFile`
+and wrote it back. A FIFO there held the pass forever, so the Bible stopped syncing and the daemon's
+shutdown, which waits for the running pass, never finished. It is now read without blocking, and
+left as it is unless it is a regular UTF-8 file within 1 MB: rewriting anything else would wait on
+it again, or replace bytes the person wrote.

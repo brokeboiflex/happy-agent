@@ -1773,6 +1773,7 @@ describe("Foreign harness live transcript visibility", () => {
             passive as never,
             {
                 onDefaultModelChanged: subscribe,
+                onMcpConfigurationStatusChanged: subscribe,
                 onForeignAgentModelsChanged: subscribe,
                 onProviderServiceTiersChanged: subscribe,
                 configuration: {

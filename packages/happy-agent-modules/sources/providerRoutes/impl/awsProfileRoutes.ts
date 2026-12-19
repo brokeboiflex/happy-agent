@@ -1,6 +1,6 @@
-import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
+import { readRegularFile } from "../../utils/readRegularFile.js";
 import type { DetectedRoute } from "./DetectedRoute.js";
 import { homeOf, providerIdFrom, type RouteMachine } from "./RouteMachine.js";
 
@@ -81,8 +81,12 @@ export async function awsProfileRoutes(
 export async function readProfiles(path: string): Promise<AwsProfile[]> {
     let text: string;
     try {
-        if ((await stat(path)).size > MAX_CONFIG_BYTES) return [];
-        text = await readFile(path, "utf8");
+        // Only a regular file, read within the bound: a FIFO or a link to a device there passes a
+        // size check of the path and would hold the detection or be read without end. Only
+        // profile names and regions are taken from it, so a stray byte in a comment costs nothing.
+        const read = await readRegularFile(path, MAX_CONFIG_BYTES, "refuse");
+        if (read.state !== "read") return [];
+        text = read.bytes.toString("utf8");
     } catch {
         return [];
     }

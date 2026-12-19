@@ -300,6 +300,13 @@ export async function startHappyAgentRuntime(
         // Starter files are a convenience; a read-only home must not keep the daemon down.
         ctx.log.warn("Could not create the user's starter configuration files.", {}, error);
     }
+    try {
+        // Before any module reads MCP servers, instructions, or skill folders, so the first agent
+        // already has what Claude Code and Codex are configured with.
+        await config.syncImports(ctx.named("config-imports"));
+    } catch (error: unknown) {
+        ctx.log.warn("Could not read the Claude Code and Codex configuration.", {}, error);
+    }
     const shutdownTasks = new Map<string, RuntimeShutdownTask>();
     const registerShutdown = (name: string, handler: ShutdownHandler): RuntimeShutdownTask =>
         registerRuntimeShutdownTask(coordinator, shutdownTasks, name, handler);

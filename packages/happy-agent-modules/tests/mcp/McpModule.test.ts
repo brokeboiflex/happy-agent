@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createRootContext, type Context } from "@steve.kite/stdlib";
+import { createRootContext, withLogger, type Context, type LogContext } from "@steve.kite/stdlib";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ComputeModule } from "../../sources/compute/index.js";
@@ -532,6 +532,40 @@ describe("McpModule production discovery", () => {
         }
     });
 
+    it("loads the user-wide catalog at a later turn when its first load failed, with no sync", async () => {
+        const root = await temporaryRoot();
+        const own = join(
+            process.platform === "darwin" ? "Happy/Config" : "happy/config",
+            "mcp.toml",
+        );
+        const ownServers = '[mcp_servers.own]\ncommand = "own"\nenabled = false\n';
+        await write(root, own, ownServers);
+        const config = await ConfigModule.load(join(root, ".happy"));
+        // The person is mid-edit when MCP first reads the file at start.
+        await write(root, own, "[mcp_servers.half\n");
+        const module = mcpModule(
+            config,
+            new UserInputModule(new PresenceModule(config)),
+            new WorkspaceEvents().module,
+        );
+        try {
+            const hooks = await resolveModuleHooks(ctx, module);
+            await expect.poll(() => config.mcpConfigurationStatus().mcpServers).toEqual({});
+            expect((await module.listServerPage(ctx, "agent-a")).servers).toEqual([]);
+
+            // The file is fixed. Nobody syncs, reloads, or configures a server; an agent works.
+            await write(root, own, ownServers);
+            await hooks.tools!(ctx, scope());
+
+            await expect
+                .poll(async () => (await module.listServerPage(ctx, "agent-a")).servers)
+                .toEqual([{ name: "own", status: "disabled", toolCount: 0 }]);
+            expect(Object.keys(config.mcpConfigurationStatus().mcpServers)).toEqual(["own"]);
+        } finally {
+            await module.close();
+        }
+    });
+
     it("does not let a queued workspace reload resurrect an archived catalog", async () => {
         const root = await temporaryRoot();
         const workspace = join(root, "workspace-race");
@@ -613,6 +647,266 @@ describe("McpModule production discovery", () => {
                 )
                 .toMatch(/^\d+$/u);
             expect(await processId(module, "agent-a", "docs")).not.toBe(first);
+        } finally {
+            await module.close();
+        }
+    });
+
+    it("has the servers a sync imports in place when the sync answers", async () => {
+        const root = await temporaryRoot();
+        await write(
+            root,
+            ".codex/config.toml",
+            '[mcp_servers.imported]\ncommand = "imported"\nenabled = false\n',
+        );
+        const config = await ConfigModule.load(join(root, ".happy"), {
+            environment: { HOME: root },
+        });
+        await config.syncImports(ctx);
+        const module = mcpModule(
+            config,
+            new UserInputModule(new PresenceModule(config)),
+            new WorkspaceEvents().module,
+        );
+        try {
+            await resolveModuleHooks(ctx, module);
+            await expect
+                .poll(async () => (await module.listServerPage(ctx, "agent-a")).servers)
+                .toEqual([{ name: "imported", status: "disabled", toolCount: 0 }]);
+
+            await write(root, ".codex/config.toml", "");
+            await config.syncImports(ctx);
+
+            // A turn starting now must not be offered the server the sync removed.
+            expect((await module.listServerPage(ctx, "agent-a")).servers).toEqual([]);
+        } finally {
+            await module.close();
+        }
+    });
+
+    it("drops a server a sync removed once a reload that failed can succeed", async () => {
+        const root = await temporaryRoot();
+        await write(
+            root,
+            ".codex/config.toml",
+            '[mcp_servers.imported]\ncommand = "imported"\nenabled = false\n',
+        );
+        const config = await ConfigModule.load(join(root, ".happy"), {
+            environment: { HOME: root },
+        });
+        await config.syncImports(ctx);
+        const module = mcpModule(
+            config,
+            new UserInputModule(new PresenceModule(config)),
+            new WorkspaceEvents().module,
+        );
+        const own = join(
+            process.platform === "darwin" ? "Happy/Config" : "happy/config",
+            "mcp.toml",
+        );
+        try {
+            await resolveModuleHooks(ctx, module);
+            await expect
+                .poll(async () => (await module.listServerPage(ctx, "agent-a")).servers)
+                .toEqual([{ name: "imported", status: "disabled", toolCount: 0 }]);
+
+            // Happy Agent's own mcp.toml is mid-edit when the sync removes the server, so the
+            // sync says MCP could not load the change, naming that file.
+            await write(root, own, "[mcp_servers.half\n");
+            await write(root, ".codex/config.toml", "");
+            expect((await config.syncImports(ctx)).status.applyError).toBe(
+                `Hermit couldn't load the imported MCP servers because its own MCP settings file ${config.userMcpConfigLocation()} is invalid. It will try again at the next sync.`,
+            );
+            await write(root, own, "");
+            const fixed = await config.syncImports(ctx);
+
+            expect(fixed.changed).toBe(true);
+            expect(fixed.status.applyError).toBeNull();
+            expect((await module.listServerPage(ctx, "agent-a")).servers).toEqual([]);
+        } finally {
+            await module.close();
+        }
+    });
+
+    it("clears the import status's error once a reload loads the servers a sync could not", async () => {
+        const root = await temporaryRoot();
+        await write(
+            root,
+            ".codex/config.toml",
+            '[mcp_servers.imported]\ncommand = "imported"\nenabled = false\n',
+        );
+        const config = await ConfigModule.load(join(root, ".happy"), {
+            environment: { HOME: root },
+        });
+        await config.syncImports(ctx);
+        const module = mcpModule(
+            config,
+            new UserInputModule(new PresenceModule(config)),
+            new WorkspaceEvents().module,
+        );
+        const own = join(
+            process.platform === "darwin" ? "Happy/Config" : "happy/config",
+            "mcp.toml",
+        );
+        try {
+            await resolveModuleHooks(ctx, module);
+            await expect
+                .poll(async () => (await module.listServerPage(ctx, "agent-a")).servers)
+                .toEqual([{ name: "imported", status: "disabled", toolCount: 0 }]);
+
+            // Happy Agent's own mcp.toml is mid-edit when a sync adds a server: MCP keeps what it
+            // had, and the configuration shows that.
+            await write(root, own, "[mcp_servers.half\n");
+            await write(
+                root,
+                ".codex/config.toml",
+                '[mcp_servers.imported]\ncommand = "imported"\nenabled = false\n[mcp_servers.added]\ncommand = "added"\nenabled = false\n',
+            );
+            expect((await config.syncImports(ctx)).status.applyError).not.toBeNull();
+            expect(Object.keys(config.mcpConfigurationStatus().mcpServers)).toEqual(["imported"]);
+
+            // The file is fixed and MCP is reloaded without another sync.
+            await write(root, own, "");
+            await module.reload(ctx);
+
+            expect((await module.listServerPage(ctx, "agent-a")).servers).toEqual([
+                { name: "added", status: "disabled", toolCount: 0 },
+                { name: "imported", status: "disabled", toolCount: 0 },
+            ]);
+            expect(config.importsStatus()?.applyError).toBeNull();
+            expect(Object.keys(config.mcpConfigurationStatus().mcpServers)).toEqual([
+                "imported",
+                "added",
+            ]);
+        } finally {
+            await module.close();
+        }
+    });
+
+    it("keeps the text of a broken mcp.toml out of the log and of what agents are told", async () => {
+        const root = await temporaryRoot();
+        const folder = join(root, "workspace-secret");
+        const own = join(
+            process.platform === "darwin" ? "Happy/Config" : "happy/config",
+            "mcp.toml",
+        );
+        await write(root, own, "");
+        await write(root, "workspace-secret/mcp.toml", tokenAboveTypo);
+        const config = await ConfigModule.load(join(root, ".happy"));
+        const module = mcpModule(
+            config,
+            new UserInputModule(new PresenceModule(config)),
+            new WorkspaceEvents().module,
+        );
+        const agents = new McpAgents({ agent: folder });
+        const [logCtx, lines] = capturingLog();
+        const folderFile = join(folder, "mcp.toml");
+        try {
+            const hooks = await resolveModuleHooks(logCtx, module, agents.ref);
+            hooks.agentRestored?.(logCtx, systemScope(agents), lifecycleAgent("agent"));
+
+            // The log says which file failed and where its mistake is, never what it says.
+            await expect.poll(() => lines.join("\n")).toContain(folderFile);
+            expect(lines.join("\n")).toContain("is not valid TOML at line 4, column 2");
+
+            // So do the tools that read the folder's file, whose errors reach the agent.
+            const tools = await hooks.tools!(logCtx, scope("agent"));
+            const configure = tools.find((tool) => tool.name === "configure_mcp_server")!;
+            const reload = tools.find((tool) => tool.name === "reload_mcp_servers")!;
+            const folderFailures = [
+                await configure
+                    .execute(
+                        logCtx,
+                        { action: "set", name: "docs", scope: "folder", server: stdio("docs") },
+                        undefined as never,
+                    )
+                    .catch((error: unknown) => error),
+                await reload.execute(logCtx, {}, undefined as never).catch((error) => error),
+            ];
+            for (const failure of folderFailures) {
+                expect(failure).toBeInstanceOf(Error);
+                expect((failure as Error).message).toBe(
+                    `The folder's MCP settings file ${folderFile} is not valid TOML at line 4, column 2.`,
+                );
+            }
+            await module.reload(logCtx);
+
+            // Happy Agent's own file breaks the same way while an agent configures a server.
+            await write(root, own, tokenAboveTypo);
+            const userFailure = await configure
+                .execute(
+                    logCtx,
+                    { action: "set", name: "docs", server: stdio("docs") },
+                    undefined as never,
+                )
+                .catch((error: unknown) => error);
+            expect(userFailure).toBeInstanceOf(Error);
+            expect((userFailure as Error).message).toBe(
+                `Happy Agent's MCP settings file ${join(root, own)} is not valid TOML at line 4, column 2.`,
+            );
+
+            for (const failure of [...folderFailures, userFailure]) {
+                expect(written(failure)).not.toContain("sk-secret-in-the-file");
+            }
+            expect(lines.join("\n")).not.toContain("sk-secret-in-the-file");
+        } finally {
+            await module.close();
+        }
+    });
+
+    it("loads the user-wide servers at a later sync when its first load at start failed", async () => {
+        const root = await temporaryRoot();
+        const own = join(
+            process.platform === "darwin" ? "Happy/Config" : "happy/config",
+            "mcp.toml",
+        );
+        const ownServers = '[mcp_servers.own]\ncommand = "own"\nenabled = false\n';
+        await write(root, own, ownServers);
+        await write(
+            root,
+            ".codex/config.toml",
+            '[mcp_servers.imported]\ncommand = "imported"\nenabled = false\n',
+        );
+        const config = await ConfigModule.load(join(root, ".happy"), {
+            environment: { HOME: root },
+        });
+        // The daemon reads the imports when it starts, before any module exists.
+        await config.syncImports(ctx);
+        // The person is mid-edit when MCP reads Happy Agent's own file a moment later.
+        await write(root, own, "[mcp_servers.half\n");
+        const module = mcpModule(
+            config,
+            new UserInputModule(new PresenceModule(config)),
+            new WorkspaceEvents().module,
+        );
+        try {
+            await resolveModuleHooks(ctx, module);
+
+            // While it lasts, agents have no user-wide servers, and the status says so and why,
+            // and that MCP tries again by itself, as well as at the next sync.
+            await expect
+                .poll(() => config.importsStatus()?.applyError)
+                .toBe(
+                    `Hermit couldn't load the imported MCP servers because its own MCP settings file ${config.userMcpConfigLocation()} is invalid. It will try again when an agent next takes a turn, and at the next sync.`,
+                );
+            expect(config.mcpConfigurationStatus().mcpServers).toEqual({});
+            expect((await module.listServerPage(ctx, "agent-a")).servers).toEqual([]);
+
+            // The file is back as it was, and Claude Code's and Codex's files never changed.
+            await write(root, own, ownServers);
+            const fixed = await config.syncImports(ctx);
+
+            expect(fixed.changed).toBe(true);
+            expect(fixed.status.applyError).toBeNull();
+            expect((await module.listServerPage(ctx, "agent-a")).servers).toEqual([
+                { name: "imported", status: "disabled", toolCount: 0 },
+                { name: "own", status: "disabled", toolCount: 0 },
+            ]);
+            expect(Object.keys(config.mcpConfigurationStatus().mcpServers)).toEqual([
+                "own",
+                "imported",
+            ]);
+            expect((await config.syncImports(ctx)).changed).toBe(false);
         } finally {
             await module.close();
         }
@@ -728,6 +1022,52 @@ function serverToml(name: string, server: ReturnType<typeof stdio>): string {
         `tool_timeout_sec = ${String(server.toolTimeoutMs / 1_000)}`,
         "",
     ].join("\n");
+}
+
+/** A typo right below a token: the TOML parser quotes the lines around its mistake. */
+const tokenAboveTypo = [
+    "[mcp_servers.remote]",
+    'url = "https://remote.example/mcp"',
+    'bearer_token = "sk-secret-in-the-file"',
+    "[mcp_servers.half",
+    "",
+].join("\n");
+
+/** A context whose log records are kept, each as everything a logger could write from it. */
+function capturingLog(): [Context, string[]] {
+    const lines: string[] = [];
+    const record = (context: LogContext, ...args: unknown[]) => {
+        lines.push([written(context), ...args.map((arg) => written(arg))].join(" "));
+    };
+    return [
+        withLogger(ctx, {
+            trace: record,
+            debug: record,
+            info: record,
+            warn: record,
+            error: record,
+            fatal: record,
+        }),
+        lines,
+    ];
+}
+
+/** A value as a logger could write it: an error with its stack, own fields, and causes. */
+function written(value: unknown, depth = 0): string {
+    if (value instanceof Error) {
+        return [
+            value.stack ?? "",
+            value.message,
+            JSON.stringify({ ...value }),
+            depth < 8 ? written(value.cause, depth + 1) : "",
+        ].join("\n");
+    }
+    if (typeof value === "string") return value;
+    try {
+        return JSON.stringify(value) ?? String(value);
+    } catch {
+        return String(value);
+    }
 }
 
 async function temporaryRoot(): Promise<string> {

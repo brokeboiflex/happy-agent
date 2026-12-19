@@ -13,7 +13,9 @@ write.
 ## Detection never runs inference
 
 Detection only discovers. It reads local files and the daemon's own process environment and reuses
-the provider CLI checks. It never runs a shell or any other program, never calls a vendor's or a
+the provider CLI checks. Other tools' files are read with `utils/readRegularFile`: opened without
+blocking, only when they are regular files, and within each detector's byte bound, so a FIFO or a
+link to a device at one of those paths reads as no file. It never runs a shell or any other program, never calls a vendor's or a
 cloud's API, and never reads the keychain. The only network requests are `GET /v1/models` on
 `127.0.0.1`, at a port a detected program's configuration names or at LM Studio's and Ollama's
 default ports, each bounded to 1.5 seconds.

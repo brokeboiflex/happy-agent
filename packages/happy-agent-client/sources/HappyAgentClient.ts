@@ -238,6 +238,7 @@ import type {
     StartCloudAuthorizationRequest,
 } from "./protocol/cloud.js";
 import type {
+    ConfigImportsSyncResponse,
     ConfigPatch,
     ConfigResponse,
     DrainRequest,
@@ -1154,6 +1155,19 @@ export class HappyAgentClient {
             method: "PUT",
             path: "v0/config/instructions",
             json: { instructions },
+            signal: options.signal,
+        });
+    }
+
+    /**
+     * `POST /v0/config/imports/sync` — reads the daemon machine's Claude Code and Codex files
+     * again and answers with what was imported. Protocol 39 or newer; an older daemon answers
+     * `404`. In team mode only the owner may sync (`403` otherwise).
+     */
+    async syncConfigImports(options: RequestOptions = {}): Promise<ConfigImportsSyncResponse> {
+        return await this.#json({
+            method: "POST",
+            path: "v0/config/imports/sync",
             signal: options.signal,
         });
     }

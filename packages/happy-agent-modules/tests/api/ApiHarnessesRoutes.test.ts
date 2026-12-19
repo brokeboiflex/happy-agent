@@ -2481,6 +2481,7 @@ describe("API harnesses routes and SSE events", () => {
             {
                 // 1 config
                 onDefaultModelChanged: subscribe,
+                onMcpConfigurationStatusChanged: subscribe,
                 onForeignAgentModelsChanged: subscribe,
                 onProviderServiceTiersChanged: subscribe,
                 configuration: {
@@ -2652,6 +2653,7 @@ describe("API harnesses routes and SSE events", () => {
             passive,
             {
                 onDefaultModelChanged: subscribe,
+                onMcpConfigurationStatusChanged: subscribe,
                 onForeignAgentModelsChanged: subscribe,
                 onProviderServiceTiersChanged: subscribe,
                 configuration: {

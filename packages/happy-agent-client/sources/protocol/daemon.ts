@@ -24,10 +24,11 @@ import { providerCredentialSchema } from "./providerSignIn.js";
  * require protocol 30 or newer. Protocol 35 also covers passive historical message payloads.
  * A forced usage refresh with typed skip reasons requires protocol 36 or newer, and renaming an
  * agent requires protocol 37 or newer. Steering a queued message, the agent's `queueHeld`, and a
- * stop that takes up the queued messages require protocol 38 or newer.
+ * stop that takes up the queued messages require protocol 38 or newer. Syncing
+ * configuration imported from Claude Code and Codex requires protocol 39 or newer.
  * Global skill management is additive and detected through its catalog endpoint.
  */
-export const HAPPY_AGENT_PROTOCOL_VERSION = 38;
+export const HAPPY_AGENT_PROTOCOL_VERSION = 39;
 
 /** The oldest additive protocol supported for existing capabilities. */
 export const HAPPY_AGENT_MIN_PROTOCOL_VERSION = 22;
@@ -310,12 +311,97 @@ export const configFeaturesSchema = Type.Object({
 });
 export type ConfigFeatures = Static<typeof configFeaturesSchema>;
 
+/**
+ * Which configuration defines an MCP server: Happy Agent's own, or Claude Code's or Codex's,
+ * imported on protocol 39 or newer.
+ */
+export const mcpServerOriginSchema = Type.Union([
+    Type.Literal("hermit"),
+    Type.Literal("claude_code"),
+    Type.Literal("codex"),
+]);
+export type McpServerOrigin = Static<typeof mcpServerOriginSchema>;
+
 /** A configured MCP server, stripped of everything private. */
 export const mcpServerConfigSchema = Type.Object({
     enabled: Type.Boolean(),
+    /** Protocol 39 or newer. Absent means `"hermit"`. */
+    origin: Type.Optional(mcpServerOriginSchema),
     transport: Type.Union([Type.Literal("stdio"), Type.Literal("http")]),
 });
 export type McpServerConfig = Static<typeof mcpServerConfigSchema>;
+
+/** A tool whose user-level configuration the daemon imports, protocol 39 or newer. */
+export const configImportSourceSchema = Type.Union([
+    Type.Literal("claude_code"),
+    Type.Literal("codex"),
+]);
+export type ConfigImportSource = Static<typeof configImportSourceSchema>;
+
+/** One item a source has that was not imported. */
+export const configImportSkippedSchema = Type.Object({
+    kind: Type.Union([
+        Type.Literal("mcpServer"),
+        Type.Literal("skill"),
+        Type.Literal("instructions"),
+    ]),
+    /** The server name, the skill name, or the instructions file name. */
+    name: Type.String(),
+    /** The source that provides the name first, or `"unsupported"`. */
+    because: Type.Union([
+        Type.Literal("hermit"),
+        Type.Literal("claude_code"),
+        Type.Literal("unsupported"),
+    ]),
+});
+export type ConfigImportSkipped = Static<typeof configImportSkippedSchema>;
+
+/** What was imported from one source. A source that is not `found` imports nothing. */
+export const configImportSourceStatusSchema = Type.Object({
+    source: configImportSourceSchema,
+    /** Whether any of the source's files exists. */
+    found: Type.Boolean(),
+    /** How many of its MCP servers were imported, disabled ones included. */
+    mcpServers: Type.Integer({ minimum: 0 }),
+    /** Whether its instructions file was imported. */
+    instructions: Type.Boolean(),
+    /** Directories containing a `SKILL.md` in its skill folder, before precedence. */
+    skills: Type.Integer({ minimum: 0 }),
+    /**
+     * How many of those skills agents are offered: each skill name in the folder that no earlier
+     * source provides, counted once. When the folder could not be counted completely, the count
+     * of what was read, and the source reports an `error`. Optional; absent means unknown.
+     */
+    skillsImported: Type.Optional(Type.Integer({ minimum: 0 })),
+    /** What was left out, at most 200 entries. */
+    skipped: Type.Array(configImportSkippedSchema, { maxItems: 200 }),
+    /** Why a file of the source that exists could not be read or parsed; `null` otherwise. */
+    error: Nullable(Type.String()),
+});
+export type ConfigImportSourceStatus = Static<typeof configImportSourceStatusSchema>;
+
+/**
+ * Configuration imported from Claude Code and Codex, protocol 39 or newer: `GET /v0/config`
+ * `imports`. Absent means nothing was imported.
+ */
+export const configImportsSchema = Type.Object({
+    /** When the files were last read. */
+    syncedAt: timestampSchema,
+    /**
+     * Why Happy Agent could not put what the files changed into use, such as MCP servers it could
+     * not reload because its own `mcp.toml` is invalid, as human-readable English; `null`
+     * otherwise. Agents keep the configuration they had, every later sync tries again, and it
+     * returns to `null` once one succeeds. Optional; absent means `null`.
+     */
+    applyError: Type.Optional(Nullable(Type.String())),
+    /** Always both sources, `claude_code` first. */
+    sources: Type.Array(configImportSourceStatusSchema),
+});
+export type ConfigImports = Static<typeof configImportsSchema>;
+
+/** `POST /v0/config/imports/sync`, protocol 39 or newer — the status after reading the files. */
+export const configImportsSyncResponseSchema = Type.Object({ imports: configImportsSchema });
+export type ConfigImportsSyncResponse = Static<typeof configImportsSyncResponseSchema>;
 
 /** The sandbox network policy. */
 export const networkConfigSchema = Type.Object({
@@ -645,6 +731,8 @@ export const daemonConfigSchema = Type.Object({
     node: Type.Optional(nodeConfigSchema),
     defaults: configDefaultsSchema,
     features: configFeaturesSchema,
+    /** What was imported from Claude Code and Codex; protocol 39 or newer. */
+    imports: Type.Optional(configImportsSchema),
     mcpServers: Type.Record(Type.String(), mcpServerConfigSchema),
     /** Every model the daemon knows, keyed by model ID. */
     models: Type.Record(Type.String(), modelDefinitionSchema),

@@ -9,17 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createId } from "@paralleldrive/cuid2";
 import { normalizePublicApiUrl } from "./PublicApiConfig.js";
-import {
-    chmod,
-    mkdir,
-    open,
-    readdir,
-    readFile,
-    rename,
-    rm,
-    stat,
-    writeFile,
-} from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import {
     delimiter,
@@ -75,7 +65,14 @@ import {
 import { parse, stringify, TomlDate, type TomlTable, type TomlValue } from "smol-toml";
 
 import { getManagedProjectsDirectory } from "../impl/managedProjectsDirectory.js";
+import { readComputeRegularFile } from "../utils/readComputeRegularFile.js";
+import { readRegularFile, type RegularFileRead } from "../utils/readRegularFile.js";
 import { normalizeClaudeSetupToken } from "./ClaudeSetupToken.js";
+import {
+    ConfigurationFileError,
+    invalidConfigurationFile,
+    unreadableConfigurationFile,
+} from "./impl/ConfigurationFileError.js";
 import type { ProviderCredentialSource } from "./ProviderCredentialSource.js";
 import type { ProviderLoginChange } from "./ProviderLoginChange.js";
 import type {
@@ -223,11 +220,38 @@ import {
 import {
     connectionIdSchema,
     nodeNameSchema,
+    type ConfigImports as ConfigImportsStatus,
     type LiveCredential,
+    type McpServerConfig as McpServerStatus,
+    type McpServerOrigin,
     type MessageFailureProvider,
     type ServiceTierOption,
 } from "@slopus/happy-agent-client";
 import { resolveDefaultNodeName } from "./impl/resolveDefaultNodeName.js";
+import {
+    configImportsApplyCauses,
+    configImportsApplyError,
+    loggableApplyFailure,
+    type ConfigImportsApplyCause,
+    type ConfigImportsApplyFailure,
+    type ConfigImportsListenerKind,
+} from "./impl/configImportsApplyError.js";
+import { configImportsKey, mcpServersKey, skillDirectoriesKey } from "./impl/configImportsKeys.js";
+import { configImportsStatus } from "./impl/configImportsStatus.js";
+import {
+    McpConfigurationFileError,
+    type McpConfigurationFileScope,
+} from "./impl/McpConfigurationFileError.js";
+import {
+    mergeImportedMcpServers,
+    type MergedMcpServers,
+    type UserMcpSources,
+} from "./impl/mergeImportedMcpServers.js";
+import {
+    readConfigImports,
+    type ConfigImports,
+    type ImportedInstructions,
+} from "./impl/readConfigImports.js";
 import { nativeAccountIdentityMigrations } from "./persistence/nativeAccountIdentity.js";
 import {
     mergePeerMessagingConfig,
@@ -1150,6 +1174,38 @@ const providerSchema = Type.Union([
     providerSchemas.smart,
 ]);
 
+/**
+ * Where an imported stdio MCP server came from, and what its tool hands it when it starts it.
+ * Absent on a server of Happy Agent's own configuration. Codex's `envVars` are variable names,
+ * read where the server starts, never values read on the daemon's machine.
+ */
+const importedStdioMcpServerSchema = Type.Union([
+    Type.Object({ source: Type.Literal("claude_code") }, { additionalProperties: false }),
+    Type.Object(
+        { source: Type.Literal("codex"), envVars: Type.Optional(boundedStringArraySchema) },
+        { additionalProperties: false },
+    ),
+]);
+
+/**
+ * Where an imported HTTP MCP server came from. Codex's `envHttpHeaders` names, for each header,
+ * the variable its value is read from when the daemon connects.
+ */
+const importedHttpMcpServerSchema = Type.Union([
+    Type.Object({ source: Type.Literal("claude_code") }, { additionalProperties: false }),
+    Type.Object(
+        {
+            source: Type.Literal("codex"),
+            envHttpHeaders: Type.Optional(
+                Type.Record(configStringSchema, configStringSchema, {
+                    maxProperties: MAX_CONFIG_TABLE_ENTRIES,
+                }),
+            ),
+        },
+        { additionalProperties: false },
+    ),
+]);
+
 const resolvedValuesSchema = Type.Object(
     {
         profile: Type.Optional(profileBootstrapSchema),
@@ -1340,6 +1396,7 @@ const resolvedValuesSchema = Type.Object(
                                 maxProperties: MAX_CONFIG_TABLE_ENTRIES,
                             }),
                         ),
+                        imported: Type.Optional(importedStdioMcpServerSchema),
                         startupTimeoutMs: Type.Optional(
                             Type.Integer({ minimum: 1, maximum: MAX_MCP_TIMEOUT_SECONDS * 1_000 }),
                         ),
@@ -1361,6 +1418,7 @@ const resolvedValuesSchema = Type.Object(
                                 maxProperties: MAX_CONFIG_TABLE_ENTRIES,
                             }),
                         ),
+                        imported: Type.Optional(importedHttpMcpServerSchema),
                         oauthClientIdEnvVar: Type.Optional(configStringSchema),
                         oauthClientSecretEnvVar: Type.Optional(configStringSchema),
                         oauthScopes: Type.Optional(boundedStringArraySchema),
@@ -1643,6 +1701,25 @@ export type HappyAgentConfigurationPaths = Readonly<
     Static<typeof happyAgentConfigurationPathsSchema>
 >;
 export type HappyAgentConfigValues = Readonly<Static<typeof happyAgentConfigValuesSchema>>;
+/**
+ * Who reads the import status: the installation's owner, who may see paths on the daemon's
+ * machine, or another team member, who may not.
+ */
+export type ConfigImportsAudience = "owner" | "member";
+/** A sync of the imports while it tells its listeners; see `ConfigModule.syncImports`. */
+interface StagedImportsSync {
+    readonly own: HappyAgentConfigValues["mcpServers"];
+    readonly imports: ConfigImports;
+    /** What the MCP module put in place meanwhile, published with the sync. */
+    mcpInUse: UserMcpSources | undefined;
+    /** Why the MCP module last could not put servers in place meanwhile, recorded with the sync. */
+    mcpFailure: ConfigImportsApplyFailure | undefined;
+}
+/** No user-wide MCP servers, which is what agents have when MCP's first load failed. */
+const NO_USER_MCP_SOURCES: UserMcpSources = {
+    own: Object.freeze({}) as HappyAgentConfigValues["mcpServers"],
+    imports: undefined,
+};
 export type HappyAgentConfigSource = Readonly<Static<typeof happyAgentConfigSourceSchema>>;
 export type HappyAgentConfiguration = Readonly<Static<typeof happyAgentConfigurationSchema>>;
 type PartialValues = Static<typeof partialValuesSchema>;
@@ -2024,7 +2101,53 @@ export class ConfigModule implements AgentModule {
     readonly #providerEnabled = new Map<string, boolean>();
     readonly #mcpLock: AsyncLock = asyncLock({ reentry: "allow" });
     readonly #runtimeLock: AsyncLock = asyncLock({ reentry: "allow" });
-    #mcpServers: HappyAgentConfigValues["mcpServers"];
+    readonly #importsLock: AsyncLock = asyncLock({ reentry: "allow" });
+    /**
+     * The user-wide MCP servers agents have: Happy Agent's own catalog and the imports the MCP
+     * module last put into use together, or a sync gave every listener when nothing reloads MCP,
+     * or none once MCP's first load failed.
+     * {@link mcpServers} and the servers `GET /v0/config` shows are these, so neither ever lists a
+     * server agents do not have.
+     */
+    #mcpInUse: UserMcpSources;
+    /**
+     * What the last finished sync read from Claude Code and Codex, kept in memory only, with why
+     * its listeners could not put its change into use. The import status reports this one, so it
+     * is never half one sync's and half another's.
+     */
+    #imports:
+        | {
+              readonly imports: ConfigImports;
+              readonly applyCauses: readonly ConfigImportsApplyCause[];
+          }
+        | undefined;
+    /**
+     * A running sync, from when it starts telling its listeners until it finishes: Happy Agent's
+     * own servers and the imports it read, which agents and the listeners are given, and what the
+     * MCP module put into use meanwhile. It is published whole when the sync finishes, so until
+     * then the status and the servers in use stay the last finished sync's.
+     */
+    #staged: StagedImportsSync | undefined;
+    /** Own catalogs merged with imports, for the few combinations read at one time. */
+    #mergedMcpServers: readonly {
+        readonly sources: UserMcpSources;
+        readonly merged: MergedMcpServers;
+    }[] = [];
+    readonly #importedMcpServersListeners = new Set<(ctx: Context) => Promise<void> | void>();
+    readonly #importedSkillsListeners = new Set<(ctx: Context) => Promise<void> | void>();
+    readonly #mcpConfigurationStatusListeners = new Set<() => void>();
+    /**
+     * Whether a sync has to tell the skill listeners about a change and has not yet told every one
+     * of them, so a listener that failed hears it again at the next sync even when the files are
+     * unchanged. The MCP listeners need no such mark: they are owed whatever differs from the
+     * servers in use.
+     */
+    #undeliveredSkills = false;
+    /**
+     * Whether the MCP module has put user-wide servers in place since the daemon started. Until
+     * it has, the servers in use are the ones it is about to load, unless it fails to.
+     */
+    #mcpHasApplied = false;
     #runtimeValues: PartialValues;
     /** The default model chosen while running, kept in the runtime configuration's `[defaults]`. */
     #liveDefault: { providerId: string; modelId: string; effort: string } | undefined;
@@ -2448,7 +2571,7 @@ export class ConfigModule implements AgentModule {
         userPeerMessaging: PeerMessagingConfig | undefined,
     ) {
         this.#configuration = configuration;
-        this.#mcpServers = configuration.values.mcpServers;
+        this.#mcpInUse = { own: configuration.values.mcpServers, imports: undefined };
         this.#runtimeValues = structuredClone(runtimeValues);
         // A default model chosen while running is kept in the generated runtime configuration.
         const chosen = runtimeValues.defaults;
@@ -5022,8 +5145,16 @@ export class ConfigModule implements AgentModule {
         return getManagedWorkspacesDirectory({}, home, platform);
     }
 
+    /**
+     * A variable of the daemon's environment, or undefined. Only a variable counts: a name such as
+     * `toString` is a property every object inherits, not one of its variables.
+     */
     #environmentValue(name: string): string | undefined {
-        return Object.hasOwn(this.#environment, name) ? this.#environment[name] : process.env[name];
+        const environment = Object.hasOwn(this.#environment, name)
+            ? this.#environment
+            : process.env;
+        const value = Object.hasOwn(environment, name) ? environment[name] : undefined;
+        return typeof value === "string" ? value : undefined;
     }
 
     /**
@@ -5046,37 +5177,183 @@ export class ConfigModule implements AgentModule {
             : path;
     }
 
-    /** Read the Happy-owned MCP catalog fresh so an online reload sees edits immediately. */
+    /**
+     * The user-wide MCP servers to load: the Happy-owned catalog, read fresh so an online reload
+     * sees edits immediately, with the servers imported from Claude Code and Codex added under
+     * it, as the last sync read them, or a running sync once it tells its listeners. Throws a
+     * {@link McpConfigurationFileError} when the Happy-owned file cannot be read or is invalid,
+     * which the import status names when it is why imported servers were not loaded. Reading
+     * them puts nothing into use; {@link applyMcpServers} does.
+     */
     async readMcpServers(): Promise<HappyAgentConfigValues["mcpServers"]> {
-        const servers = await readMcpConfigurationFile(this.configuration.paths.mcpConfigPath);
-        this.#mcpServers = servers;
-        return servers;
+        return this.#merged(await this.#readMcpServerSources())
+            .servers as HappyAgentConfigValues["mcpServers"];
+    }
+
+    /**
+     * Put the user-wide MCP servers into use: hand the ones {@link readMcpServers} reads to
+     * `apply`, which puts them in place, and once it resolves they are the servers in use, which
+     * {@link mcpServers} and `GET /v0/config` show. When they include what a sync read but could
+     * not put into use, the import status's `applyError` no longer says so. Outside a sync, a
+     * change of either is announced to {@link onMcpConfigurationStatusChanged} listeners; while a
+     * sync runs, it is published with the sync. The MCP module reloads its user-wide catalog
+     * through this, by whichever route, so the status follows what it has. When reading or
+     * `apply` fails, MCP keeps what it had, which is nothing before it first succeeds; the next
+     * sync tells it again whenever that differs from what the sync reads, and `applyError` says
+     * why while imported servers the last sync read are not in use.
+     */
+    async applyMcpServers<T>(
+        ctx: Context,
+        apply: (servers: HappyAgentConfigValues["mcpServers"]) => Promise<T>,
+    ): Promise<T> {
+        let sources: UserMcpSources;
+        let result: T;
+        try {
+            sources = await this.#readMcpServerSources();
+            result = await apply(
+                this.#merged(sources).servers as HappyAgentConfigValues["mcpServers"],
+            );
+        } catch (error: unknown) {
+            this.#mcpServersNotApplied(ctx, { kind: "mcpServers", error });
+            throw error;
+        }
+        this.#mcpServersApplied(ctx, sources);
+        return result;
+    }
+
+    /** Happy Agent's own `mcp.toml`, read now, and the imports agents are given now. */
+    async #readMcpServerSources(): Promise<UserMcpSources> {
+        return {
+            own: await readMcpConfigurationFile(this.configuration.paths.mcpConfigPath, "user"),
+            imports: this.#agentImports,
+        };
+    }
+
+    /** The MCP module has put `sources` in place. */
+    #mcpServersApplied(ctx: Context, sources: UserMcpSources): void {
+        this.#mcpHasApplied = true;
+        const staged = this.#staged;
+        if (staged !== undefined) {
+            staged.mcpInUse = sources;
+            return;
+        }
+        const before = this.#importsViewKey();
+        this.#mcpInUse = sources;
+        const read = this.#imports;
+        // The imported servers the last sync read are in use now, whatever kept them out before.
+        if (read !== undefined && sources.imports === read.imports) {
+            this.#imports = {
+                imports: read.imports,
+                applyCauses: read.applyCauses.filter((cause) => cause === "skills"),
+            };
+        }
+        this.#announceMcpConfigurationStatus(ctx, before);
+    }
+
+    /**
+     * The MCP module could not put the user-wide servers in place. While a sync runs, the failure
+     * is recorded when the sync publishes; otherwise now, and announced when clients see it.
+     */
+    #mcpServersNotApplied(ctx: Context, failure: ConfigImportsApplyFailure): void {
+        const staged = this.#staged;
+        if (staged !== undefined) {
+            staged.mcpFailure = failure;
+            return;
+        }
+        const before = this.#importsViewKey();
+        this.#recordMcpFailure(failure);
+        this.#announceMcpConfigurationStatus(ctx, before);
+    }
+
+    /**
+     * The MCP module keeps what it had when it cannot put servers in place: nothing, when it never
+     * put any in place, as when its first load at start fails. A sync then tells it again, since
+     * what the sync reads differs from that, even when no file changed. While imported servers the
+     * last sync read are not in use, the import status's `applyError` says this failure is why.
+     */
+    #recordMcpFailure(failure: ConfigImportsApplyFailure): void {
+        if (!this.#mcpHasApplied) this.#mcpInUse = NO_USER_MCP_SOURCES;
+        const read = this.#imports;
+        if (
+            read === undefined ||
+            mcpServersKey({ own: this.#mcpInUse.own, imports: read.imports }) ===
+                mcpServersKey(this.#mcpInUse)
+        ) {
+            return;
+        }
+        this.#imports = {
+            imports: read.imports,
+            applyCauses: [
+                ...configImportsApplyCauses([failure]),
+                ...read.applyCauses.filter((cause) => cause === "skills"),
+            ],
+        };
+    }
+
+    /** Tell the status listeners when what clients see changed since `before`. */
+    #announceMcpConfigurationStatus(ctx: Context, before: string): void {
+        if (this.#importsViewKey() === before) return;
+        for (const listener of [...this.#mcpConfigurationStatusListeners]) {
+            try {
+                listener();
+            } catch (error: unknown) {
+                ctx.log.warn("A listener of the MCP configuration status failed.", {}, error);
+            }
+        }
+    }
+
+    /** What clients are told of when it changes, as {@link configImportsKey} describes. */
+    #importsViewKey(): string {
+        return configImportsKey({
+            mcpInUse: this.#mcpInUse,
+            read: this.#imports?.imports,
+            applyCauses: this.#imports?.applyCauses ?? [],
+        });
+    }
+
+    /**
+     * Hear the user-wide MCP servers in use, or the import status's `applyError`, change outside a
+     * sync: the MCP module reloaded other servers, or put in place what a sync could not. A sync's
+     * own changes are in its `changed` answer instead.
+     */
+    onMcpConfigurationStatusChanged(listener: () => void): () => void {
+        this.#mcpConfigurationStatusListeners.add(listener);
+        return () => {
+            this.#mcpConfigurationStatusListeners.delete(listener);
+        };
     }
 
     /**
      * Read the MCP catalog owned by one workspace without merging it into machine settings, from
-     * the machine the workspace is on when that is not this one.
+     * the machine the workspace is on when that is not this one. A file that cannot be read or is
+     * invalid throws a {@link McpConfigurationFileError}, which never repeats the file's text.
      */
     async readWorkspaceMcpServers(
         workspacePath: string,
         machine?: Compute,
     ): Promise<HappyAgentConfigValues["mcpServers"]> {
         const path = this.workspaceMcpConfigPath(workspacePath);
-        if (machine === undefined) return await readMcpConfigurationFile(path);
-        let text: string;
+        if (machine === undefined) return await readMcpConfigurationFile(path, "folder");
+        let bytes: Uint8Array | undefined;
         try {
-            const bytes = await machine.fs.readFileBuffer(computePermissions("full_access"), path, {
-                maxBytes: MAX_CONFIG_FILE_BYTES,
-            });
-            text = Buffer.from(bytes).toString("utf8");
-        } catch (error) {
-            if (isMissingFile(error)) return mcpServersFromSource({ values: {} });
-            throw new Error(
-                `Could not read Happy Agent configuration '${path}'. ${error instanceof Error ? error.message : String(error)}`,
-                { cause: error },
+            // Only a regular file is read, so a FIFO there never holds MCP's reload lock.
+            bytes = await readComputeRegularFile(
+                machine.fs,
+                computePermissions("full_access"),
+                path,
+                { maxBytes: MAX_CONFIG_FILE_BYTES },
             );
+        } catch (error) {
+            throw new McpConfigurationFileError(path, error, "folder", true);
         }
-        return mcpServersFromSource(parseHappyAgentConfigToml(text));
+        if (bytes === undefined) return mcpServersFromSource({ values: {} });
+        try {
+            return mcpServersFromSource(
+                parseHappyAgentConfigToml(decodeConfigurationText(path, bytes)),
+            );
+        } catch (error: unknown) {
+            throw new McpConfigurationFileError(path, error, "folder");
+        }
     }
 
     /** The MCP catalog of a workspace or of a bot's or task's folder: `mcp.toml` at its root. */
@@ -5090,7 +5367,8 @@ export class ConfigModule implements AgentModule {
     /**
      * Canonically add, replace, or remove one server in a folder's own catalog, on the machine the
      * folder is on when that is not this one. Like the user's catalog, the file is rewritten from
-     * its parsed values, so comments in it do not survive.
+     * its parsed values, so comments in it do not survive, and an imported server is never written
+     * there.
      */
     async updateWorkspaceMcpServer(
         ctx: Context,
@@ -5100,6 +5378,9 @@ export class ConfigModule implements AgentModule {
         machine?: Compute,
     ): Promise<HappyAgentConfigValues["mcpServers"]> {
         if (name.length === 0 || name.length > 128) throw new Error("MCP server name is invalid.");
+        if (server?.imported !== undefined) {
+            throw new Error("An imported MCP server cannot be written to a folder's own catalog.");
+        }
         const path = this.workspaceMcpConfigPath(workspacePath);
         return await this.#mcpLock.runInLock(ctx, async () => {
             const current = structuredClone(
@@ -5123,20 +5404,91 @@ export class ConfigModule implements AgentModule {
         });
     }
 
-    /** The most recently loaded Happy-owned MCP catalog. */
+    /**
+     * The user-wide MCP servers in use: Happy Agent's own catalog, then the servers imported from
+     * Claude Code and Codex whose names it does not use, as the MCP module last put them in place.
+     * A change a sync read but could not put into use is not among them.
+     */
     get mcpServers(): HappyAgentConfigValues["mcpServers"] {
-        return this.#mcpServers;
+        return this.#merged(this.#mcpInUse).servers as HappyAgentConfigValues["mcpServers"];
     }
 
-    /** Canonically add, replace, or remove one server without exposing the other server values. */
+    /**
+     * Which configuration defines one of {@link mcpServers}, as the server's own `imported`
+     * marker says; Happy Agent's own by default.
+     */
+    mcpServerOrigin(name: string): McpServerOrigin {
+        const servers = this.mcpServers;
+        return (
+            (Object.hasOwn(servers, name) ? servers[name] : undefined)?.imported?.source ?? "hermit"
+        );
+    }
+
+    /**
+     * The user-wide MCP servers and the import status as a status display shows them: the servers
+     * in use, which are what agents have, and what the last finished sync read, with why it is
+     * not in use when it is not. While a sync is still putting its change into use, both are the
+     * ones it is replacing, so neither is ever half one sync's and half another's. `audience` is
+     * who reads it: another team member than the owner is told no path of the daemon's machine.
+     */
+    mcpConfigurationStatus(
+        unavailableGlobalSkills: ReadonlySet<string> = new Set(),
+        audience: ConfigImportsAudience = "owner",
+    ): {
+        readonly imports: ConfigImportsStatus | undefined;
+        readonly mcpServers: Readonly<Record<string, McpServerStatus>>;
+    } {
+        return {
+            imports: this.importsStatus(unavailableGlobalSkills, audience),
+            mcpServers: Object.fromEntries(
+                Object.entries(this.mcpServers).map(([name, server]) => [
+                    name,
+                    {
+                        enabled: server.enabled !== false,
+                        origin: server.imported?.source ?? "hermit",
+                        transport: server.transport,
+                    },
+                ]),
+            ),
+        };
+    }
+
+    /** What agents are given now: a running sync's imports once it tells its listeners. */
+    get #agentImports(): ConfigImports | undefined {
+        return this.#staged?.imports ?? this.#imports?.imports;
+    }
+
+    #merged(sources: UserMcpSources): MergedMcpServers {
+        const cached = this.#mergedMcpServers.find(
+            (entry) =>
+                entry.sources.own === sources.own && entry.sources.imports === sources.imports,
+        );
+        if (cached !== undefined) return cached.merged;
+        const merged = deepFreeze(mergeImportedMcpServers(sources.own, sources.imports));
+        this.#mergedMcpServers = [{ sources, merged }, ...this.#mergedMcpServers].slice(0, 4);
+        return merged;
+    }
+
+    /**
+     * Canonically add, replace, or remove one server of Happy Agent's own catalog without exposing
+     * the other server values, and answer the user-wide servers the next reload loads. Imported
+     * servers are never written there; one of the same name is simply outranked.
+     */
     async updateMcpServer(
         ctx: Context,
         name: string,
         server: HappyAgentConfigValues["mcpServers"][string] | undefined,
     ): Promise<HappyAgentConfigValues["mcpServers"]> {
         if (name.length === 0 || name.length > 128) throw new Error("MCP server name is invalid.");
+        if (server?.imported !== undefined) {
+            throw new Error(
+                "An imported MCP server cannot be written to Happy Agent's own catalog.",
+            );
+        }
         return await this.#mcpLock.runInLock(ctx, async () => {
-            const current = structuredClone(await this.readMcpServers()) as Record<string, unknown>;
+            const current = structuredClone(
+                await readMcpConfigurationFile(this.configuration.paths.mcpConfigPath, "user"),
+            ) as Record<string, unknown>;
             if (server === undefined) delete current[name];
             else current[name] = structuredClone(server);
             if (!Value.Check(resolvedValuesSchema.properties.mcpServers, current)) {
@@ -5146,10 +5498,247 @@ export class ConfigModule implements AgentModule {
                 this.configuration.paths.mcpConfigPath,
                 current as HappyAgentConfigValues["mcpServers"],
             );
-            const servers = deepFreeze(current) as HappyAgentConfigValues["mcpServers"];
-            this.#mcpServers = servers;
-            return servers;
+            const own = deepFreeze(current) as HappyAgentConfigValues["mcpServers"];
+            return this.#merged({ own, imports: this.#agentImports })
+                .servers as HappyAgentConfigValues["mcpServers"];
         });
+    }
+
+    /**
+     * Read the person's Claude Code and Codex configuration on this machine again and keep it in
+     * memory in place of what was read before: their MCP servers, global instructions, and skill
+     * folders. Nothing is copied into Happy Agent's own files. The daemon calls this when it
+     * starts and when a person asks for a sync. A file that cannot be read or parsed is reported
+     * in the status rather than thrown, and `changed` says whether clients should hear of it: the
+     * MCP servers in use, the imported servers, instructions, or skill folders, or the status's
+     * `applyError` changed, which unchanged files never cause.
+     *
+     * Happy Agent's own `mcp.toml` is read again first, so a server named there since it was last
+     * read outranks an imported one at once; when it cannot be read, the own servers in use are
+     * kept. The MCP listeners are told whenever the user-wide servers this gives differ from the
+     * ones in use, an edit of `mcp.toml` alone included, and the skill listeners whenever a skill
+     * folder is imported or stops being. Agents and those listeners are given the new imports at
+     * once, and the listeners are awaited before the sync resolves, and before another sync
+     * starts, so whatever agents start next is given the new configuration. A listener that fails
+     * is told again at later syncs until it succeeds; the sync itself still succeeds, since the
+     * files were read, and the status's `applyError` says what is not in use. The status and the
+     * servers in use change together in one step once the listeners are done, so until then they
+     * report the last finished sync whole. It treats the global skills in `unavailableGlobalSkills`
+     * as absent.
+     */
+    async syncImports(
+        ctx: Context,
+        unavailableGlobalSkills: ReadonlySet<string> = new Set(),
+    ): Promise<{ readonly status: ConfigImportsStatus; readonly changed: boolean }> {
+        return await this.#importsLock.runInLock(ctx, async () => {
+            const before = this.#importsViewKey();
+            const previous = this.#imports;
+            const own = (await this.#rereadOwnMcpServers(ctx)) ?? this.#mcpInUse.own;
+            const imports = deepFreeze(
+                await readConfigImports(
+                    this.#importsHome(),
+                    [this.globalSkillsRoot, ...this.globalSkillDirectories],
+                    Date.now(),
+                ),
+            );
+            const mcpOwed = mcpServersKey({ own, imports }) !== mcpServersKey(this.#mcpInUse);
+            // A skill added inside a folder imported before changes no folder, so every sync
+            // that imports one tells the mirror, which then compares the skills themselves.
+            if (
+                skillDirectoriesKey(previous?.imports) !== skillDirectoriesKey(imports) ||
+                imports.sources.some((read) => read.skillDirectory !== undefined)
+            ) {
+                this.#undeliveredSkills = true;
+            }
+            const staged: StagedImportsSync = {
+                own,
+                imports,
+                mcpInUse: undefined,
+                mcpFailure: undefined,
+            };
+            this.#staged = staged;
+            try {
+                const failures: ConfigImportsApplyFailure[] = [];
+                if (mcpOwed) {
+                    failures.push(
+                        ...(await this.#notifyImportsListeners(
+                            ctx,
+                            "mcpServers",
+                            this.#importedMcpServersListeners,
+                        )),
+                    );
+                }
+                if (this.#undeliveredSkills) {
+                    const failed = await this.#notifyImportsListeners(
+                        ctx,
+                        "skills",
+                        this.#importedSkillsListeners,
+                    );
+                    this.#undeliveredSkills = failed.length > 0;
+                    failures.push(...failed);
+                }
+                // What MCP put in place meanwhile is in use; otherwise, once every MCP listener
+                // has it, so is what this sync read, and when one failed, what was in use stays.
+                const mcpFailed = failures.some((failure) => failure.kind === "mcpServers");
+                const mcpInUse = staged.mcpInUse ?? (mcpFailed ? this.#mcpInUse : { own, imports });
+                // Every listener still owed something was told just now, so what failed now is
+                // everything that is not in use, unless MCP has the imported servers after all.
+                const applyCauses = configImportsApplyCauses(
+                    failures.filter(
+                        (failure) => failure.kind === "skills" || mcpInUse.imports !== imports,
+                    ),
+                );
+                // Published together, in the same step that ends the staging.
+                this.#mcpInUse = mcpInUse;
+                this.#imports = { imports, applyCauses };
+                if (staged.mcpFailure !== undefined) this.#recordMcpFailure(staged.mcpFailure);
+                return {
+                    status: this.importsStatus(unavailableGlobalSkills)!,
+                    changed: this.#importsViewKey() !== before,
+                };
+            } finally {
+                this.#staged = undefined;
+            }
+        });
+    }
+
+    /**
+     * Happy Agent's own `mcp.toml`, read again, or undefined when it cannot be read. The parser's
+     * message quotes the file, so only facts about the file are logged.
+     */
+    async #rereadOwnMcpServers(
+        ctx: Context,
+    ): Promise<HappyAgentConfigValues["mcpServers"] | undefined> {
+        return await this.#mcpLock.runInLock(ctx, async () => {
+            try {
+                return await readMcpConfigurationFile(
+                    this.configuration.paths.mcpConfigPath,
+                    "user",
+                );
+            } catch (error: unknown) {
+                ctx.log.warn(
+                    "Happy Agent's own MCP servers could not be read, so a sync compared imported servers with the ones in use.",
+                    {},
+                    error,
+                );
+                return undefined;
+            }
+        });
+    }
+
+    /**
+     * Tell every listener, and answer the failures of those that could not. A listener's message
+     * can quote a file, a header, or a token, so only facts about the failure are logged.
+     */
+    async #notifyImportsListeners(
+        ctx: Context,
+        kind: ConfigImportsListenerKind,
+        listeners: ReadonlySet<(ctx: Context) => Promise<void> | void>,
+    ): Promise<ConfigImportsApplyFailure[]> {
+        const failures: ConfigImportsApplyFailure[] = [];
+        for (const listener of [...listeners]) {
+            try {
+                await listener(ctx);
+            } catch (error: unknown) {
+                const failure = { kind, error };
+                failures.push(failure);
+                ctx.log.warn(
+                    "A listener of the imported configuration failed; the next sync tells it again.",
+                    loggableApplyFailure(failure),
+                );
+            }
+        }
+        return failures;
+    }
+
+    /**
+     * What the last finished sync imported, or undefined before the first one, with why its change
+     * could not be put into use, if it could not; while a sync is still putting its change into
+     * use, the one before it. Imported servers are counted against Happy Agent's own servers in
+     * use. A skill counts as Happy Agent's own, or as imported, only where agents can use it: an
+     * installed global skill whose `SKILL.md` is among `unavailableGlobalSkills`, the ones the
+     * global skills module reports disabled or broken, is passed by wherever it is found, as agent
+     * discovery passes it by. `audience` is who reads it: another team member than the owner is
+     * told no path of the daemon's machine.
+     */
+    importsStatus(
+        unavailableGlobalSkills: ReadonlySet<string> = new Set(),
+        audience: ConfigImportsAudience = "owner",
+    ): ConfigImportsStatus | undefined {
+        const published = this.#imports;
+        return published === undefined
+            ? undefined
+            : configImportsStatus(
+                  published.imports,
+                  this.#merged({ own: this.#mcpInUse.own, imports: published.imports }),
+                  unavailableGlobalSkills,
+                  configImportsApplyError(
+                      published.applyCauses,
+                      audience === "owner" ? this.userMcpConfigLocation() : undefined,
+                      // MCP's first load failed, so it has none of them and retries at a turn.
+                      this.#mcpInUse === NO_USER_MCP_SOURCES,
+                  ),
+              );
+    }
+
+    /**
+     * The one instructions file imported from Claude Code or Codex, which agents read after the
+     * global instructions document. It is what the last sync read, never this machine's file now.
+     */
+    get importedInstructions(): ImportedInstructions | undefined {
+        return this.#agentImports?.sources.find((read) => read.instructions !== undefined)
+            ?.instructions;
+    }
+
+    /**
+     * The skill folders imported from Claude Code and Codex, in that order, as absolute paths.
+     * Skill discovery scans them after the folders `[skills] directories` names and reads them
+     * live; they are not part of the global skills catalog.
+     */
+    get importedSkillDirectories(): readonly string[] {
+        return (this.#agentImports?.sources ?? []).flatMap((read) =>
+            read.skillDirectory === undefined ? [] : [read.skillDirectory],
+        );
+    }
+
+    /**
+     * Hear a sync find user-wide MCP servers that differ from the ones in use, imported or Happy
+     * Agent's own, after {@link readMcpServers} gives the new ones. The sync waits for the
+     * listener, so it should do only what the next agent needs; a listener that throws is told
+     * again at the next sync, and the import status's `applyError` says the servers could not be
+     * loaded, naming Happy Agent's own `mcp.toml` when the listener's failure is a
+     * {@link McpConfigurationFileError} from {@link readMcpServers}.
+     */
+    onImportedMcpServersChanged(listener: (ctx: Context) => Promise<void> | void): () => void {
+        this.#importedMcpServersListeners.add(listener);
+        return () => {
+            this.#importedMcpServersListeners.delete(listener);
+        };
+    }
+
+    /**
+     * Hear every sync after which the imported skills may differ: one that changes
+     * {@link importedSkillDirectories}, or that imports any folder, whose skills may have changed
+     * inside it. The sync waits for the listener, so it should do only what the next agent needs;
+     * a listener that throws is told again at the next sync, and the import status's `applyError`
+     * says the skills could not be put into use.
+     */
+    onImportedSkillsSynced(listener: (ctx: Context) => Promise<void> | void): () => void {
+        this.#importedSkillsListeners.add(listener);
+        return () => {
+            this.#importedSkillsListeners.delete(listener);
+        };
+    }
+
+    /**
+     * The home whose `.claude` and `.codex` files are imported: the daemon's own. A test process
+     * that names no home is kept off the developer's real files, like the CLI probe.
+     */
+    #importsHome(): string {
+        const configured = this.#environment.HOME?.trim();
+        if (configured !== undefined && configured.length > 0) return configured;
+        if (isIsolatedTestMachine()) return this.configuration.paths.happyHome;
+        return this.#environmentValue("HOME")?.trim() || homedir();
     }
 
     /**
@@ -5203,11 +5792,21 @@ export class ConfigModule implements AgentModule {
             readConfigSource(paths.globalConfigPath, "global"),
             readConfigSource(paths.localConfigPath, "local"),
             readConfigSource(paths.runtimeConfigPath, "runtime"),
-            readConfigSource(paths.mcpConfigPath, "global"),
+            // Its failure stops the daemon, and is shown and logged, so it never quotes the file.
+            readConfigSource(paths.mcpConfigPath, "global").catch((error: unknown) => {
+                throw new McpConfigurationFileError(paths.mcpConfigPath, error, "user");
+            }),
         ]);
         const localValues = withoutProjectMachineSettings(local.values);
         const globalValues = withoutMcpServers(global.values);
         const runtimeValues = withoutMcpServers(runtime.values);
+        try {
+            // The check every later read makes, so the daemon never starts with an `mcp.toml`
+            // that MCP's first load, and every load after it, would refuse.
+            mcpServersFromSource(mcp);
+        } catch (error: unknown) {
+            throw new McpConfigurationFileError(paths.mcpConfigPath, error, "user");
+        }
         const agyVersionCachePath = existsSync(paths.agentHome)
             ? join(paths.agentHome, "foreign-agents", "agy-version-cache.json")
             : undefined;
@@ -5562,10 +6161,19 @@ interface ReadSource {
     readonly values: PartialValues;
 }
 
+/**
+ * One `mcp.toml` on this machine, Happy Agent's own or a folder's. A file that cannot be read or is
+ * invalid throws a {@link McpConfigurationFileError}, which never repeats the file's text.
+ */
 async function readMcpConfigurationFile(
     path: string,
+    scope: McpConfigurationFileScope,
 ): Promise<HappyAgentConfigValues["mcpServers"]> {
-    return mcpServersFromSource(await readConfigSource(path, "global"));
+    try {
+        return mcpServersFromSource(await readConfigSource(path, "global"));
+    } catch (error: unknown) {
+        throw new McpConfigurationFileError(path, error, scope);
+    }
 }
 
 function mcpServersFromSource(source: {
@@ -5637,36 +6245,68 @@ function normalizeSourceValues(values: PartialValues): Record<string, unknown> {
     };
 }
 
+/**
+ * One configuration file on this machine. A file that cannot be read or is invalid throws a
+ * {@link ConfigurationFileError}, which never repeats the file's text: the TOML parser's message
+ * quotes the lines around its mistake, and these files hold provider keys and tokens.
+ */
 async function readConfigSource(path: string, _kind: ConfigSourceKind): Promise<ReadSource> {
-    let file: Awaited<ReturnType<typeof open>> | undefined;
+    const text = await readConfigFileText(path);
+    if (text === undefined) {
+        return {
+            exists: false,
+            path,
+            unknownSettings: [],
+            unknownSettingsTruncated: false,
+            values: {},
+        };
+    }
     try {
-        file = await open(path, "r");
-        const bytes = Buffer.allocUnsafe(MAX_CONFIG_FILE_BYTES + 1);
-        const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
-        if (bytesRead > MAX_CONFIG_FILE_BYTES) {
-            throw new Error(`Configuration exceeds the ${MAX_CONFIG_FILE_BYTES}-byte limit.`);
-        }
-        const parsed = parseHappyAgentConfigToml(bytes.subarray(0, bytesRead).toString("utf8"));
-        return { exists: true, path, ...parsed };
-    } catch (error) {
-        if (isMissingFile(error)) {
-            return {
-                exists: false,
-                path,
-                unknownSettings: [],
-                unknownSettingsTruncated: false,
-                values: {},
-            };
-        }
-        if (error instanceof Error) {
-            throw new Error(
-                `Could not read Happy Agent configuration '${path}'. ${error.message}`,
-                { cause: error },
-            );
-        }
-        throw error;
-    } finally {
-        await file?.close().catch(() => undefined);
+        return { exists: true, path, ...parseHappyAgentConfigToml(text) };
+    } catch (error: unknown) {
+        throw new ConfigurationFileError(path, invalidConfigurationFile(error));
+    }
+}
+
+/**
+ * The text of one configuration file on this machine, or undefined when it is not there.
+ *
+ * It is opened without blocking, so a FIFO or any other file that is not a regular one is refused
+ * at once rather than waited on, which would hold whatever lock the reader holds, such as MCP's
+ * reload lock. Memory follows the file's size within the bound, not the bound.
+ */
+async function readConfigFileText(path: string): Promise<string | undefined> {
+    let read: RegularFileRead;
+    try {
+        read = await readRegularFile(path, MAX_CONFIG_FILE_BYTES, "refuse");
+    } catch (error: unknown) {
+        throw new ConfigurationFileError(path, unreadableConfigurationFile(error));
+    }
+    switch (read.state) {
+        case "missing":
+            return undefined;
+        case "not_a_file":
+            throw new ConfigurationFileError(path, { kind: "not_a_file" });
+        case "too_large":
+            throw new ConfigurationFileError(path, {
+                kind: "too_large",
+                maxBytes: MAX_CONFIG_FILE_BYTES,
+            });
+        case "read":
+            return decodeConfigurationText(path, read.bytes);
+    }
+}
+
+/**
+ * The text of a configuration file's bytes, decoded strictly. Lossy decoding would accept bytes
+ * that are not UTF-8 as replacement characters, each three bytes long, so a file within the bound
+ * could become text past it, and a value would silently hold something the file does not say.
+ */
+function decodeConfigurationText(path: string, bytes: Uint8Array): string {
+    try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+        throw new ConfigurationFileError(path, { kind: "not_utf8" });
     }
 }
 
@@ -7683,6 +8323,29 @@ function readMcpServers(
     return result as PartialValues["mcp_servers"];
 }
 
+/**
+ * One `[mcp_servers.<name>]` table in the shape of Happy Agent's own `mcp.toml`, as the server it
+ * describes, or undefined when it is not one Happy Agent can run. A key the reader does not know
+ * makes it undefined rather than being left out, since it may change how the server runs.
+ */
+export function mcpServerFromTable(
+    name: string,
+    table: TomlValue,
+): HappyAgentConfigValues["mcpServers"][string] | undefined {
+    try {
+        const servers = normalizeMcpServers(
+            readMcpServers({ [name]: table }, (path) => {
+                throw new Error(`${path} is not an MCP server setting.`);
+            }) ?? {},
+        );
+        return Value.Check(resolvedValuesSchema.properties.mcpServers, servers)
+            ? (servers as HappyAgentConfigValues["mcpServers"])[name]
+            : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 function readProviders(
     value: TomlValue | undefined,
     unknown: (path: string) => void,
@@ -7896,21 +8559,14 @@ function hasIniAssignment(source: string, key: string): boolean {
     return new RegExp(`^\\s*${key}\\s*=\\s*\\S+`, "imu").test(source);
 }
 
+/**
+ * The start of one AWS credentials or config file, or undefined when it is not there, is empty, or
+ * is not a regular file: a FIFO there is never waited on, which would hold provider discovery.
+ */
 async function readLocalCredentialFile(path: string): Promise<string | undefined> {
-    let file: Awaited<ReturnType<typeof open>> | undefined;
-    try {
-        file = await open(path, "r");
-        const size = Math.min((await file.stat()).size, MAX_LOCAL_CREDENTIAL_FILE_BYTES);
-        if (size <= 0) return undefined;
-        const buffer = Buffer.allocUnsafe(size);
-        const { bytesRead } = await file.read(buffer, 0, size, 0);
-        return buffer.subarray(0, bytesRead).toString("utf8");
-    } catch (error: unknown) {
-        if (isMissingFile(error)) return undefined;
-        throw error;
-    } finally {
-        await file?.close().catch(() => undefined);
-    }
+    const read = await readRegularFile(path, MAX_LOCAL_CREDENTIAL_FILE_BYTES, "truncate");
+    if (read.state !== "read" || read.bytes.byteLength === 0) return undefined;
+    return read.bytes.toString("utf8");
 }
 
 function deepFreeze<T>(value: T): T {

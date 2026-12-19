@@ -43,6 +43,7 @@ it("lets team members read global skills but only the owner change enablement", 
         passive,
         {
             onDefaultModelChanged: subscribe,
+            onMcpConfigurationStatusChanged: subscribe,
             onForeignAgentModelsChanged: subscribe,
             onProviderServiceTiersChanged: subscribe,
             configuration: {

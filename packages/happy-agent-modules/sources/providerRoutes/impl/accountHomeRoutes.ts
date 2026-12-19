@@ -1,9 +1,10 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 
 import { Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 
+import { readRegularFile } from "../../utils/readRegularFile.js";
 import type { ProviderRoute } from "../ProviderRoute.js";
 import type { DetectedRoute } from "./DetectedRoute.js";
 import { homeOf, providerIdFrom, type RouteMachine } from "./RouteMachine.js";
@@ -181,10 +182,16 @@ function parseJson(source: string | undefined): unknown {
     }
 }
 
+/**
+ * A small account file as text, or undefined when it is missing, unreadable, over the limit, not
+ * UTF-8, or not a regular file. A FIFO or a link to a device passes a size check of the path, so
+ * whether it is a regular file is asked of the opened file, which is never waited on.
+ */
 async function readSmall(path: string, limit: number): Promise<string | undefined> {
     try {
-        if ((await stat(path)).size > limit) return undefined;
-        return await readFile(path, "utf8");
+        const read = await readRegularFile(path, limit, "refuse");
+        if (read.state !== "read") return undefined;
+        return new TextDecoder("utf-8", { fatal: true }).decode(read.bytes);
     } catch {
         return undefined;
     }

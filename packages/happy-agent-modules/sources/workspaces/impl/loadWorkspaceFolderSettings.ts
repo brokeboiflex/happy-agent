@@ -1,9 +1,13 @@
-import { readFile } from "node:fs/promises";
 import type { PlatformPath } from "node:path";
 
+import { computePermissions, type Compute } from "@slopus/happy-agent-compute";
 import { Type, type Static } from "@sinclair/typebox";
 import { parseHappyAgentConfigToml } from "../../config/index.js";
 import { machinePaths } from "../../impl/machinePaths.js";
+import { readComputeRegularFile } from "../../utils/readComputeRegularFile.js";
+import { readRegularFile } from "../../utils/readRegularFile.js";
+
+const PRODUCT = computePermissions("full_access");
 
 /** The project configuration files a change to which re-arms sync. */
 export const PROJECT_CONFIG_FILE_NAMES: readonly string[] = ["happy.toml"];
@@ -45,21 +49,28 @@ export const DEFAULT_WORKSPACE_FOLDER_SETTINGS: WorkspaceFolderSettings = {
  * The sync list and the setup commands belong to the folder being worked in, and they are read
  * again on every pass rather than cached, so an uncommitted change to a project's configuration
  * takes effect without restarting the agent. An unreadable or invalid file yields the defaults
- * instead of failing the workspace. `paths` are the path rules of the machine the folder is on.
+ * instead of failing the workspace, and so does a file that is not UTF-8 text, anything but a
+ * regular file, such as a FIFO, which is never waited on, and a file over the bound, of which no
+ * more than the bound is read. `machine` is the machine the folder is on, this one's own files when
+ * it is absent, and `paths` are its path rules.
  */
 export async function loadWorkspaceFolderSettings(
     folder: string,
     defaults: WorkspaceFolderSettings = DEFAULT_WORKSPACE_FOLDER_SETTINGS,
-    read: (path: string) => Promise<string> = async (path) => await readFile(path, "utf8"),
+    machine?: Pick<Compute, "fs">,
     paths: PlatformPath = machinePaths(process.platform),
 ): Promise<WorkspaceFolderSettings> {
     let source: string;
     try {
-        source = await read(paths.join(folder, PROJECT_CONFIG_FILE_NAMES[0] ?? "happy.toml"));
+        const bytes = await readProjectConfig(
+            paths.join(folder, PROJECT_CONFIG_FILE_NAMES[0] ?? "happy.toml"),
+            machine,
+        );
+        if (bytes === undefined || bytes.byteLength > MAX_PROJECT_CONFIG_BYTES) return defaults;
+        source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     } catch {
         return defaults;
     }
-    if (Buffer.byteLength(source, "utf8") > MAX_PROJECT_CONFIG_BYTES) return defaults;
     let workspace: Record<string, unknown> | undefined;
     try {
         workspace = parseHappyAgentConfigToml(source).values.workspace as
@@ -82,6 +93,25 @@ export async function loadWorkspaceFolderSettings(
         setupCommands: strings(workspace.setup_commands, defaults.setupCommands),
         sync: strings(workspace.sync, defaults.sync),
     };
+}
+
+/**
+ * A project's `happy.toml` within the bound, or undefined when it is not there. Anything else
+ * throws: a file that is not a regular one, or is over the bound.
+ */
+async function readProjectConfig(
+    path: string,
+    machine: Pick<Compute, "fs"> | undefined,
+): Promise<Uint8Array | undefined> {
+    if (machine !== undefined) {
+        return await readComputeRegularFile(machine.fs, PRODUCT, path, {
+            maxBytes: MAX_PROJECT_CONFIG_BYTES,
+        });
+    }
+    const read = await readRegularFile(path, MAX_PROJECT_CONFIG_BYTES, "refuse");
+    if (read.state === "missing") return undefined;
+    if (read.state !== "read") throw new Error(`'${path}' cannot be read as configuration.`);
+    return read.bytes;
 }
 
 function strings(value: unknown, fallback: readonly string[]): string[] {

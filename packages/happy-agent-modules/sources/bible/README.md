@@ -60,7 +60,8 @@ the error also says to sign git in. Git runs with terminal prompts off, so a mis
 instead of waiting for an answer nobody gives.
 
 Each clone excludes `.DS_Store`, `Thumbs.db`, and `desktop.ini` in `.git/info/exclude`: they
-differ on every computer and would otherwise conflict on their own.
+differ on every computer and would otherwise conflict on their own. An exclude file that is not a
+regular UTF-8 file within 1 MB, such as a FIFO, is left as it is (`impl/excludeSystemFiles.ts`).
 
 ## Conflicts
 

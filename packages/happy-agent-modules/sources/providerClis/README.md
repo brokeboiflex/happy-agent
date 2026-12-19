@@ -33,7 +33,10 @@ Each assistant has its own check. Claude reads `claude auth status --json`. Code
 `codex login status` and reads the email and plan from the token claims in `~/.codex/auth.json`.
 Grok reads `~/.grok/auth.json`. Antigravity checks its token file and falls back to `agy models`.
 The global sign-in uses each vendor's normal home folder, so an existing sign-in is reused rather
-than repeated.
+than repeated. Both `auth.json` files are read with `utils/readRegularFile` within 256 KiB and
+decoded strictly: one that is missing, unreadable, too large, not UTF-8, or not a regular file,
+such as a FIFO, is never waited on and reads as no file, so Grok is signed out and a signed-in
+Codex names no email or plan.
 
 On macOS, the keychain is only readable from the person's desktop session. Claude Code keeps its
 sign-in in the keychain, so from a daemon started outside that session it reports itself signed
