@@ -42,3 +42,12 @@ start must never surprise the person with a permission prompt for a cosmetic def
 reads go through Open Directory rather than the protected folders, and the `JPEGPhoto` bytes are
 converted only in a temporary directory; the `Picture` fallback is read only when its normalized
 path is under `/Library/User Pictures/` or `/System/Library/`, and is otherwise skipped.
+
+## A separate installation does not adopt the person's picture
+
+On a Mac with an account picture, the gym's throwaway installations started with that picture and
+its node scenarios failed, while Linux and picture-less Macs passed. Detection read the account of
+the process and ignored the installation's own `HOME`, which config owns and a test replaces, so no
+harness could isolate it. Detection now first reads the account's `NFSHomeDirectory` and adopts a
+picture only when it is the installation's home (`ConfigModule.homeDirectory`). Directory services
+decide, not `userInfo().homedir`: under Bun, the runtime Happy Agent ships on, that reports `HOME`.

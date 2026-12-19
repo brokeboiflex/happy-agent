@@ -1,7 +1,7 @@
 import { execFileHidden } from "../../utils/hiddenChildProcess.js";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
-import { join, normalize } from "node:path";
+import { isAbsolute, join, normalize, resolve } from "node:path";
 import { promisify } from "node:util";
 import { MAX_MANAGED_IMAGE_BYTES } from "../../impl/images/normalizeManagedImage.js";
 
@@ -12,15 +12,23 @@ const SYSTEM_PICTURE_DIRECTORIES = ["/Library/User Pictures/", "/System/Library/
 
 /**
  * Bounded, best-effort detection of the current macOS account picture as PNG, JPEG, or WebP
- * bytes. The cropped `JPEGPhoto` the system shows is preferred over the `Picture` file, which is
- * read only from the system picture library; other formats such as HEIC and TIFF are converted
- * with `sips`. Every failure means no picture.
+ * bytes, for an installation that runs in that account's own `home`. The cropped `JPEGPhoto` the
+ * system shows is preferred over the `Picture` file, which is read only from the system picture
+ * library; other formats such as HEIC and TIFF are converted with `sips`. Every failure means no
+ * picture.
  */
-export async function readMacAccountPicture(): Promise<Uint8Array | null> {
+export async function readMacAccountPicture(home: string): Promise<Uint8Array | null> {
     if (process.platform !== "darwin") return null;
     let record: string;
     try {
         record = `/Users/${userInfo().username}`;
+        // An installation with a home of its own, such as a test's throwaway one, must not adopt
+        // the picture of whoever runs it. Directory services, not `userInfo()`, own the account's
+        // home: Bun reports `HOME` there.
+        const accountHome = attributeValue(
+            await readAttribute(record, "NFSHomeDirectory", 4_096),
+        ).split("\n")[0]!;
+        if (!isAbsolute(accountHome) || resolve(accountHome) !== resolve(home)) return null;
     } catch {
         return null;
     }

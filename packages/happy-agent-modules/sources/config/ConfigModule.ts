@@ -4852,6 +4852,14 @@ export class ConfigModule implements AgentModule {
     }
 
     /**
+     * The home folder this installation runs in: its environment's `HOME`, else this account's.
+     * A test installation's own `HOME` replaces the person's real one.
+     */
+    get homeDirectory(): string {
+        return this.#environmentValue("HOME")?.trim() || homedir();
+    }
+
+    /**
      * The folders desktop applications are installed in on this machine. `/Applications` and
      * `~/Applications` on macOS; none elsewhere, where vendors ship no application bundles a
      * program can be found in. `HAPPY_AGENT_APPLICATIONS_DIRECTORY` replaces them with its

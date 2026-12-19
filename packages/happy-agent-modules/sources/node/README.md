@@ -20,7 +20,9 @@ The singleton is seeded once, when a fresh database has no node row. Its name is
 `[node] name` or the detected machine name (the friendly macOS ComputerName, then the hostname).
 On macOS it also best-effort adopts the current account picture from directory services: the
 cropped `JPEGPhoto`, then a `Picture` file inside the system picture library, with HEIC and TIFF
-converted by `sips` in a temporary directory. Files in privacy-protected folders are never opened,
+converted by `sips` in a temporary directory. It does so only when the installation's `HOME` is
+the account's home directory as directory services report it, so a separate installation, such as
+a test's throwaway one, never takes the picture of the person running it. Files in privacy-protected folders are never opened,
 so detection cannot raise a macOS permission prompt. Detection and normalization run before the
 seeding transaction with bounded commands; any failure leaves the avatar `null`. Later starts never
 run detection or replace an existing name or avatar.

@@ -174,7 +174,7 @@ export class NodeModule implements AgentModule {
         const [name, avatar] = await Promise.all([
             this.#config.initialNodeName(),
             // The account picture is an optional default; an unusable image leaves no avatar.
-            readMacAccountPicture()
+            readMacAccountPicture(this.#config.homeDirectory)
                 .then((bytes) => (bytes === null ? null : normalizeAvatar(bytes)))
                 .catch(() => null),
         ]);

@@ -51,13 +51,16 @@ afterEach(async () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function installation(configToml = '[node]\nname = "Studio"\n') {
+// A person's installation runs in their account's own home, as directory services report it.
+const ACCOUNT_HOME = "/Users/someone";
+
+async function installation(configToml = '[node]\nname = "Studio"\n', home = ACCOUNT_HOME) {
     const root = await mkdtemp(join(tmpdir(), "node-initial-"));
     cleanups.push(() => rm(root, { force: true, recursive: true }));
     const directory = join(root, process.platform === "darwin" ? "Happy/Config" : "happy/config");
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, "happy.toml"), configToml);
-    const config = await ConfigModule.load(join(root, ".happy"));
+    const config = await ConfigModule.load(join(root, ".happy"), { environment: { HOME: home } });
     const db = moduleDatabase(new NodeModule(...modules(config)).migrations, "node-initial-test");
     ensureAgentDatabaseConnection(db.database);
     cleanups.push(() => db.close());
@@ -87,7 +90,10 @@ function modules(config: ConfigModule) {
 
 function onMac(command: Command) {
     Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
-    macos.command = command;
+    macos.command = async (file, args) =>
+        file === "/usr/bin/dscl" && args.at(-1) === "NFSHomeDirectory"
+            ? `NFSHomeDirectory: ${ACCOUNT_HOME}\n`
+            : await command(file, args);
 }
 
 /** `dscl` prints binary attributes as space-separated hex groups on an indented line. */
@@ -263,5 +269,14 @@ it("keeps the photo's own bytes when they are already a supported format", async
     expect((await node.get(f.db.context)).avatar).toEqual({
         thumbhash: await expectedThumbhash(webp),
     });
-    expect(macos.calls.map((call) => call.file)).toEqual(["/usr/bin/dscl"]);
+    expect(macos.calls.map((call) => call.args.at(-1))).toEqual(["NFSHomeDirectory", "JPEGPhoto"]);
+});
+
+it("adopts no picture for an installation outside its account's home", async () => {
+    const photo = await picture("png");
+    const f = await installation(undefined, "/private/tmp/throwaway-installation/home");
+    onMac(async () => dsclHex("JPEGPhoto", photo));
+    const node = await f.start();
+    expect(await node.get(f.db.context)).toEqual({ name: "Studio", avatar: null });
+    expect(macos.calls.map((call) => call.args.at(-1))).toEqual(["NFSHomeDirectory"]);
 });
