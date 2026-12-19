@@ -63,6 +63,45 @@ describe("McpModule production discovery", () => {
         },
     );
 
+    it("gives a stdio server its own env over the SDK default, never the daemon's", async () => {
+        const secret = "HAPPY_MCP_DAEMON_SECRET";
+        process.env[secret] = "daemon-secret";
+        const root = await temporaryRoot();
+        await write(
+            root,
+            join(process.platform === "darwin" ? "Happy/Config" : "happy/config", "mcp.toml"),
+            `${serverToml("envd", stdio("envd"))}env = { HAPPY_MCP_OWN = "own-value" }\n`,
+        );
+        const config = await ConfigModule.load(join(root, ".happy"));
+        const module = mcpModule(
+            config,
+            new UserInputModule(new PresenceModule(config)),
+            new WorkspaceEvents().module,
+        );
+        try {
+            await resolveModuleHooks(ctx, module);
+            await ready(module, "agent-a", ["envd"]);
+            const read = async (name: string) =>
+                await module.callTool(ctx, "agent-a", {
+                    server: "envd",
+                    name: "echo",
+                    arguments: { text: `__env__:${name}` },
+                });
+            await expect(read(secret)).resolves.toMatchObject({
+                content: [{ type: "text", text: "unset" }],
+            });
+            await expect(read("HAPPY_MCP_OWN")).resolves.toMatchObject({
+                content: [{ type: "text", text: "own-value" }],
+            });
+            await expect(read("PATH")).resolves.not.toMatchObject({
+                content: [{ type: "text", text: "unset" }],
+            });
+        } finally {
+            delete process.env[secret];
+            await module.close();
+        }
+    });
+
     it("discovers and calls a Happy-owned stdio server", async () => {
         const { module } = await configuredModule({ docs: stdio("docs") });
         try {

@@ -24,6 +24,32 @@ export function outOfModeRefusal(tool: string, mode: AgentPermissionMode): strin
     );
 }
 
+/**
+ * What the model is told when the conversation is in Full access on an installation under
+ * enterprise lockdown. Nothing runs without the sandbox there, so the remedy is a mode change only
+ * the person can make.
+ */
+export function lockdownFullAccessRefusal(tool: string): string {
+    return boundRefusal(
+        `The tool "${tool}" was not run: this conversation is in Full access, which this ` +
+            "installation's enterprise policy turns off. No tool runs while the mode stands. Stop " +
+            "and ask the person to switch the conversation to Auto or Workspace write.",
+    );
+}
+
+/**
+ * What the model is told when an action asks to leave the sandbox on an installation under
+ * enterprise lockdown. The refusal is policy, not a review outcome, so no form of the same action
+ * will be allowed.
+ */
+export function lockdownElevationRefusal(tool: string): string {
+    return boundRefusal(
+        `The tool "${tool}" was not run: this action needs to run outside the sandbox, which ` +
+            "this installation's enterprise policy does not allow. No form of this action will run " +
+            "here. Continue with what the sandbox permits, or stop and explain what the work needs.",
+    );
+}
+
 /** What the model is told when a reviewable tool forgot to define its action boundary. */
 export function missingPermissionActionRefusal(tool: string): string {
     return boundRefusal(

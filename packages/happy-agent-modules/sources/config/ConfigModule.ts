@@ -404,6 +404,7 @@ const settingsInputSchema = Type.Object(
         completion_chime: Type.Optional(Type.Boolean()),
         daemon_heap_snapshots: Type.Optional(Type.Boolean()),
         durable_global_event_queue: Type.Optional(Type.Boolean()),
+        enterprise_lockdown: Type.Optional(Type.Boolean()),
         ethan: Type.Optional(
             Type.Object(
                 {
@@ -1549,6 +1550,13 @@ const resolvedValuesSchema = Type.Object(
                 completionChime: Type.Boolean(),
                 daemonHeapSnapshots: Type.Boolean(),
                 durableGlobalEventQueue: Type.Boolean(),
+                /**
+                 * Enterprise lockdown: Full access and sandbox elevation are refused, shell commands
+                 * see only an allowlisted environment, foreign harnesses that run outside the
+                 * sandbox are removed, and consumer desktop features are turned off. Only the
+                 * global `happy.toml` turns it on; no layer can turn it off once on.
+                 */
+                enterpriseLockdown: Type.Boolean(),
                 ethan: Type.Object(
                     {
                         enabled: Type.Boolean(),
@@ -1820,6 +1828,7 @@ const DEFAULT_VALUES: HappyAgentConfigValues = {
         completionChime: false,
         daemonHeapSnapshots: false,
         durableGlobalEventQueue: false,
+        enterpriseLockdown: false,
         ethan: { enabled: false },
         happyIntegration: true,
         inferenceMaxRetries: 10,
@@ -4011,6 +4020,9 @@ export class ConfigModule implements AgentModule {
 
     /** Atomically persist and publish the machine's live Tailcat enablement. */
     async updateRuntimeTailcatEnabled(ctx: Context, enabled: boolean): Promise<void> {
+        if (enabled && this.configuration.values.settings.enterpriseLockdown) {
+            throw new Error("Tailcat is turned off by this installation's enterprise policy.");
+        }
         await this.#runtimeLock.runInLock(ctx, async () => {
             const next = structuredClone(this.#runtimeValues);
             next.feature = {
@@ -6690,6 +6702,11 @@ function mergeValuesWithDefaults(
         }
         if (partial.settings !== undefined) {
             Object.assign(merged.settings, normalizeSettings(partial.settings));
+            // Lockdown only ever turns on: a later layer, such as generated runtime.toml, cannot
+            // lift what the machine owner set. A repository's file never reaches here with it.
+            if (partial.settings.enterprise_lockdown === true) {
+                merged.settings.enterpriseLockdown = true;
+            }
         }
         if (partial.skills?.directories !== undefined) {
             merged.skills.directories = [
@@ -6700,6 +6717,17 @@ function mergeValuesWithDefaults(
         if (partial.workspace !== undefined) {
             Object.assign(merged.workspace, normalizeWorkspace(partial.workspace));
         }
+    }
+    // Under enterprise lockdown only Happy's own loop runs: a foreign harness runs its own tools
+    // outside Happy's sandbox and reviewer, which lockdown exists to rule out. Tailcat's network
+    // exposure and ComfyUI's mesh discovery are consumer desktop features and stay off; each
+    // module already honors its own `enabled` setting, so turning that off is the whole change.
+    if (merged.settings.enterpriseLockdown) {
+        for (const [id, harness] of Object.entries(merged.harnesses)) {
+            if (harness.type !== "happy") delete merged.harnesses[id];
+        }
+        merged.feature.tailcat.enabled = false;
+        merged.comfyui = { ...merged.comfyui, enabled: false };
     }
     // An agent with its own login is offered as an account named after its harness. A disabled
     // harness table keeps it out of providers altogether; a generated enablement the daemon stored
@@ -7491,6 +7519,8 @@ function withoutProjectMachineSettings(values: PartialValues): PartialValues {
     const {
         daemon_heap_snapshots: _daemonHeapSnapshots,
         durable_global_event_queue: _durableGlobalEventQueue,
+        // Lockdown is the machine owner's policy; a checked-in file neither sets nor lifts it.
+        enterprise_lockdown: _enterpriseLockdown,
         ethan: _ethan,
         happy_integration: _happyIntegration,
         inference_max_retries: _inferenceMaxRetries,
@@ -7549,6 +7579,7 @@ function calculateProvenance(...sources: readonly PartialValues[]): Record<strin
             completion_chime: "completionChime",
             daemon_heap_snapshots: "daemonHeapSnapshots",
             durable_global_event_queue: "durableGlobalEventQueue",
+            enterprise_lockdown: "enterpriseLockdown",
             ethan: "ethan",
             happy_integration: "happyIntegration",
             inference_max_retries: "inferenceMaxRetries",
@@ -7688,6 +7719,7 @@ function readSettings(
             "completion_chime",
             "daemon_heap_snapshots",
             "durable_global_event_queue",
+            "enterprise_lockdown",
             "ethan",
             "happy_integration",
             "inference_max_retries",

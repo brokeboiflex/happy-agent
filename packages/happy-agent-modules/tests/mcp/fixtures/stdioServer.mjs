@@ -81,7 +81,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 text:
                     request.params.arguments?.text === "__process_id__"
                         ? String(process.pid)
-                        : `${label}:${String(request.params.arguments?.text ?? "")}`,
+                        : String(request.params.arguments?.text ?? "").startsWith("__env__:")
+                          ? (process.env[String(request.params.arguments.text).slice(8)] ?? "unset")
+                          : `${label}:${String(request.params.arguments?.text ?? "")}`,
             },
         ],
     };

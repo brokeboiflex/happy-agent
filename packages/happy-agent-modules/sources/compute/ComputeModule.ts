@@ -32,7 +32,7 @@ import type { AgentNetworkKind } from "@slopus/happy-agent-client";
 import { Type, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import { detach, mapAsyncLock, type Context, type MapAsyncLock } from "@steve.kite/stdlib";
-import type { PlatformPath } from "node:path";
+import { join, type PlatformPath } from "node:path";
 import type { Duplex } from "node:stream";
 
 import type { BotSettingsModule } from "../botSettings/index.js";
@@ -58,6 +58,7 @@ import { agentNetworkId, HOST_NETWORK_ID, RUNNER_NETWORK_PREFIX } from "./impl/a
 import { computeInstructionsForVendor } from "./impl/computeInstructionsForVendor.js";
 import { computePermissionsForContext } from "./impl/computePermissionsForContext.js";
 import { createAttachedSecretsHostShell } from "./impl/createAttachedSecretsHostShell.js";
+import { lockdownEnvironment } from "./impl/lockdownEnvironment.js";
 import { describeComputePathAction } from "./impl/describeComputePathAction.js";
 import { forwardAttachedSecrets } from "./impl/forwardAttachedSecrets.js";
 import { refuseAttachedSecrets } from "./impl/refuseAttachedSecrets.js";
@@ -1065,8 +1066,15 @@ export class ComputeModule implements AgentModule {
      */
     get hostPolicy(): ComputeHostPolicy {
         const values = this.#config.configuration.values;
+        const paths = this.#config.configuration.paths;
         return {
-            privateDirectories: [this.#config.configuration.paths.agentHome],
+            // Under enterprise lockdown the person's configuration is private too: it can hold
+            // provider keys, and its hooks run outside the sandbox, so an agent whose folder
+            // contains it (the Home project is the home folder) must neither read nor write it.
+            // The project security file beside it decides what the Auto reviewer allows.
+            privateDirectories: values.settings.enterpriseLockdown
+                ? [paths.agentHome, paths.configHome, join(paths.publicHome, "AGENTS_SECURITY.md")]
+                : [paths.agentHome],
             protectedProjectFiles: [
                 ...new Set([
                     "AGENTS.md",
@@ -1081,6 +1089,18 @@ export class ComputeModule implements AgentModule {
                 ]),
             ],
         };
+    }
+
+    /**
+     * The environment commands on this machine inherit before their own secrets: the daemon's
+     * own, or under enterprise lockdown only its allowlisted variables, so credentials the daemon
+     * was started with stay out of every shell. Read per compute so it follows the configuration
+     * snapshot. A compute an embedder supplies builds its own environment and is not touched.
+     */
+    get #commandEnvironment(): NodeJS.ProcessEnv | undefined {
+        return this.#config.configuration.values.settings.enterpriseLockdown
+            ? lockdownEnvironment(process.env)
+            : undefined;
     }
 
     /**
@@ -1222,12 +1242,14 @@ export class ComputeModule implements AgentModule {
                 : withAgentDatabase(detachedProcessContext, database);
         const processManager =
             this.#provider === undefined ? new NativeProcessManager(processContext) : undefined;
+        const environment = this.#commandEnvironment;
         const compute =
             processManager === undefined
                 ? await this.#provider!.create(ctx, providerConfig)
                 : createHostCompute({
                       ctx: processContext,
                       ...providerConfig,
+                      ...(environment === undefined ? {} : { environment }),
                       processManager,
                   });
         const candidate = runtimeCompute(compute);
@@ -1263,6 +1285,7 @@ export class ComputeModule implements AgentModule {
                       agentId,
                       ctx: processContext,
                       cwd: config.cwd,
+                      ...(environment === undefined ? {} : { environment }),
                       hostPolicy: this.hostPolicy,
                       processManager,
                       ...(config.secretScope === undefined

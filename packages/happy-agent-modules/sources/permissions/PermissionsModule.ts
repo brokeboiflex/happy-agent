@@ -32,6 +32,8 @@ import { permissionModeGuidance } from "./impl/permissionModeGuidance.js";
 import {
     MAX_PERMISSION_ERROR_CHARACTERS,
     deniedRefusal,
+    lockdownElevationRefusal,
+    lockdownFullAccessRefusal,
     missingPermissionActionRefusal,
     outOfModeRefusal,
     permissionRequestRefusal,
@@ -471,6 +473,19 @@ export class PermissionsModule implements AgentModule {
         const name = toolName(tool);
         const stopped = this.#terminalRefusal(agentId);
         if (stopped !== undefined) return stopped;
+        const lockdown = this.#config?.configuration.values.settings.enterpriseLockdown === true;
+        // Enterprise lockdown is the machine owner's policy, not a review outcome: Full access runs
+        // nothing, and like other mode constraints it never moves the refusal circuit.
+        if (lockdown && mode === "full_access") {
+            await this.#announce(ctx, {
+                type: "permission_action_out_of_mode",
+                agentId,
+                callId: call.callId,
+                tool: name,
+                mode,
+            });
+            return this.#toolError(lockdownFullAccessRefusal(name));
+        }
         // A tool that cannot be contained by the mode is unavailable, not reviewed. This is a mode
         // constraint, not a review outcome, so — like every non-review path below — it never moves
         // the refusal circuit. Happy Agent v1's circuit advances only on prepared review decisions.
@@ -532,6 +547,9 @@ export class PermissionsModule implements AgentModule {
         } catch {
             return this.#toolError(predicateFailedRefusal(name));
         }
+        // Refused before review: no reviewer verdict can lift the sandbox under lockdown, so asking
+        // one would only spend a review on an action that cannot run.
+        if (lockdown && elevates) return this.#toolError(lockdownElevationRefusal(name));
         const reviewAbortController = new AbortController();
         let decision: ReviewOutcome;
         try {
