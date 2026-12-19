@@ -98,8 +98,12 @@ describe("Claude provider golden", () => {
             authToken: "golden-token",
         });
         if (credential === null) throw new Error("Expected a Claude test credential.");
+        // The capture was made by the Agent SDK's own `sdk-ts` entrypoint. A shell running inside a
+        // Claude session exports its own (`cli`, `claude-desktop`), which changes what Claude Code
+        // sends, so the fixture would only match outside such a session.
+        const { CLAUDE_CODE_ENTRYPOINT: _inheritedEntrypoint, ...hostEnv } = process.env;
         const providerEnv = {
-            ...process.env,
+            ...hostEnv,
             // SDK history resume otherwise probes the host keychain even with an auth token.
             // Keep the synthetic fixture inside its own empty native configuration directory.
             CLAUDE_CONFIG_DIR: cwd,

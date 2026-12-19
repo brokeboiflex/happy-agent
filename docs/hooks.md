@@ -34,8 +34,11 @@ edit applies to the next event without `happy-agent reload`. A file that does no
 and reported in the agent log; the other files still apply.
 
 A project's hooks run only when the person's `hooks.json` lists the project, or a folder above it,
-under `trustedProjects`. A repository cannot make this computer run its commands by being opened,
-and a project file cannot trust itself. `"disableAllHooks": true` turns every agent hook off.
+under `trustedProjects`. What looks trusted is trusted: a folder counts when it is inside a listed
+folder either as the path it was opened at or as the real folder it is. So a listed path written
+through a link trusts its project, and a folder opened through a link inside a trusted project is
+trusted too; the folder that link points to, opened at its own place, is not. A repository cannot
+make this computer run its commands by being opened, and a project file cannot trust itself. `"disableAllHooks": true` turns every agent hook off.
 
 ```json
 {

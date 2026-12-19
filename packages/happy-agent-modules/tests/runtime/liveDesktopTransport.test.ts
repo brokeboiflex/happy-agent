@@ -19,8 +19,10 @@ import WebSocket, { WebSocketServer } from "ws";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConfigModule } from "../../sources/config/index.js";
 import { startHappyAgentRuntime } from "../../sources/runtime/startHappyAgentRuntime.js";
+import { LiveModule } from "../../sources/live/index.js";
 import * as liveProvider from "../../sources/live/impl/liveProviderTransport.js";
 import { ScriptedProvider, ScriptedSession } from "../support/ScriptedProvider.js";
+import { timeLeft } from "../support/testTimeLeft.js";
 import {
     LIVE_LATER_REQUEST_INSTRUCTIONS,
     LIVE_QUEUED_REQUEST_INSTRUCTIONS,
@@ -34,15 +36,32 @@ afterEach(async () => {
 });
 
 it.each([
-    [false, false, false, false],
-    [true, false, false, false],
-    [true, true, false, false],
-    [false, false, true, false],
-    [false, false, false, true],
-    [true, false, false, true],
+    [false, false, false, false, false],
+    [true, false, false, false, false],
+    [true, true, false, false, false],
+    [false, false, true, false, false],
+    [false, false, false, true, false],
+    [true, false, false, true, false],
+    [false, false, false, false, true],
 ])(
-    "runs authenticated Live HTTP, real provider/control WebSockets, sequential actions and staged results through the complete runtime (native: %s, lost controller: %s, smart default: %s, recover controller: %s)",
-    async (native, lostController, smartDefault, recoverController) => {
+    "runs authenticated Live HTTP, real provider/control WebSockets, sequential actions and staged results through the complete runtime (native: %s, lost controller: %s, smart default: %s, recover controller: %s, open arrives late: %s)",
+    async (native, lostController, smartDefault, recoverController, openArrivesLate) => {
+        if (openArrivesLate) {
+            // Base runs one response's calls in parallel, so the staging can reach Live before
+            // the open it depends on. The desktop must still get them in the order Voice called.
+            let sendArrived!: () => void;
+            const sendArrival = new Promise<void>((resolve) => (sendArrived = resolve));
+            const actualAction = LiveModule.prototype.runVoiceAction;
+            vi.spyOn(LiveModule.prototype, "runVoiceAction").mockImplementation(async function (
+                this: LiveModule,
+                ...args
+            ) {
+                if (args[2].type === "desktopOpen") await sendArrival;
+                const result = actualAction.apply(this, args);
+                if (args[2].type === "sessionSend") sendArrived();
+                return await result;
+            });
+        }
         const snapshots: SessionRunRequest[] = [];
         const actualRun = ScriptedSession.prototype.run;
         vi.spyOn(ScriptedSession.prototype, "run").mockImplementation(
@@ -332,7 +351,7 @@ it.each([
         cleanups.push(() => socket.terminate());
         socket.on("message", (data) => frames.push(JSON.parse(data.toString())));
         await expect
-            .poll(() => frames[0])
+            .poll(() => frames[0], timeLeft())
             .toMatchObject({
                 type: "hello",
                 sessionId: "livefixture",
@@ -343,10 +362,13 @@ it.each([
             JSON.stringify({ type: "session.started", session: { id: "sess_fixture" } }),
         );
         await expect
-            .poll(async () => (await client.getLiveSession("livefixture")).session.status)
+            .poll(
+                async () => (await client.getLiveSession("livefixture")).session.status,
+                timeLeft(),
+            )
             .toBe("active");
         // Voice's opening turn takes the first script; a request must not race into that turn.
-        await expect.poll(() => snapshots.length).toBeGreaterThanOrEqual(1);
+        await expect.poll(() => snapshots.length, timeLeft()).toBeGreaterThanOrEqual(1);
         if (recoverController) {
             providerSockets[0]!.send(
                 JSON.stringify(
@@ -371,7 +393,7 @@ it.each([
                 ),
             );
             await expect
-                .poll(() => providerFrames)
+                .poll(() => providerFrames, timeLeft())
                 .toContainEqual(
                     expect.objectContaining(
                         native
@@ -433,6 +455,7 @@ it.each([
                 );
                 await expect
                     .poll(() => frames.filter((frame) => frame.type === "transcript").length, {
+                        ...timeLeft(),
                         interval: 1,
                     })
                     .toBe(index + 2);
@@ -466,7 +489,7 @@ it.each([
             ),
         );
         await expect
-            .poll(() => frames.find((frame) => frame.type === "actionRequested"))
+            .poll(() => frames.find((frame) => frame.type === "actionRequested"), timeLeft())
             .toMatchObject({
                 action: { type: "desktopState" },
                 contextRevision: 1,
@@ -494,7 +517,7 @@ it.each([
             }),
         );
         await expect
-            .poll(() => frames.filter((frame) => frame.type === "actionRequested"))
+            .poll(() => frames.filter((frame) => frame.type === "actionRequested"), timeLeft())
             .toHaveLength(2);
         const open = frames.filter((frame) => frame.type === "actionRequested")[1]!;
         expect(open).toMatchObject({ contextRevision: 1, action: { type: "desktopOpen" } });
@@ -508,7 +531,7 @@ it.each([
             }),
         );
         await expect
-            .poll(() => frames.filter((frame) => frame.type === "actionRequested"))
+            .poll(() => frames.filter((frame) => frame.type === "actionRequested"), timeLeft())
             .toHaveLength(3);
         const action = frames.filter((frame) => frame.type === "actionRequested")[2];
         if (action?.type !== "actionRequested") throw new Error("Missing desktop action.");
@@ -537,7 +560,7 @@ it.each([
             /^Staged the message in .+\. It has not been sent; the person must review it and press Send\.$/u,
         );
         await expect
-            .poll(() => providerFrames)
+            .poll(() => providerFrames, timeLeft())
             .toContainEqual(
                 expect.objectContaining(
                     native
@@ -558,7 +581,7 @@ it.each([
             native ? LIVE_QUEUED_REQUEST_INSTRUCTIONS : LIVE_LATER_REQUEST_INSTRUCTIONS
         }`;
         await expect
-            .poll(() => providerFrames)
+            .poll(() => providerFrames, timeLeft())
             .toContainEqual(
                 native
                     ? {
@@ -579,7 +602,7 @@ it.each([
                         (frame as { delegation_item_id?: string }).delegation_item_id ===
                         delegation,
                 );
-            await expect.poll(() => delivery("overlap")).toBeGreaterThan(-1);
+            await expect.poll(() => delivery("overlap"), timeLeft()).toBeGreaterThan(-1);
             expect(providerFrames[delivery("overlap")]).toMatchObject({
                 type: "delegation.context.append",
                 channel: "speakable",
@@ -600,7 +623,7 @@ it.each([
             socket.close();
         }
         await expect
-            .poll(async () => (await client.getLiveSession("livefixture")).session)
+            .poll(async () => (await client.getLiveSession("livefixture")).session, timeLeft())
             .toMatchObject({
                 status: lostController ? "failed" : "closed",
                 usage: native ? { seconds: null, final: false } : { seconds: 17, final: true },
@@ -954,7 +977,9 @@ it("queues a follow-up voice request behind the active desktop action and keeps 
     );
     cleanups.push(() => socket.terminate());
     socket.on("message", (data) => frames.push(JSON.parse(data.toString())));
-    await expect.poll(() => frames[0]).toMatchObject({ type: "hello", sessionId: "livefifo" });
+    await expect
+        .poll(() => frames[0], timeLeft())
+        .toMatchObject({ type: "hello", sessionId: "livefifo" });
     const provider = (value: unknown) => providerSockets[0]!.send(JSON.stringify(value));
     const speech = (id: string, value: string) =>
         provider({
@@ -982,24 +1007,27 @@ it("queues a follow-up voice request behind the active desktop action and keeps 
     };
     provider({ type: "session.started", session: { id: "rtc_fixture" } });
     await expect
-        .poll(async () => (await client.getLiveSession("livefifo")).session.status)
+        .poll(async () => (await client.getLiveSession("livefifo")).session.status, timeLeft())
         .toBe("active");
 
     speech("first-speech", "Open the first conversation please");
     delegate("first_request", "Open the first conversation");
-    await expect.poll(() => actions()).toHaveLength(1);
+    await expect.poll(() => actions(), timeLeft()).toHaveLength(1);
     expect(actions()[0]).toMatchObject({ contextRevision: 1, action: { type: "desktopOpen" } });
 
     speech("second-speech", "Then read the desktop");
     delegate("second_request", "Read the second desktop state");
     // Provider events are handled in order, so this later transcript proves the follow-up was accepted.
     speech("barrier-speech", "Barrier after the follow-up");
-    await expect.poll(() => transcriptId("Barrier after the follow-up")).toBeDefined();
+    await expect.poll(() => transcriptId("Barrier after the follow-up"), timeLeft()).toBeDefined();
     expect(actions()).toHaveLength(1);
 
     socket.send(JSON.stringify({ type: "desktopContext", revision: 2, context: fresh }));
     await expect
-        .poll(async () => (await client.getLiveSession("livefifo")).session.contextRevision)
+        .poll(
+            async () => (await client.getLiveSession("livefifo")).session.contextRevision,
+            timeLeft(),
+        )
         .toBe(2);
     expect(actions()).toHaveLength(1);
     expect(JSON.stringify(providerFrames)).not.toContain("busy");
@@ -1011,7 +1039,7 @@ it("queues a follow-up voice request behind the active desktop action and keeps 
             result: { status: "succeeded", output: { type: "ack" } },
         }),
     );
-    await expect.poll(() => actions()).toHaveLength(2);
+    await expect.poll(() => actions(), timeLeft()).toHaveLength(2);
     const second = actions()[1]!;
     expect(second).toMatchObject({ contextRevision: 2, action: { type: "desktopState" } });
     expect(second.actionId).not.toBe(actions()[0]!.actionId);
@@ -1031,7 +1059,7 @@ it("queues a follow-up voice request behind the active desktop action and keeps 
             content: [{ type: "input_text", text: `${value}\n\n${instructions}` }],
         });
     await expect
-        .poll(() => providerFrames)
+        .poll(() => providerFrames, timeLeft())
         .toEqual(
             expect.arrayContaining([
                 // The open is said as soon as it is confirmed, named from the newest context.
@@ -1073,6 +1101,6 @@ it("queues a follow-up voice request behind the active desktop action and keeps 
 
     await client.closeLiveSession("livefifo");
     await expect
-        .poll(async () => (await client.getLiveSession("livefifo")).session.status)
+        .poll(async () => (await client.getLiveSession("livefifo")).session.status, timeLeft())
         .toBe("closed");
 }, 30000);

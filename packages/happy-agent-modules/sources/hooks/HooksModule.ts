@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join } from "node:path";
 
 import {
     withAgentDatabase,
@@ -46,6 +46,7 @@ import {
 } from "./HookConfiguration.js";
 import { hookMatcherIsValid, hookMatcherMatches, hookToolMatchNames } from "./impl/hookMatcher.js";
 import { interpretHookRun, type HookRunVerdict } from "./impl/interpretHookRun.js";
+import { isTrustedProject } from "./impl/isTrustedProject.js";
 import { killHookTree, runHookCommand } from "./impl/runHookCommand.js";
 import { hookToolArguments, hookToolView, type HookToolView } from "./impl/hookToolView.js";
 
@@ -710,7 +711,7 @@ export class HooksModule implements AgentModule {
         if (
             folder !== undefined &&
             folder.onThisMachine &&
-            isTrusted(folder.cwd, userFile?.trustedProjects ?? [])
+            (await isTrustedProject(folder.cwd, userFile?.trustedProjects ?? []))
         ) {
             const projectPath = join(folder.cwd, "happy.toml");
             const project = await this.#cachedFile<ParsedHookTable>(ctx, projectPath, tomlHooks);
@@ -786,18 +787,6 @@ function tomlHooks(text: string, label: string): ParsedHookTable | undefined {
     const table = parseToml(text);
     if (table.hooks === undefined) return undefined;
     return parseHookTable(table.hooks, `${label} [hooks]`);
-}
-
-/** Whether a folder is, or is inside, one the person trusted with project hooks. */
-function isTrusted(cwd: string, trusted: readonly string[]): boolean {
-    const folder = resolve(cwd);
-    return trusted.some((entry) => {
-        const expanded =
-            entry === "~" || entry.startsWith("~/") ? join(homedir(), entry.slice(1)) : entry;
-        if (!isAbsolute(expanded)) return false;
-        const path = relative(resolve(expanded), folder);
-        return path === "" || (!path.startsWith("..") && !isAbsolute(path));
-    });
 }
 
 /**

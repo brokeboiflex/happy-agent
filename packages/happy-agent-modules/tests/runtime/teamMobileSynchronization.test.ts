@@ -13,6 +13,7 @@ import {
 import { ScriptedProvider } from "../support/ScriptedProvider.js";
 import { createMobileRelayFixture } from "../support/MobileRelayFixture.js";
 import { createHappySpawnSessionId } from "../../sources/happy/createHappySpawnSessionId.js";
+import { timeLeft } from "../support/testTimeLeft.js";
 
 describe("parallel personal mobile synchronization", () => {
     it("pairs two accounts, attributes phone messages, reconnects both, and unlinks only the caller", async () => {
@@ -145,32 +146,24 @@ describe("parallel personal mobile synchronization", () => {
             ]);
             relay.authorize(alicePairing.integration.authorization!.data, "alice-mobile");
             relay.authorize(bobPairing.integration.authorization!.data, "bob-mobile");
-            await vi.waitFor(
-                async () => {
-                    expect((await alice.getHappyIntegration()).integration.status).toBe(
-                        "connected",
-                    );
-                    expect((await bob.getHappyIntegration()).integration.status).toBe("connected");
-                    expect(relay.activeMachines()).toEqual(["alice-mobile", "bob-mobile"]);
-                    expect(
-                        [...relay.sessions.values()].filter((session) => session.botId === bot.id),
-                    ).toHaveLength(2);
-                },
-                { timeout: 10_000 },
-            );
+            await vi.waitFor(async () => {
+                expect((await alice.getHappyIntegration()).integration.status).toBe("connected");
+                expect((await bob.getHappyIntegration()).integration.status).toBe("connected");
+                expect(relay.activeMachines()).toEqual(["alice-mobile", "bob-mobile"]);
+                expect(
+                    [...relay.sessions.values()].filter((session) => session.botId === bot.id),
+                ).toHaveLength(2);
+            }, timeLeft());
             expect(new Set(relay.machines.values()).size).toBe(2);
             const taskSession = (account: string, taskId: string) => {
                 const ids = relay.taskSessions(account, taskId);
                 expect(ids).toHaveLength(1);
                 return ids[0]!;
             };
-            await vi.waitFor(
-                () => {
-                    taskSession("alice-mobile", task.id);
-                    taskSession("bob-mobile", bobTask.id);
-                },
-                { timeout: 10_000 },
-            );
+            await vi.waitFor(() => {
+                taskSession("alice-mobile", task.id);
+                taskSession("bob-mobile", bobTask.id);
+            }, timeLeft());
             expect(relay.taskSessions("bob-mobile", task.id)).toEqual([]);
             expect(relay.taskSessions("alice-mobile", bobTask.id)).toEqual([]);
             const aliceTaskSession = taskSession("alice-mobile", task.id);
@@ -190,16 +183,13 @@ describe("parallel personal mobile synchronization", () => {
                 "project",
             );
             const joined = await bob.joinTask(task.id);
-            await vi.waitFor(
-                () => {
-                    const sid = taskSession("bob-mobile", task.id);
-                    expect(relay.sessionMetadata("bob-mobile", sid)).toMatchObject({
-                        task: { canArchive: false, orderKey: joined.membership!.orderKey },
-                    });
-                    expect(relay.rpcMethods("bob-mobile")).toContain(`${sid}:leaveTask`);
-                },
-                { timeout: 10_000 },
-            );
+            await vi.waitFor(() => {
+                const sid = taskSession("bob-mobile", task.id);
+                expect(relay.sessionMetadata("bob-mobile", sid)).toMatchObject({
+                    task: { canArchive: false, orderKey: joined.membership!.orderKey },
+                });
+                expect(relay.rpcMethods("bob-mobile")).toContain(`${sid}:leaveTask`);
+            }, timeLeft());
             const bobTaskSession = taskSession("bob-mobile", task.id);
             const aliceProfile = (await alice.getProfile()).profile;
             await alice.updateProfile({ name: "Alice Updated" }, { ifMatch: aliceProfile.version });
@@ -208,7 +198,7 @@ describe("parallel personal mobile synchronization", () => {
                     expect(relay.sessionMetadata("bob-mobile", bobTaskSession)).toMatchObject({
                         task: { owner: { userId: owners[0], name: "Alice Updated" } },
                     }),
-                { timeout: 5_000 },
+                timeLeft(),
             );
             expect(await relay.callRpc("bob-mobile", `${bobTaskSession}:killSession`, {})).toEqual({
                 error: "Only the task's owner or the team owner can archive this task.",
@@ -218,17 +208,14 @@ describe("parallel personal mobile synchronization", () => {
                 await alice.renameTask(task.id, { name: "Renamed task" }, { ifMatch: task.version })
             ).task;
             const reordered = await bob.reorderTask(task.id, { afterId: bobTask.id });
-            await vi.waitFor(
-                () => {
-                    expect(relay.sessionMetadata("bob-mobile", bobTaskSession)).toMatchObject({
-                        task: { name: renamed.name, orderKey: reordered.membership!.orderKey },
-                    });
-                    expect(relay.sessionMetadata("alice-mobile", aliceTaskSession)).toMatchObject({
-                        task: { name: renamed.name, orderKey: aliceMembership.orderKey },
-                    });
-                },
-                { timeout: 5_000 },
-            );
+            await vi.waitFor(() => {
+                expect(relay.sessionMetadata("bob-mobile", bobTaskSession)).toMatchObject({
+                    task: { name: renamed.name, orderKey: reordered.membership!.orderKey },
+                });
+                expect(relay.sessionMetadata("alice-mobile", aliceTaskSession)).toMatchObject({
+                    task: { name: renamed.name, orderKey: aliceMembership.orderKey },
+                });
+            }, timeLeft());
             const taskMode = {
                 providerId: "gym",
                 modelId: "gym/model",
@@ -242,20 +229,17 @@ describe("parallel personal mobile synchronization", () => {
                     expect(JSON.stringify(relay.outgoing.get(bobTaskSession))).toContain(
                         "Before leaving task",
                     ),
-                { timeout: 5_000 },
+                timeLeft(),
             );
             expect(await relay.callRpc("bob-mobile", `${bobTaskSession}:leaveTask`, {})).toEqual({
                 success: true,
             });
-            await vi.waitFor(
-                () => {
-                    expect(relay.sessionMetadata("bob-mobile", bobTaskSession).lifecycleState).toBe(
-                        "archived",
-                    );
-                    expect(relay.machineRooms("bob-mobile")).not.toContain(bobTaskSession);
-                },
-                { timeout: 5_000 },
-            );
+            await vi.waitFor(() => {
+                expect(relay.sessionMetadata("bob-mobile", bobTaskSession).lifecycleState).toBe(
+                    "archived",
+                );
+                expect(relay.machineRooms("bob-mobile")).not.toContain(bobTaskSession);
+            }, timeLeft());
             expect((await bob.getTask(task.id)).membership).toBeNull();
             expect((await alice.getTask(task.id)).task.status).toBe("active");
             expect(relay.machineRooms("alice-mobile")).toContain(aliceTaskSession);
@@ -275,7 +259,7 @@ describe("parallel personal mobile synchronization", () => {
                     expect(JSON.stringify(relay.outgoing.get(aliceTaskSession))).toContain(
                         "Only current task members",
                     ),
-                { timeout: 5_000 },
+                timeLeft(),
             );
             expect(JSON.stringify(relay.outgoing.get(bobTaskSession) ?? [])).toBe(
                 formerMemberOutput,
@@ -287,7 +271,7 @@ describe("parallel personal mobile synchronization", () => {
                     expect(relay.sessionMetadata("bob-mobile", bobTaskSession).lifecycleState).toBe(
                         "active",
                     ),
-                { timeout: 5_000 },
+                timeLeft(),
             );
             expect(taskSession("bob-mobile", task.id)).toBe(bobTaskSession);
             await alice.sendMessage(task.agent.id, {
@@ -299,7 +283,7 @@ describe("parallel personal mobile synchronization", () => {
                     expect(JSON.stringify(relay.outgoing.get(bobTaskSession))).toContain(
                         "After rejoining task",
                     ),
-                { timeout: 5_000 },
+                timeLeft(),
             );
             const rejoinedOutput = relay.outgoing.get(bobTaskSession) ?? [];
             expect(
@@ -312,31 +296,25 @@ describe("parallel personal mobile synchronization", () => {
             expect(
                 await relay.callRpc("alice-mobile", `${aliceTaskSession}:killSession`, {}),
             ).toEqual({ success: true });
-            await vi.waitFor(
-                () => {
-                    expect(
-                        relay.sessionMetadata("alice-mobile", aliceTaskSession).lifecycleState,
-                    ).toBe("archived");
-                    expect(relay.sessionMetadata("bob-mobile", bobTaskSession).lifecycleState).toBe(
-                        "archived",
-                    );
-                },
-                { timeout: 5_000 },
-            );
+            await vi.waitFor(() => {
+                expect(relay.sessionMetadata("alice-mobile", aliceTaskSession).lifecycleState).toBe(
+                    "archived",
+                );
+                expect(relay.sessionMetadata("bob-mobile", bobTaskSession).lifecycleState).toBe(
+                    "archived",
+                );
+            }, timeLeft());
             const archivedTask = (await alice.getTask(task.id)).task;
             expect(archivedTask.status).toBe("archived");
             await alice.unarchiveTask(task.id, { ifMatch: archivedTask.version });
-            await vi.waitFor(
-                () => {
-                    expect(
-                        relay.sessionMetadata("alice-mobile", aliceTaskSession).lifecycleState,
-                    ).toBe("active");
-                    expect(relay.sessionMetadata("bob-mobile", bobTaskSession).lifecycleState).toBe(
-                        "active",
-                    );
-                },
-                { timeout: 5_000 },
-            );
+            await vi.waitFor(() => {
+                expect(relay.sessionMetadata("alice-mobile", aliceTaskSession).lifecycleState).toBe(
+                    "active",
+                );
+                expect(relay.sessionMetadata("bob-mobile", bobTaskSession).lifecycleState).toBe(
+                    "active",
+                );
+            }, timeLeft());
             await bob.leaveTask(task.id);
             // The API and relay expose precisely the same caller-relative archival matrix.
             const orphan = await runtime!.modules.tasks.create(
@@ -359,15 +337,19 @@ describe("parallel personal mobile synchronization", () => {
                             ).toMatchObject({
                                 task: { canArchive: current.task.canArchive },
                             }),
-                        { timeout: 5_000 },
+                        timeLeft(),
                     );
                 }
             }
             expect((await alice.getTask(orphan.id)).task.canArchive).toBe(true);
             expect((await bob.getTask(orphan.id)).task.canArchive).toBe(false);
             const orphanSession = taskSession("alice-mobile", orphan.id);
-            await vi.waitFor(() =>
-                expect(relay.rpcMethods("alice-mobile")).toContain(`${orphanSession}:killSession`),
+            await vi.waitFor(
+                () =>
+                    expect(relay.rpcMethods("alice-mobile")).toContain(
+                        `${orphanSession}:killSession`,
+                    ),
+                timeLeft(),
             );
             expect(await relay.callRpc("alice-mobile", `${orphanSession}:killSession`, {})).toEqual(
                 { success: true },
@@ -394,26 +376,22 @@ describe("parallel personal mobile synchronization", () => {
             expect((await alice.getTask(colliding.id)).task.ownerUserId).toBe(owners[0]);
             relay.deliver("alice-mobile", bot.id, "Alice speaks from her phone.");
             relay.deliver("bob-mobile", bot.id, "Bob speaks from his phone.");
-            await vi.waitFor(
-                async () => {
-                    const history = await alice.getMessages(bot.agent.id);
-                    const messages = history.runs.flatMap((run) => run.messages);
-                    for (const [index, text] of [
-                        "Alice speaks from her phone.",
-                        "Bob speaks from his phone.",
-                    ].entries()) {
-                        const message = messages.find((message) =>
-                            JSON.stringify(message.content).includes(text),
-                        );
-                        expect(message?.metadata.userId).toBe(owners[index]);
-                    }
-                },
-                { timeout: 10_000 },
-            );
+            await vi.waitFor(async () => {
+                const history = await alice.getMessages(bot.agent.id);
+                const messages = history.runs.flatMap((run) => run.messages);
+                for (const [index, text] of [
+                    "Alice speaks from her phone.",
+                    "Bob speaks from his phone.",
+                ].entries()) {
+                    const message = messages.find((message) =>
+                        JSON.stringify(message.content).includes(text),
+                    );
+                    expect(message?.metadata.userId).toBe(owners[index]);
+                }
+            }, timeLeft());
             // Composer drafts are private per member: each phone mirrors only its owner's.
             // A session starts at most one full pass a second, so a draft can take that long to
             // cross in either direction.
-            const paced = { timeout: 5_000 };
             const draft = (text: string) => ({
                 text,
                 providerId: "gym",
@@ -435,7 +413,7 @@ describe("parallel personal mobile synchronization", () => {
                         draft: draft("Alice desktop"),
                         draftUpdatedAt: 200,
                     }),
-                paced,
+                timeLeft(),
             );
             expect(relay.metadata("bob-mobile", bot.id).draftUpdatedAt).toBeNull();
             expect((await bob.getAgentDraft(agentId)).draft).toEqual({
@@ -452,7 +430,7 @@ describe("parallel personal mobile synchronization", () => {
                         value: draft("Bob phone"),
                         updatedAt: 300,
                     }),
-                paced,
+                timeLeft(),
             );
             expect((await alice.getAgentDraft(agentId)).draft).toEqual({
                 value: draft("Alice desktop"),
@@ -470,7 +448,7 @@ describe("parallel personal mobile synchronization", () => {
                         draft: draft("Bob phone"),
                         draftUpdatedAt: 300,
                     }),
-                paced,
+                timeLeft(),
             );
             relay.updateMetadata("alice-mobile", bot.id, { draft: null, draftUpdatedAt: 400 });
             await vi.waitFor(
@@ -479,7 +457,7 @@ describe("parallel personal mobile synchronization", () => {
                         value: null,
                         updatedAt: 400,
                     }),
-                paced,
+                timeLeft(),
             );
             expect((await bob.getAgentDraft(agentId)).draft).toEqual({
                 value: draft("Bob phone"),
@@ -495,7 +473,7 @@ describe("parallel personal mobile synchronization", () => {
                     expect(relay.sessionMetadata("bob-mobile", bobTaskSession).lifecycleState).toBe(
                         "active",
                     ),
-                { timeout: 5_000 },
+                timeLeft(),
             );
             await runtime!.modules.happy.stop();
             await bob.leaveTask(task.id);
@@ -510,28 +488,20 @@ describe("parallel personal mobile synchronization", () => {
             // Remove Bob's membership while that connection is offline, leaving an active
             // remote projection for cold startup reaping to retire without fresh task reads.
             ({ alice, bob } = await start());
-            await vi.waitFor(
-                async () => {
-                    expect((await alice.getHappyIntegration()).integration.status).toBe(
-                        "connected",
-                    );
-                    expect((await bob.getHappyIntegration()).integration.status).toBe("connected");
-                    expect(relay.activeMachines()).toEqual(["alice-mobile", "bob-mobile"]);
-                },
-                { timeout: 10_000 },
-            );
+            await vi.waitFor(async () => {
+                expect((await alice.getHappyIntegration()).integration.status).toBe("connected");
+                expect((await bob.getHappyIntegration()).integration.status).toBe("connected");
+                expect(relay.activeMachines()).toEqual(["alice-mobile", "bob-mobile"]);
+            }, timeLeft());
             expect(relay.machines).toEqual(identities);
-            await vi.waitFor(
-                () => {
-                    expect(relay.machineRooms("alice-mobile")).toContain(aliceTaskSession);
-                    expect(relay.machineRooms("bob-mobile")).not.toContain(bobTaskSession);
-                    expect(relay.sessionMetadata("bob-mobile", bobTaskSession)).toMatchObject({
-                        lifecycleState: "archived",
-                        task: { name: "Renamed task" },
-                    });
-                },
-                { timeout: 5_000 },
-            );
+            await vi.waitFor(() => {
+                expect(relay.machineRooms("alice-mobile")).toContain(aliceTaskSession);
+                expect(relay.machineRooms("bob-mobile")).not.toContain(bobTaskSession);
+                expect(relay.sessionMetadata("bob-mobile", bobTaskSession)).toMatchObject({
+                    lifecycleState: "archived",
+                    task: { name: "Renamed task" },
+                });
+            }, timeLeft());
             expect(taskSession("alice-mobile", task.id)).toBe(aliceTaskSession);
             expect(
                 [...relay.sessions.values()].filter((session) => session.botId === bot.id),
@@ -548,43 +518,38 @@ describe("parallel personal mobile synchronization", () => {
             await runtime!.close();
             runtime = undefined;
             ({ alice, bob } = await start());
-            await vi.waitFor(
-                async () => {
-                    expect((await alice.getHappyIntegration()).integration).toMatchObject({
-                        status: "failed",
-                        configured: false,
-                        error: { code: "credentials_rejected" },
-                    });
-                    expect((await bob.getHappyIntegration()).integration.status).toBe("connected");
-                    expect(relay.activeMachines()).toEqual(["bob-mobile"]);
-                },
-                { timeout: 10_000 },
-            );
+            await vi.waitFor(async () => {
+                expect((await alice.getHappyIntegration()).integration).toMatchObject({
+                    status: "failed",
+                    configured: false,
+                    error: { code: "credentials_rejected" },
+                });
+                expect((await bob.getHappyIntegration()).integration.status).toBe("connected");
+                expect(relay.activeMachines()).toEqual(["bob-mobile"]);
+            }, timeLeft());
             const bobBefore = (await bob.getHappyIntegration()).integration;
             await alice.disconnectHappyIntegration();
             expect((await bob.getHappyIntegration()).integration).toEqual(bobBefore);
-            await vi.waitFor(() => expect(relay.activeMachines()).toEqual(["bob-mobile"]));
+            await vi.waitFor(
+                () => expect(relay.activeMachines()).toEqual(["bob-mobile"]),
+                timeLeft(),
+            );
             relay.deliver("bob-mobile", bot.id, "Bob is still connected.");
             await vi.waitFor(
                 async () =>
                     expect(JSON.stringify(await bob.getMessages(bot.agent.id))).toContain(
                         "Bob is still connected.",
                     ),
-                { timeout: 10_000 },
+                timeLeft(),
             );
             // Pairing Alice's daemon to another phone account must not reuse the machine id the
             // first account owns; Happy refuses it, so a fresh one is registered instead.
             const repairing = await alice.startHappyIntegration();
             relay.authorize(repairing.integration.authorization!.data, "alice-second");
-            await vi.waitFor(
-                async () => {
-                    expect((await alice.getHappyIntegration()).integration.status).toBe(
-                        "connected",
-                    );
-                    expect(relay.activeMachines()).toEqual(["alice-second", "bob-mobile"]);
-                },
-                { timeout: 10_000 },
-            );
+            await vi.waitFor(async () => {
+                expect((await alice.getHappyIntegration()).integration.status).toBe("connected");
+                expect(relay.activeMachines()).toEqual(["alice-second", "bob-mobile"]);
+            }, timeLeft());
             expect(relay.machines.get("alice-second")).not.toBe(relay.machines.get("alice-mobile"));
             expect(await readFile(join(happyHome, "access.key"), "utf8")).toBe(external);
         } finally {

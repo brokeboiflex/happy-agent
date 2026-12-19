@@ -18,7 +18,7 @@ hook already refused.
 
 The user's `hooks.json`, `[hooks]` in the user's `happy.toml`, and `[hooks]` in a project's root
 `happy.toml` when the user's `hooks.json` lists that folder or one above it under
-`trustedProjects`. Each file is parsed again only when its size or modification time changes; a
+`trustedProjects`, matched by the path the folder was opened at or its real path (`impl/isTrustedProject.ts`). Each file is parsed again only when its size or modification time changes; a
 broken file is reported once per version and contributes nothing. Parsing is lenient per handler: a
 hook type other than `command`, or Claude's `if` filter, skips that handler with a warning.
 

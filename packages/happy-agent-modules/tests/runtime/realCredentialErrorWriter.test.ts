@@ -11,6 +11,7 @@ import {
     writerMode,
     writerFailureText,
 } from "../support/credentialWriterRuntime.js";
+import { timeLeft } from "../support/testTimeLeft.js";
 
 const hasErrorSchema = Type.Object({ error: Type.Unknown() });
 const failedProviderEventSchema = Type.Object(
@@ -82,7 +83,7 @@ inference_max_retries = 0
                             (run) => run.status === "failed",
                         ),
                     ).toBe(true),
-                { timeout: 10_000, interval: 10 },
+                { ...timeLeft(), interval: 10 },
             );
             const done = events.findLast(
                 (event) =>
@@ -263,7 +264,7 @@ describe.each(["owner", "member", "unresolved"] as const)("real writer for %s", 
                                 });
                             expect(sourceEvent).toBeDefined();
                         },
-                        { timeout: 5_000, interval: 10 },
+                        { ...timeLeft(), interval: 10 },
                     );
                     const emittedId = (sourceEvent!.payload as { message: Message }).message.id;
                     expect.soft(emittedId).toBe(failure.id);
@@ -499,7 +500,7 @@ async function fail(
                     acceptedRunId = acceptance.payload.startedRun.id;
                 expect(acceptedRunId).toBeDefined();
             },
-            { timeout: 10_000, interval: 10 },
+            { ...timeLeft(), interval: 10 },
         );
         let message: Message | undefined;
         await vi.waitFor(
@@ -519,7 +520,7 @@ async function fail(
                     );
                 expect(message).toBeDefined();
             },
-            { timeout: 10_000, interval: 10 },
+            { ...timeLeft(), interval: 10 },
         );
         // API.md:8959-8963: run.finished is terminal with no immediate successor, and the agent is idle.
         await vi.waitFor(
@@ -530,12 +531,12 @@ async function fail(
                             event.type === "run.finished" && event.payload.run.id === acceptedRunId,
                     ),
                 ).toBe(true),
-            { timeout: 10_000, interval: 10 },
+            { ...timeLeft(), interval: 10 },
         );
         await vi.waitFor(
             async () =>
                 expect((await fixture.owner.getAgent(fixture.agent.id)).agent.status).toBe("idle"),
-            { timeout: 10_000, interval: 10 },
+            { ...timeLeft(), interval: 10 },
         );
         const configurations = (await fixture.reader.getMessages(fixture.agent.id)).runs
             .flatMap((run) => run.messages)

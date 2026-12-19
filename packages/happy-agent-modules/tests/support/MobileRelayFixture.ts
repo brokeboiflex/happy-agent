@@ -4,6 +4,7 @@ import { hsalsa, secretbox } from "@noble/ciphers/salsa.js";
 import { u8, u32 } from "@noble/ciphers/utils.js";
 import { x25519 } from "@noble/curves/ed25519.js";
 import { WebSocketServer, type WebSocket } from "ws";
+import { timeLeft } from "./testTimeLeft.js";
 
 /**
  * A local Happy mobile protocol peer with distinct accounts and real encrypted transport.
@@ -510,10 +511,12 @@ export async function createMobileRelayFixture(
             if (socket === undefined) throw new Error(`RPC not registered: ${method}`);
             const id = String(++nextRpc);
             const answer = await new Promise<string>((resolve, reject) => {
+                // The daemon answers after real work, such as creating a task, so the call may
+                // take what is left of the test rather than a fixed few seconds.
                 const timer = setTimeout(() => {
                     rpcAnswers.delete(id);
                     reject(new Error(`RPC timed out: ${method}`));
-                }, 5_000);
+                }, timeLeft().timeout);
                 rpcAnswers.set(id, (value) => {
                     clearTimeout(timer);
                     rpcAnswers.delete(id);

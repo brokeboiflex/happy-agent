@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type * as acp from "@agentclientprotocol/sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ProviderUsage } from "@/core/ProviderUsage.js";
 import type { AcpConnection } from "@/protocol/acp/AcpConnection.js";
@@ -53,6 +53,53 @@ describe("codexAppServerConnect", () => {
             });
             expect(response.stopReason).toBe("end_turn");
             expect(updates).toEqual(["agent_message_chunk"]);
+        } finally {
+            connection.terminate();
+        }
+    });
+
+    it("refuses a request after Codex exits, without writing to its closed input", async () => {
+        const connection = await connect([]);
+        connection.terminate();
+        await connection.exited;
+        await expect(connection.conn.newSession({ cwd: tmpdir(), mcpServers: [] })).rejects.toThrow(
+            "Codex exited",
+        );
+    });
+
+    it("survives Codex closing its input while a request is written, and ends with its exit", async () => {
+        // Codex stops reading, so the next write fails with EPIPE, and exits a moment later.
+        // It reads its input synchronously, so closing descriptor 0 really closes the pipe.
+        const server = [
+            'const fs = require("node:fs");',
+            "let buffered = '';",
+            "const line = () => {",
+            "    const chunk = Buffer.alloc(65536);",
+            "    while (!buffered.includes('\\n')) {",
+            "        const read = fs.readSync(0, chunk, 0, chunk.length, null);",
+            "        buffered += chunk.subarray(0, read).toString();",
+            "    }",
+            "    const end = buffered.indexOf('\\n');",
+            "    const text = buffered.slice(0, end);",
+            "    buffered = buffered.slice(end + 1);",
+            "    return JSON.parse(text);",
+            "};",
+            "const initialize = line();",
+            "fs.writeSync(1, JSON.stringify({ id: initialize.id, result: {} }) + '\\n');",
+            "line();",
+            "fs.closeSync(0);",
+            "fs.writeSync(2, 'stopped reading\\n');",
+            "setTimeout(() => process.exit(0), 1000);",
+        ].join("\n");
+        const connection = await codexAppServerConnect({
+            command: process.execPath,
+            args: ["--eval", server],
+        })(mkdtempSync(join(tmpdir(), "codex-app-server-")), {} as acp.Client);
+        try {
+            await vi.waitFor(() => expect(connection.stderr()).toContain("stopped reading"));
+            await expect(
+                connection.conn.newSession({ cwd: tmpdir(), mcpServers: [] }),
+            ).rejects.toThrow("Codex exited");
         } finally {
             connection.terminate();
         }

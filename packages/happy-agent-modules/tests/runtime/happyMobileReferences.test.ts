@@ -11,6 +11,7 @@ import {
 } from "../../sources/runtime/startHappyAgentRuntime.js";
 import { createMobileRelayFixture } from "../support/MobileRelayFixture.js";
 import { ScriptedProvider, type ScriptedTurn } from "../support/ScriptedProvider.js";
+import { timeLeft } from "../support/testTimeLeft.js";
 
 const ACCOUNT = "phone";
 const cleanups: (() => Promise<void>)[] = [];
@@ -82,13 +83,10 @@ async function linkedDaemon(
         expect(ids).toHaveLength(1);
         return ids[0]!;
     };
-    await vi.waitFor(
-        async () => {
-            expect((await client.getHappyIntegration()).integration.status).toBe("connected");
-            sessionOf(bot.id);
-        },
-        { timeout: 10_000 },
-    );
+    await vi.waitFor(async () => {
+        expect((await client.getHappyIntegration()).integration.status).toBe("connected");
+        sessionOf(bot.id);
+    }, timeLeft());
     return { bot, bots, client, relay, sessionOf };
 }
 
@@ -125,17 +123,14 @@ describe("Happy links on the phone", () => {
         const sid = sessionOf(bot.id);
 
         relay.deliver(ACCOUNT, bot.id, "What did you publish?");
-        await vi.waitFor(
-            () => {
-                const sent = JSON.stringify(relay.outgoing.get(sid) ?? []);
-                expect(sent).toContain(
-                    JSON.stringify(
-                        `Published Q3 \\*revenue\\* report for ${bot.name}. It starts in index.ts:3 and index.ts:4. The old one, Q2 report, is gone, and so is an unavailable artifact. Write links like \`[x](happy://artifacts/x)\`.`,
-                    ).slice(1, -1),
-                );
-            },
-            { timeout: 10_000 },
-        );
+        await vi.waitFor(() => {
+            const sent = JSON.stringify(relay.outgoing.get(sid) ?? []);
+            expect(sent).toContain(
+                JSON.stringify(
+                    `Published Q3 \\*revenue\\* report for ${bot.name}. It starts in index.ts:3 and index.ts:4. The old one, Q2 report, is gone, and so is an unavailable artifact. Write links like \`[x](happy://artifacts/x)\`.`,
+                ).slice(1, -1),
+            );
+        }, timeLeft());
         // The daemon's own history keeps exactly what the agent wrote.
         const history = await messages(client, bot.agent.id);
         expect(history).toContain(

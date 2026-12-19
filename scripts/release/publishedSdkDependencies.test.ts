@@ -4,20 +4,25 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-/**
- * The SDK packages whose sources live here but which are always consumed from npm.
- *
+/*
  * pnpm gives a `workspace:*` link and a version pin two separate copies of the same package, and
  * two copies mean two copies of every class: `instanceof` fails across the seam, and an error
  * thrown by one copy is not recognized by the other. Every package therefore has to resolve to
- * the same published version, including pnpm's root override for frozen package declarations.
+ * one copy of each SDK package, including through pnpm's root override.
  */
-const PUBLISHED_SDK_PACKAGES = [
+
+/**
+ * The SDK packages this fork builds from its own workspace (AGENTS.md, "Hermit fork: what differs
+ * from upstream"): every consumer and the root override link the one workspace copy.
+ */
+const WORKSPACE_SDK_PACKAGES = [
     "@slopus/happy-providers",
     "@slopus/happy-agent-base",
     "@slopus/happy-agent-client",
-    "@slopus/happy-agent-compute",
 ] as const;
+
+/** The SDK packages whose sources live here but which are always consumed from npm. */
+const PUBLISHED_SDK_PACKAGES = ["@slopus/happy-agent-compute"] as const;
 
 const PACKAGES_DIRECTORY = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "packages");
 
@@ -49,6 +54,28 @@ function publishedVersion(dependency: string, specifier: string): string {
     const aliasPrefix = `npm:${dependency}@`;
     return specifier.startsWith(aliasPrefix) ? specifier.slice(aliasPrefix.length) : specifier;
 }
+
+describe("workspace SDK dependencies", () => {
+    for (const dependency of WORKSPACE_SDK_PACKAGES) {
+        it(`links ${dependency} to the one workspace copy everywhere`, async () => {
+            const declared = await declaredVersions(dependency);
+            assert.ok(declared.size > 0, `No package declares ${dependency}.`);
+            const pinned = [...declared]
+                .filter(([, specifier]) => specifier !== "workspace:*")
+                .map(([name, specifier]) => `${name} (${specifier})`);
+            assert.deepEqual(
+                pinned,
+                [],
+                `${dependency} must link the workspace copy, but ${pinned.join(", ")} does not.`,
+            );
+            assert.equal(
+                await rootOverride(dependency),
+                "workspace:*",
+                `The root override must point ${dependency} at the workspace copy.`,
+            );
+        });
+    }
+});
 
 describe("published SDK dependencies", () => {
     for (const dependency of PUBLISHED_SDK_PACKAGES) {

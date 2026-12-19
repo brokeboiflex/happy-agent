@@ -2,6 +2,7 @@ import { CodexProvider, type BaseProvider, type SessionEvent } from "@slopus/hap
 import { expect, it, vi } from "vitest";
 import { ScriptedSession } from "../support/ScriptedProvider.js";
 import { credentialWriterRuntime, writerMode } from "../support/credentialWriterRuntime.js";
+import { timeLeft } from "../support/testTimeLeft.js";
 
 it.each(["settlement", "abort", "reservation error"] as const)(
     "releases an actually prepared inference after real %s",
@@ -71,7 +72,7 @@ it.each(["settlement", "abort", "reservation error"] as const)(
                 text: "Exercise prepared lifetime.",
                 mode: writerMode,
             });
-            await vi.waitFor(() => expect(entered).toBe(true));
+            await vi.waitFor(() => expect(entered).toBe(true), timeLeft());
             expect(stores.size).toBe(1);
             expect(preparedSize).toBe(1);
             if (ending === "abort") await fixture.owner.abortAgent(fixture.agent.id);
@@ -91,7 +92,7 @@ it.each(["settlement", "abort", "reservation error"] as const)(
                     ).toBe(true);
                     for (const store of stores) expect(store.size).toBe(0);
                 },
-                { timeout: 10_000, interval: 10 },
+                { ...timeLeft(), interval: 10 },
             );
             if (ending === "reservation error") {
                 const messages = (await fixture.owner.getMessages(fixture.agent.id)).runs.flatMap(

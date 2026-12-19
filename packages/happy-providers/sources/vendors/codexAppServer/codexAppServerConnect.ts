@@ -130,6 +130,8 @@ class CodexAppServer implements AcpAgentConnection {
     #notifications: Promise<void> = Promise.resolve();
     #stderr = "";
     #models: Promise<readonly CodexModel[]> | undefined;
+    /** Why Codex ended; set once, after which nothing is written to it and requests fail at once. */
+    #exitError: Error | undefined;
     readonly exited: Promise<Error>;
 
     constructor(
@@ -150,11 +152,15 @@ class CodexAppServer implements AcpAgentConnection {
             ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
             stdio: ["pipe", "pipe", "pipe"],
         });
+        // A write Codex can no longer read fails with EPIPE; its exit settles what was waiting.
+        this.#child.stdin.on("error", () => undefined);
         this.#child.stderr.on("data", (chunk: Buffer) => {
             this.#stderr = (this.#stderr + chunk.toString("utf8")).slice(-4000);
         });
         this.exited = new Promise<Error>((resolve) => {
             const end = (error: Error): void => {
+                if (this.#exitError !== undefined) return;
+                this.#exitError = error;
                 for (const pending of this.#pending.values()) pending.reject(error);
                 this.#pending.clear();
                 for (const thread of this.#threads.values()) {
@@ -554,6 +560,7 @@ class CodexAppServer implements AcpAgentConnection {
     }
 
     async #request(method: string, params: unknown): Promise<unknown> {
+        if (this.#exitError !== undefined) throw this.#exitError;
         const id = this.#nextId++;
         return await new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
@@ -576,7 +583,8 @@ class CodexAppServer implements AcpAgentConnection {
     }
 
     #send(message: Record<string, unknown>): void {
-        if (this.#child.stdin.writable) this.#child.stdin.write(`${JSON.stringify(message)}\n`);
+        if (this.#exitError === undefined && this.#child.stdin.writable)
+            this.#child.stdin.write(`${JSON.stringify(message)}\n`);
     }
 }
 

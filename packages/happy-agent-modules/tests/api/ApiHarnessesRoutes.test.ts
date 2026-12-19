@@ -53,6 +53,7 @@ import {
     startHappyAgentRuntime,
     type HappyAgentRuntime,
 } from "../../sources/runtime/startHappyAgentRuntime.js";
+import { timeLeft } from "../support/testTimeLeft.js";
 import { TeamAuthenticationError, withTeamUser } from "../../sources/team/index.js";
 
 const DEFAULT_MODE = {
@@ -154,11 +155,14 @@ class ScriptedHarnessProvider extends BaseProvider {
     }
 }
 
-async function waitFor<T>(
-    check: () => T | Promise<T>,
-    timeoutMs = 10_000,
-): Promise<NonNullable<T>> {
-    const deadline = Date.now() + timeoutMs;
+/**
+ * Waits drive a real runtime, whose first turn also builds the workspace's checkpoint repository
+ * with fifteen git processes. A turn took about a second beside the rest of the API suite and more
+ * than ten under heavier load, which a ten-second wait failed although its test still had time.
+ * A wait may use whatever is left of its test's timeout, so only a hang fails it.
+ */
+async function waitFor<T>(check: () => T | Promise<T>): Promise<NonNullable<T>> {
+    const deadline = Date.now() + timeLeft().timeout;
     while (Date.now() < deadline) {
         const value = await check();
         if (value !== undefined && value !== null && value !== false) {

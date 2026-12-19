@@ -14,6 +14,7 @@ import {
     type HappyAgentRuntime,
 } from "../../sources/runtime/startHappyAgentRuntime.js";
 import { ScriptedProvider } from "../support/ScriptedProvider.js";
+import { timeLeft } from "../support/testTimeLeft.js";
 
 const clientId = "client_01KZD3XE9YAFAMT0P8TD4HP73E";
 const organizationId = "org_test123";
@@ -288,22 +289,19 @@ describe("team authorship across the real runtime and HTTP API", () => {
         // A graceful stop drains current work but preserves the queued author for restoration.
         await stop();
         clients = await start();
-        await vi.waitFor(
-            async () => {
-                const history = await clients.alice.getMessages(agent.id);
-                expect((await clients.alice.getAgentBootstrap(agent.id)).pending).toEqual([]);
-                expect(
-                    history.runs
-                        .flatMap((run) => run.messages)
-                        .find((message) => message.id === queued.message.id),
-                ).toMatchObject({
-                    metadata: { userId: bobId },
-                    content: [{ type: "text", text: "Bob's original text" }],
-                });
-                expect(history.runs.every((run) => run.status !== "running")).toBe(true);
-            },
-            { timeout: 10_000 },
-        );
+        await vi.waitFor(async () => {
+            const history = await clients.alice.getMessages(agent.id);
+            expect((await clients.alice.getAgentBootstrap(agent.id)).pending).toEqual([]);
+            expect(
+                history.runs
+                    .flatMap((run) => run.messages)
+                    .find((message) => message.id === queued.message.id),
+            ).toMatchObject({
+                metadata: { userId: bobId },
+                content: [{ type: "text", text: "Bob's original text" }],
+            });
+            expect(history.runs.every((run) => run.status !== "running")).toBe(true);
+        }, timeLeft());
         const steering = await clients.bob.sendMessage(agent.id, {
             id: "bobsteer123",
             text: "Bob steers",
@@ -311,18 +309,15 @@ describe("team authorship across the real runtime and HTTP API", () => {
             delivery: "steer",
         });
         expect(steering.message).toMatchObject({ metadata: { userId: bobId }, delivery: "steer" });
-        await vi.waitFor(
-            async () => {
-                const history = await clients.alice.getMessages(agent.id);
-                expect(
-                    history.runs
-                        .flatMap((run) => run.messages)
-                        .find((message) => message.id === steering.message.id),
-                ).toMatchObject({ metadata: { userId: bobId }, status: "accepted" });
-                expect(history.runs.every((run) => run.status !== "running")).toBe(true);
-            },
-            { timeout: 10_000 },
-        );
+        await vi.waitFor(async () => {
+            const history = await clients.alice.getMessages(agent.id);
+            expect(
+                history.runs
+                    .flatMap((run) => run.messages)
+                    .find((message) => message.id === steering.message.id),
+            ).toMatchObject({ metadata: { userId: bobId }, status: "accepted" });
+            expect(history.runs.every((run) => run.status !== "running")).toBe(true);
+        }, timeLeft());
         await stop();
         clients = await start();
         const acceptedRetry = await clients.alice.sendMessage(agent.id, {
@@ -451,23 +446,20 @@ describe("team authorship across the real runtime and HTTP API", () => {
             text: "My profile changed",
             mode,
         });
-        await vi.waitFor(
-            async () => {
-                const history = await clients.bob.getMessages(agent.id);
-                expect(
-                    history.runs
-                        .flatMap((run) => run.messages)
-                        .some(
-                            (message) =>
-                                message.role === "user" &&
-                                message.id === "robert123" &&
-                                message.status === "accepted",
-                        ),
-                ).toBe(true);
-                expect(history.runs.every((run) => run.status !== "running")).toBe(true);
-            },
-            { timeout: 10_000 },
-        );
+        await vi.waitFor(async () => {
+            const history = await clients.bob.getMessages(agent.id);
+            expect(
+                history.runs
+                    .flatMap((run) => run.messages)
+                    .some(
+                        (message) =>
+                            message.role === "user" &&
+                            message.id === "robert123" &&
+                            message.status === "accepted",
+                    ),
+            ).toBe(true);
+            expect(history.runs.every((run) => run.status !== "running")).toBe(true);
+        }, timeLeft());
         const renamedContext = provider.sessions.flatMap((session) => session.requests).at(-1)!
             .context.messages;
         expect(renamedContext.at(-2)).toMatchObject({

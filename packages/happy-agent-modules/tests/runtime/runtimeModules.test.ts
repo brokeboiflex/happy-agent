@@ -54,6 +54,9 @@ afterEach(async () => {
     await rm(happyHome, { force: true, recursive: true });
 });
 
+// Each test boots and closes a complete runtime with every module, and the second also runs a
+// turn through Code Mode's native Python worker. That outran Vitest's five-second default beside
+// other suites, so each has the budget the repository's other runtime scenarios use.
 describe("the runtime's modules", () => {
     /**
      * A module that is composed here but never installed never boots, so its whole feature is
@@ -79,7 +82,7 @@ describe("the runtime's modules", () => {
         expect(composed).toContain("gemini");
         expect(composed).toContain("code-mode");
         expect(missing).toEqual([]);
-    });
+    }, 30_000);
 
     it("boots enabled Code Mode as the complete prompt and one-tool surface", async () => {
         const bootstrapConfig = await ConfigModule.load(happyHome);
@@ -131,5 +134,5 @@ describe("the runtime's modules", () => {
         );
         expect(codeModeSession?.options.instructions).toBe(MONTY_CODE_MODE_INSTRUCTIONS);
         expect(codeModeSession?.options.tools?.map((tool) => tool.name)).toEqual(["python"]);
-    });
+    }, 30_000);
 });

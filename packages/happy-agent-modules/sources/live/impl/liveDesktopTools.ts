@@ -28,11 +28,13 @@ const tool = (
         durable: false,
         shouldReviewInAutoMode: () => false,
         autoReview: "never",
-        execute: async (ctx, args) => ({
-            text: await live.runVoiceAction(ctx, agentId, {
-                ...(args as object),
-                type: name,
-            } as LiveDesktopAction),
+        execute: async (ctx, args, call) => ({
+            text: await live.runVoiceAction(
+                ctx,
+                agentId,
+                { ...(args as object), type: name } as LiveDesktopAction,
+                call.id,
+            ),
         }),
         toLLM: (result) => [{ type: "text", text: result.text }],
     });

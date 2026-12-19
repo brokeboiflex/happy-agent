@@ -33,3 +33,15 @@ same beside the native fields (`happy_tool_name` keeps `exec_command`), and a `P
 of `command` goes back into `cmd` or `patch`. The same run showed `SessionStart` reporting no
 model, because the first loop starts before its message selects one; it now fires from that first
 message. A call a hook refused no longer fires `PostToolUseFailure`, matching Claude Code.
+
+## Project trust: what looks trusted is trusted
+
+Trust compared the listed path with the agent's folder as written only. Projects are registered by
+their real path, so a `trustedProjects` entry written through a link (`/tmp` on macOS is one) never
+matched and the project's hooks silently did not run. A folder now counts as trusted when it is
+inside a listed folder either as the path it was opened at or as the real folder it is. The owner
+chose this (2026-12-19) over real-folders-only, which had also stopped trusting a folder opened
+through a link inside a trusted project: predictable and permissive beats strict here, since trust
+only decides whether a project's own `[hooks]` run, not what agents may do. The folder a link points
+to is still not trusted when opened at its own place, and a path that does not exist trusts
+nothing.

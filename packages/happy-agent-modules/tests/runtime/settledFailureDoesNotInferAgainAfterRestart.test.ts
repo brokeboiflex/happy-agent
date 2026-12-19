@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import { credentialWriterRuntime, writerMode } from "../support/credentialWriterRuntime.js";
+import { timeLeft } from "../support/testTimeLeft.js";
 
 // Maintainer discussion #9: since @slopus/happy-agent-base 0.0.66, a settled run leaves nothing
 // owed after a restart, so a trailing failure note is not answered again before the next send.
@@ -14,7 +15,8 @@ it("the restart-send regression fixture accepts the new user message and sends i
     expect(result.userRequests).toEqual([
         { method: "POST", path: "/v1/responses", sessionId: result.agentId },
     ]);
-});
+    // Two runtime boots and two turns, the same work and budget as the test below.
+}, 30_000);
 
 it("after a settled failure and restart, a new send makes exactly one foreground request", async () => {
     const result = await restartSend();
@@ -70,14 +72,14 @@ async function restartSend() {
                         ).toBe(true);
                         acceptedRunId = run!.id;
                     },
-                    { timeout: 10_000, interval: 10 },
+                    { ...timeLeft(), interval: 10 },
                 );
                 await vi.waitFor(
                     async () =>
                         expect((await fixture.owner.getAgent(fixture.agent.id)).agent.status).toBe(
                             "idle",
                         ),
-                    { timeout: 10_000, interval: 10 },
+                    { ...timeLeft(), interval: 10 },
                 );
                 return {
                     sent,

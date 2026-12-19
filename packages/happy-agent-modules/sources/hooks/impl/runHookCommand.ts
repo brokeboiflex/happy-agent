@@ -1,5 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 
+import { spawnHidden } from "../../utils/hiddenChildProcess.js";
 import type { HookCommandHandler } from "../HookConfiguration.js";
 
 /** Bytes of stdout and of stderr kept from one run; the rest is read and dropped. */
@@ -41,13 +42,12 @@ export function runHookCommand(
     return new Promise((resolve) => {
         let child: ChildProcess;
         try {
-            child = spawn(command, handler.args === undefined ? [] : [...handler.args], {
+            child = spawnHidden(command, handler.args === undefined ? [] : [...handler.args], {
                 cwd: options.cwd,
                 env: options.environment,
                 shell: handler.args === undefined,
                 stdio: ["pipe", "pipe", "pipe"],
                 detached: !windows,
-                windowsHide: true,
             });
         } catch (error) {
             resolve({
@@ -103,9 +103,8 @@ export function killHookTree(child: ChildProcess): void {
     if (pid === undefined) return;
     if (process.platform === "win32") {
         try {
-            const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
+            const killer = spawnHidden("taskkill", ["/pid", String(pid), "/T", "/F"], {
                 stdio: "ignore",
-                windowsHide: true,
             });
             killer.on("error", () => undefined);
         } catch {

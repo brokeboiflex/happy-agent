@@ -9,6 +9,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { ScriptedSession } from "../support/ScriptedProvider.js";
 import { credentialWriterRuntime, writerMode } from "../support/credentialWriterRuntime.js";
+import { timeLeft } from "../support/testTimeLeft.js";
 
 /**
  * The person's queue around a stop, through the public API: Stop takes up what they queued, a
@@ -101,11 +102,14 @@ it("takes up the messages queued behind a turn the person stops", async () => {
             text: STOPPED,
             mode: writerMode,
         });
-        await vi.waitFor(() => expect(inference.asked).toEqual([WARM_UP, STOPPED]));
+        await vi.waitFor(() => expect(inference.asked).toEqual([WARM_UP, STOPPED]), timeLeft());
         const queued = await fixture.owner.sendMessage(agentId, { text: QUEUED, mode: writerMode });
         expect(queued.message).toMatchObject({ status: "pending", delivery: "queue" });
         inference.releaseStopped();
-        await vi.waitFor(() => expect(inference.asked).toEqual([WARM_UP, STOPPED, AFTER_TOOL]));
+        await vi.waitFor(
+            () => expect(inference.asked).toEqual([WARM_UP, STOPPED, AFTER_TOOL]),
+            timeLeft(),
+        );
 
         // Stopped while waiting for the model, with the queued message already taken into the
         // turn at its tool boundary: the incident's exact shape.
@@ -113,14 +117,14 @@ it("takes up the messages queued behind a turn the person stops", async () => {
 
         await vi.waitFor(
             () => expect(inference.asked).toEqual([WARM_UP, STOPPED, AFTER_TOOL, QUEUED]),
-            { timeout: 10_000 },
+            timeLeft(),
         );
         await vi.waitFor(
             async () => {
                 const { agent } = await fixture.owner.getAgent(agentId);
                 expect(agent).toMatchObject({ status: "idle", queueHeld: false });
             },
-            { timeout: 10_000, interval: 25 },
+            { ...timeLeft(), interval: 25 },
         );
         expect((await fixture.owner.getAgentBootstrap(agentId)).pending).toEqual([]);
 
@@ -164,7 +168,7 @@ it("moves a queued message to steering so the running turn takes it up next", as
             text: STOPPED,
             mode: writerMode,
         });
-        await vi.waitFor(() => expect(inference.asked).toEqual([WARM_UP, STOPPED]));
+        await vi.waitFor(() => expect(inference.asked).toEqual([WARM_UP, STOPPED]), timeLeft());
         const queued = await fixture.owner.sendMessage(agentId, { text: QUEUED, mode: writerMode });
 
         const steered = await fixture.owner.steerQueuedMessage(agentId, queued.message.id, {
@@ -191,12 +195,13 @@ it("moves a queued message to steering so the running turn takes it up next", as
         // The tool batch ends the response, and the steering joins the turn before it asks the
         // model again.
         inference.releaseStopped();
-        await vi.waitFor(() => expect(inference.asked).toEqual([WARM_UP, STOPPED, QUEUED]), {
-            timeout: 10_000,
-        });
+        await vi.waitFor(
+            () => expect(inference.asked).toEqual([WARM_UP, STOPPED, QUEUED]),
+            timeLeft(),
+        );
         await vi.waitFor(
             async () => expect((await fixture.owner.getAgent(agentId)).agent.status).toBe("idle"),
-            { timeout: 10_000, interval: 25 },
+            { ...timeLeft(), interval: 25 },
         );
 
         const events = (await fixture.owner.getEvents({ after: before })).events;
@@ -237,10 +242,13 @@ it("says when a queue is held, and takes it up when the person steers it", async
         await warmUp(fixture, inference);
         const before = (await fixture.owner.getEvents()).latestCursor;
         await fixture.owner.sendMessage(agentId, { text: STOPPED, mode: writerMode });
-        await vi.waitFor(() => expect(inference.asked).toEqual([WARM_UP, STOPPED]));
+        await vi.waitFor(() => expect(inference.asked).toEqual([WARM_UP, STOPPED]), timeLeft());
         const queued = await fixture.owner.sendMessage(agentId, { text: QUEUED, mode: writerMode });
         inference.releaseStopped();
-        await vi.waitFor(() => expect(inference.asked).toEqual([WARM_UP, STOPPED, AFTER_TOOL]));
+        await vi.waitFor(
+            () => expect(inference.asked).toEqual([WARM_UP, STOPPED, AFTER_TOOL]),
+            timeLeft(),
+        );
 
         // A stop that is not the person's, such as an archive or another agent's, leaves the
         // queue where it is.
@@ -250,7 +258,7 @@ it("says when a queue is held, and takes it up when the person steers it", async
                 const { agent } = await fixture.owner.getAgent(agentId);
                 expect(agent).toMatchObject({ status: "idle", queueHeld: true });
             },
-            { timeout: 10_000, interval: 25 },
+            { ...timeLeft(), interval: 25 },
         );
         expect(inference.asked).toEqual([WARM_UP, STOPPED, AFTER_TOOL]);
         const held = (await fixture.owner.getEvents({ after: before })).events.filter(
@@ -264,14 +272,14 @@ it("says when a queue is held, and takes it up when the person steers it", async
         await fixture.owner.steerQueuedMessage(agentId, queued.message.id);
         await vi.waitFor(
             () => expect(inference.asked).toEqual([WARM_UP, STOPPED, AFTER_TOOL, QUEUED]),
-            { timeout: 10_000 },
+            timeLeft(),
         );
         await vi.waitFor(
             async () => {
                 const { agent } = await fixture.owner.getAgent(agentId);
                 expect(agent).toMatchObject({ status: "idle", queueHeld: false });
             },
-            { timeout: 10_000, interval: 25 },
+            { ...timeLeft(), interval: 25 },
         );
         const resumed = (await fixture.owner.getEvents({ after: heldCursor })).events.filter(
             (event: HappyAgentEvent) =>
@@ -294,11 +302,11 @@ async function warmUp(
     inference: ReturnType<typeof scriptInference>,
 ): Promise<void> {
     await fixture.owner.sendMessage(fixture.agent.id, { text: WARM_UP, mode: writerMode });
-    await vi.waitFor(() => expect(inference.asked).toEqual([WARM_UP]), { timeout: 10_000 });
+    await vi.waitFor(() => expect(inference.asked).toEqual([WARM_UP]), timeLeft());
     await vi.waitFor(
         async () =>
             expect((await fixture.owner.getAgent(fixture.agent.id)).agent.status).toBe("idle"),
-        { timeout: 10_000, interval: 25 },
+        { ...timeLeft(), interval: 25 },
     );
 }
 

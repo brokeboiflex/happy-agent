@@ -311,6 +311,15 @@ under the same revision ends the call as invalid control data. Each action takes
 revision; capturing one revision for a whole delegation made navigation invalidate every later
 action.
 
+## A batch's actions run in the order Voice called them
+
+Agent Base runs one response's tool calls in parallel, and each call passes through hooks before it
+reaches Live, so under load a staging `sessionSend` reached the desktop before the `desktopOpen`
+Voice had batched ahead of it. Live queued actions in arrival order, not call order. Each desktop
+action now takes its place in `beforeToolCallTransact`, which Base runs in call order before any
+call of the batch starts, and waits for the actions before it; a call answered without reaching
+Live frees its place when its result commits, and the request's end frees the rest.
+
 ## Ordinary conversation must not exhaust limits or sound busy
 
 Transcript deduplication evicts old display-only keys rather than ending a call after a few hundred

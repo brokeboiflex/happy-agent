@@ -287,6 +287,11 @@ interface Request {
     executed: { action: LiveDesktopAction; result: LiveDesktopActionResult; round: number }[];
     /** Desktop actions run one at a time, in the order Voice called them. */
     actions: Promise<unknown>;
+    /**
+     * Each desktop action of Voice's dispatched batch, by Base call ID, in the order Voice called
+     * them. Base runs a batch's calls in parallel, so a later call can reach Live first.
+     */
+    places: Map<string, ActionPlace>;
     /** The text of Voice's inference in progress, and of its last completed one. */
     inferenceText: string;
     text: string;
@@ -303,6 +308,13 @@ interface Request {
     endCall?: true;
     startedAt: number;
     settled: ReturnType<typeof deferred<string | undefined>>;
+}
+/** One desktop action's place in its request's order: the actions before it, and its own end. */
+interface ActionPlace {
+    after: Promise<unknown>;
+    done: ReturnType<typeof deferred<void>>;
+    /** The call reached Live, so it frees its place when it ends rather than when it commits. */
+    started: boolean;
 }
 
 /**
@@ -468,6 +480,24 @@ export class LiveModule implements AgentModule {
             messageAccepted: (_hookCtx, scope, accepted) => {
                 const request = this.#requests.get(scope.agent.id);
                 if (request?.messageId === accepted.id) request.accepted = true;
+            },
+            // Base records a batch in call order before any of its calls runs, then runs them in
+            // parallel: each desktop action takes its place in that order here.
+            beforeToolCallTransact: (hookCtx, scope, call) => {
+                const request = this.#requests.get(scope.agent.id);
+                if (request === undefined || !request.accepted) return;
+                if (!this.#isVoiceAction(scope.agent.id, call.name)) return;
+                afterCommit(hookCtx, () => this.#reserveAction(request, call.callId));
+            },
+            // A call answered without reaching Live, such as one with invalid arguments, frees
+            // its place, so the actions after it do not wait for it.
+            afterToolCallTransact: (hookCtx, scope, result) => {
+                const request = this.#requests.get(scope.agent.id);
+                if (request === undefined) return;
+                afterCommit(hookCtx, () => {
+                    if (request.places.get(result.callId)?.started === false)
+                        this.#freeAction(request, result.callId);
+                });
             },
             beforeInference: (hookCtx, scope) => {
                 const request = this.#requests.get(scope.agent.id);
@@ -1048,20 +1078,56 @@ export class LiveModule implements AgentModule {
     /**
      * Run one of Voice's desktop actions in the window of the call whose request it is working
      * on. The answer is the tool result Voice reads; refusals are results, never exceptions.
+     * `callId` is Base's identity for the tool call, which holds the action's place in its batch.
      */
     async runVoiceAction(
         _ctx: Context,
         agentId: string,
         action: LiveDesktopAction,
+        callId?: string,
     ): Promise<string> {
         const request = this.#requests.get(agentId);
         if (request === undefined || !request.accepted)
             return refusal(
                 "No voice call is active for this request, so there is no window to act on.",
             );
-        const run = request.actions.then(() => this.#voiceAction(request, action));
-        request.actions = run.catch(() => undefined);
-        return await run;
+        const place = callId === undefined ? undefined : request.places.get(callId);
+        if (callId === undefined || place === undefined) {
+            const run = request.actions.then(() => this.#voiceAction(request, action));
+            request.actions = run.catch(() => undefined);
+            return await run;
+        }
+        place.started = true;
+        try {
+            await place.after;
+            return await this.#voiceAction(request, action);
+        } finally {
+            this.#freeAction(request, callId);
+        }
+    }
+
+    /** Whether Voice's call is one of its desktop actions, which run through `runVoiceAction`. */
+    #isVoiceAction(agentId: string, name: string): boolean {
+        return [
+            ...liveDesktopTools(this, agentId),
+            ...liveTaskCreateTools(this, agentId),
+            ...liveModelChangeTools(this, agentId),
+        ].some((tool) => tool.name === name);
+    }
+
+    /** Queue a dispatched action behind the ones Voice called before it. */
+    #reserveAction(request: Request, callId: string): void {
+        const done = deferred<void>();
+        request.places.set(callId, { after: request.actions, done, started: false });
+        request.actions = done.promise;
+    }
+
+    /** Let the action Voice called next start: this one ended, or will never run. */
+    #freeAction(request: Request, callId: string): void {
+        const place = request.places.get(callId);
+        if (place === undefined) return;
+        request.places.delete(callId);
+        place.done.resolve();
     }
 
     async #voiceAction(request: Request, action: LiveDesktopAction): Promise<string> {
@@ -1427,6 +1493,7 @@ export class LiveModule implements AgentModule {
             rounds: 0,
             executed: [],
             actions: Promise.resolve(),
+            places: new Map(),
             inferenceText: "",
             text: "",
             delivered: false,
@@ -1588,6 +1655,8 @@ export class LiveModule implements AgentModule {
                     });
                 }
             }
+            // A call still waiting for its place finds the request ended and is refused.
+            for (const callId of request.places.keys()) this.#freeAction(request, callId);
         }
     }
 

@@ -1,7 +1,8 @@
 // Runs Happy Agent's hook command runner for real on this machine and checks what Windows makes
 // different: the `%ComSpec%` shell, `commandWindows`, stdin, exit codes, a quoted executable under
 // "Program Files" (the documented OpenRGB command's shape), and a timeout that must end the
-// whole process tree. Runs from source on Node 24: `node scripts/verify-hooks-windows.mts`.
+// whole process tree. Runs from source with the workspace installed, through tsx, which resolves
+// the modules' `.js` imports to their sources: `pnpm exec tsx scripts/verify-hooks-windows.mts`.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

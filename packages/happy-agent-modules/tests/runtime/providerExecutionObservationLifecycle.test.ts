@@ -15,6 +15,7 @@ import {
     writerMode,
     writerFailureText,
 } from "../support/credentialWriterRuntime.js";
+import { timeLeft } from "../support/testTimeLeft.js";
 
 const configuration = `[providers]
 default_enable = false
@@ -90,7 +91,7 @@ it("concurrent agents retain only their own actually selected credential source"
                 mode: { ...writerMode, providerId: "other_account" },
             }),
         ]);
-        await vi.waitFor(() => expect(entered).toBe(2));
+        await vi.waitFor(() => expect(entered).toBe(2), timeLeft());
         gate.resolve();
         expectSource(
             await failure(fixture, fixture.agent.id, "private_account"),
@@ -130,7 +131,7 @@ it.each(["naming", "reviewer", "compaction"] as const)(
                 text: "Keep foreground open.",
                 mode: writerMode,
             });
-            await vi.waitFor(() => expect(entered).toBe(true));
+            await vi.waitFor(() => expect(entered).toBe(true), timeLeft());
             const provider = openedProviders.get(foregroundId);
             expect(provider).toBeInstanceOf(CodexProvider);
             const id =
@@ -244,21 +245,23 @@ it("abort releases the old observation and a late provider error cannot enter th
             text: "Abort the old request.",
             mode: writerMode,
         });
-        await vi.waitFor(() => expect(firstEntered && late !== undefined).toBe(true));
+        await vi.waitFor(() => expect(firstEntered && late !== undefined).toBe(true), timeLeft());
         await fixture.owner.abortAgent(fixture.agent.id);
-        await vi.waitFor(async () =>
-            expect(
-                (await fixture.owner.getMessages(fixture.agent.id)).runs.some(
-                    (run) => run.status === "aborted",
-                ),
-            ).toBe(true),
+        await vi.waitFor(
+            async () =>
+                expect(
+                    (await fixture.owner.getMessages(fixture.agent.id)).runs.some(
+                        (run) => run.status === "aborted",
+                    ),
+                ).toBe(true),
+            timeLeft(),
         );
         probe.expectEnded(fixture.agent.id);
         await fixture.owner.sendMessage(fixture.agent.id, {
             text: "Run the other account.",
             mode: { ...writerMode, providerId: "other_account" },
         });
-        await vi.waitFor(() => expect(secondEntered).toBe(true));
+        await vi.waitFor(() => expect(secondEntered).toBe(true), timeLeft());
         late({ done: false, value: terminal("Late obsolete provider error.") });
         await Promise.resolve();
         await Promise.resolve();
@@ -378,10 +381,14 @@ it("restart recovery and the accepted user's sequential inference each own only 
                         ),
                     ).toBe(true);
                 },
-                { timeout: 10_000, interval: 10 },
+                { ...timeLeft(), interval: 10 },
             );
-            await vi.waitFor(async () =>
-                expect((await fixture.owner.getAgent(fixture.agent.id)).agent.status).toBe("idle"),
+            await vi.waitFor(
+                async () =>
+                    expect((await fixture.owner.getAgent(fixture.agent.id)).agent.status).toBe(
+                        "idle",
+                    ),
+                timeLeft(),
             );
         };
         await send();
@@ -460,7 +467,7 @@ async function failure(
                 });
             expect(message).toBeDefined();
         },
-        { timeout: 10_000, interval: 10 },
+        { ...timeLeft(), interval: 10 },
     );
     return message!;
 }

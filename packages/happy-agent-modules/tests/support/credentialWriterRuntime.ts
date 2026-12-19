@@ -13,6 +13,7 @@ import {
     startHappyAgentRuntime,
     type HappyAgentRuntime,
 } from "../../sources/runtime/startHappyAgentRuntime.js";
+import { timeLeft } from "./testTimeLeft.js";
 
 export const writerText = "Authentication failed.\n\nRetry this conversation.";
 /** What every reader sees once the rejected configured key becomes a typed sign-in failure. */
@@ -214,17 +215,21 @@ ${publicKey.export({ type: "spki", format: "pem" }).toString()}"""
             workspaceId: project.id,
             title: "Credential writer",
         });
-        await vi.waitFor(async () =>
-            expect((await clients.owner.getProject(project.id)).project.worktreeSupport).toBe(
-                "unsupported",
-            ),
-        );
-        await vi.waitFor(async () =>
-            expect(
-                (await clients.owner.getAgent(agent.id)).slashCommands?.map(
-                    (command) => command.name,
+        await vi.waitFor(
+            async () =>
+                expect((await clients.owner.getProject(project.id)).project.worktreeSupport).toBe(
+                    "unsupported",
                 ),
-            ).toEqual(["compact"]),
+            timeLeft(),
+        );
+        await vi.waitFor(
+            async () =>
+                expect(
+                    (await clients.owner.getAgent(agent.id)).slashCommands?.map(
+                        (command) => command.name,
+                    ),
+                ).toEqual(["compact"]),
+            timeLeft(),
         );
         return {
             agent,
