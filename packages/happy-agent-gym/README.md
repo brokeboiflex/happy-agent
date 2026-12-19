@@ -39,8 +39,8 @@ deliberate Node run. The gym consumes three built packages:
 
 ```sh
 pnpm --filter @slopus/happy-agent build:native:monty
-pnpm --filter @slopus/happy-agent-modules build
 pnpm --filter @slopus/happy-agent-compute build
+pnpm --filter @slopus/happy-agent-modules build
 pnpm --filter @slopus/happy-agent build
 pnpm --filter @slopus/happy-agent-gym test
 ```

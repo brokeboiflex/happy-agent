@@ -157,11 +157,25 @@ export function createDockerFileSystem(
             if (details.size > maxBytes) throw fileReadLimitError(target, maxBytes);
             const result = await runDockerExec(
                 await environment.container(),
-                ["cat", "--", target],
+                [
+                    "/bin/sh",
+                    "-c",
+                    [
+                        "target=$1",
+                        refuseExistingNonRegularFile("exit 21"),
+                        "{",
+                        "  [ -f /proc/self/fd/3 ] || exit 21",
+                        "  exec cat <&3",
+                        '} 3< "$target"',
+                    ].join("\n"),
+                    "compute-read",
+                    target,
+                ],
                 {
                     maxOutputBytes: maxBytes + 1,
                 },
             );
+            if (result.exitCode === 21) throw notRegularFileError("read", target);
             if (result.exitCode !== 0) throw dockerCommandError("read", target, result.stderr);
             if (result.stdout.length > maxBytes) throw fileReadLimitError(target, maxBytes);
             return result.stdout;
@@ -260,13 +274,45 @@ export function createDockerFileSystem(
             const target = await assertWrite(permissions, path);
             const parent = posix.dirname(target);
             await successfulExec(environment, ["mkdir", "-p", "--", parent]);
-            await successfulExec(
-                environment,
-                ["/bin/sh", "-c", 'cat > "$1"', "compute-write", target],
+            // A refusal still reads the content to its end, so the exec never stops listening
+            // while the content is being written to it.
+            const result = await runDockerExec(
+                await environment.container(),
+                [
+                    "/bin/sh",
+                    "-c",
+                    [
+                        "target=$1",
+                        refuseExistingNonRegularFile("cat >/dev/null; exit 21"),
+                        "{",
+                        "  [ -f /proc/self/fd/3 ] || { cat >/dev/null; exit 21; }",
+                        "  exec cat >&3",
+                        '} 3> "$target"',
+                    ].join("\n"),
+                    "compute-write",
+                    target,
+                ],
                 { stdin: content },
             );
+            if (result.exitCode === 21) throw notRegularFileError("write", target);
+            if (result.exitCode !== 0) throw dockerCommandError("access", target, result.stderr);
         },
     };
+}
+
+/**
+ * Runs `refusal`, which ends with `exit 21`, when the path names something that exists but is not
+ * a regular file.
+ *
+ * Opening a named pipe waits until something opens its other end, and a shell cannot open a path
+ * without blocking, so a pipe where a file was expected would hold the exec until its timeout.
+ * This asks the path first so a pipe, socket, device, or directory is refused before any open.
+ * The scripts then check the opened descriptor itself through `/proc/self/fd`, so whatever is
+ * swapped in after this question is still never read or written; only a pipe swapped in during
+ * that window can still make the open wait, which is as close as a shell can come.
+ */
+function refuseExistingNonRegularFile(refusal: string): string {
+    return `if [ -e "$target" ] && [ ! -f "$target" ]; then ${refusal}; fi`;
 }
 
 /**
@@ -304,6 +350,9 @@ async function readDockerFileWithoutFollowing(
             [
                 "target=$1",
                 "limit=$2",
+                // Asking the path decides nothing about links; it only keeps the open below from
+                // waiting on a named pipe. The descriptor checks remain the authority.
+                refuseExistingNonRegularFile("exit 21"),
                 // The open is a redirection on a group rather than `exec` so that a path which
                 // cannot be opened at all — a directory, a dangling link, a file that vanished —
                 // skips the body and reaches the last line instead of taking the shell down with
@@ -313,6 +362,7 @@ async function readDockerFileWithoutFollowing(
                 "{",
                 "  opened=$(readlink /proc/self/fd/3) || exit 22",
                 '  [ "$opened" = "$target" ] || exit 23',
+                "  [ -f /proc/self/fd/3 ] || exit 21",
                 '  head -c "$limit" <&3',
                 "  exit 0",
                 '} 2>/dev/null 3< "$target"',
@@ -333,9 +383,7 @@ async function readDockerFileWithoutFollowing(
     // Every other non-zero status means the path could not be opened as a readable regular file:
     // the script's own 21 and 22, and whatever status a shell picks for itself when it treats the
     // failed open as fatal. None of them can carry file contents, so all of them refuse alike.
-    if (result.exitCode !== 0) {
-        throw new Error(`Could not read '${path}' because it is not a regular file.`);
-    }
+    if (result.exitCode !== 0) throw notRegularFileError("read", path);
     if (result.stdout.length > maxBytes) throw fileReadLimitError(path, maxBytes);
     return result.stdout;
 }
@@ -382,6 +430,10 @@ function parseDockerLstatMany(
             ? undefined
             : parseDockerLstat(Buffer.from(record.join("\n")), path);
     });
+}
+
+function notRegularFileError(action: "read" | "write", path: string): Error {
+    return new Error(`Could not ${action} '${path}' because it is not a regular file.`);
 }
 
 function fileReadLimitError(path: string, maxBytes: number): Error {

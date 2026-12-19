@@ -156,6 +156,67 @@ describe("createDockerFileSystem", () => {
         expect(script).not.toMatch(/\btest -L\b|\[ -L /u);
     });
 
+    it("refuses to read a path that is not a regular file before opening it", async () => {
+        const scripted = scriptedContainer([{ exitCode: 21 }]);
+        const container = {
+            ...scripted.container,
+            exec: (options: unknown) =>
+                (scripted.container as unknown as { exec: (o: unknown) => unknown }).exec(options),
+            // A named pipe: the daemon reports no size and the pipe type bit.
+            infoArchive: async () => ({
+                destroy: () => undefined,
+                headers: {
+                    "x-docker-container-path-stat": Buffer.from(
+                        JSON.stringify({ mode: 0x02000000 | 0o644, mtime: new Date(0), size: 0 }),
+                    ).toString("base64"),
+                },
+            }),
+            modem: (scripted.container as unknown as { modem: unknown }).modem,
+        } as unknown as Dockerode.Container;
+        const fs = createDockerFileSystem(environmentFor(container));
+
+        await expect(fs.readFileBuffer(fullAccess(), "/workspace/mcp.toml")).rejects.toThrow(
+            "Could not read '/workspace/mcp.toml' because it is not a regular file.",
+        );
+        const script = scripted.commands[0]?.[2] ?? "";
+        // Opening a named pipe waits for a writer, so the path is asked before the open, and the
+        // opened descriptor is asked again before a byte is read.
+        expect(script.indexOf('[ ! -f "$target" ]')).toBeGreaterThanOrEqual(0);
+        expect(script.indexOf('[ ! -f "$target" ]')).toBeLessThan(script.indexOf('3< "$target"'));
+        expect(script).toContain("[ -f /proc/self/fd/3 ]");
+        expect(scripted.commands[0]?.at(-1)).toBe("/workspace/mcp.toml");
+    });
+
+    it("asks a no-follow read's path before opening it, so a named pipe cannot hold the open", async () => {
+        const { commands, container } = noFollowContainer({ exitCode: 21 });
+        const fs = createDockerFileSystem(environmentFor(container));
+
+        await expect(
+            fs.readFileBuffer(fullAccess(), "/workspace/mcp.toml", { maxBytes: 4, noFollow: true }),
+        ).rejects.toThrow("Could not read '/workspace/mcp.toml' because it is not a regular file.");
+        const script = commands[0]?.[2] ?? "";
+        expect(script.indexOf('[ ! -f "$target" ]')).toBeGreaterThanOrEqual(0);
+        expect(script.indexOf('[ ! -f "$target" ]')).toBeLessThan(script.indexOf('3< "$target"'));
+        expect(script).toContain("[ -f /proc/self/fd/3 ]");
+    });
+
+    it("refuses to write a path that is not a regular file and still takes the content", async () => {
+        const { commands, container } = scriptedContainer([{ exitCode: 0 }, { exitCode: 21 }]);
+        const fs = createDockerFileSystem(environmentFor(container));
+
+        await expect(
+            fs.writeFile(fullAccess(), "/workspace/happy.toml", "[agent]\n"),
+        ).rejects.toThrow(
+            "Could not write '/workspace/happy.toml' because it is not a regular file.",
+        );
+        const script = commands[1]?.[2] ?? "";
+        expect(script.indexOf('[ ! -f "$target" ]')).toBeGreaterThanOrEqual(0);
+        expect(script.indexOf('[ ! -f "$target" ]')).toBeLessThan(script.indexOf('3> "$target"'));
+        // A refusal reads the content it was sent, so the exec never stops listening mid-write.
+        expect(script).toContain("cat >/dev/null; exit 21");
+        expect(commands[1]?.at(-1)).toBe("/workspace/happy.toml");
+    });
+
     it("restores modification times with a BusyBox-portable UTC touch command", async () => {
         const { commands, container } = scriptedContainer([{ exitCode: 0 }]);
         const fs = createDockerFileSystem(environmentFor(container));

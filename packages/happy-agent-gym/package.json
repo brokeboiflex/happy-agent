@@ -19,7 +19,7 @@
         "@slopus/happy-agent": "workspace:*",
         "@slopus/happy-agent-base": "workspace:*",
         "@slopus/happy-agent-client": "workspace:*",
-        "@slopus/happy-agent-compute": "npm:@slopus/happy-agent-compute@0.1.30",
+        "@slopus/happy-agent-compute": "workspace:*",
         "@slopus/happy-agent-modules": "workspace:*",
         "@slopus/happy-providers": "workspace:*",
         "@steve.kite/stdlib": "0.0.12",

@@ -229,33 +229,32 @@ This repository is Hermit's fork of Happy Agent. Upstream maintains the `@slopus
 npm, and this fork has no rights to publish them, so it never publishes to npm and never releases
 a library by pushing its release tag.
 
-- `@slopus/happy-providers`, `@slopus/happy-agent-base`, and `@slopus/happy-agent-client` are built
-  from `packages/happy-providers`, `packages/happy-agent-base`, and `packages/happy-agent-client`
-  in this workspace. Every package that depends on them declares `workspace:*`, and the root
+- `@slopus/happy-providers`, `@slopus/happy-agent-base`, `@slopus/happy-agent-client`, and
+  `@slopus/happy-agent-compute` are built from `packages/happy-providers`,
+  `packages/happy-agent-base`, `packages/happy-agent-client`, and `packages/happy-agent-compute` in
+  this workspace. Every package that depends on them declares `workspace:*`, and the root
   `pnpm.overrides` entries point them at the workspace too, so every consumer resolves a single
   workspace copy. Fixes to those packages ship with the next Happy Agent build of this fork; they
   need no npm release and no pin bump. `pnpm build` and `pnpm check` build them before the packages
-  that use them.
-- `@slopus/happy-agent-compute` stays on its published version, as the next section says. Moving
-  it to the workspace is the same kind of decision as this one and needs the owner's say.
+  that use them. Compute joined the other three by the owner's decision on 2026-12-19.
 
 ## Published SDK dependencies
 
-`@slopus/happy-agent-compute` is always consumed from its published npm version, even though its
-sources live in this repository. Every package that depends on it pins the published version. Never
-change such a dependency to `workspace:*`, and never add a new one as a workspace link. In this
-fork, `@slopus/happy-providers`, `@slopus/happy-agent-base`, and `@slopus/happy-agent-client` are
-the exceptions described above.
+Upstream consumes `@slopus/happy-agent-compute` from its published npm version even though its
+sources live in this repository. This fork does not: like `@slopus/happy-providers`,
+`@slopus/happy-agent-base`, and `@slopus/happy-agent-client`, it is a workspace package here, as the
+section above describes (owner decision, 2026-12-19). Moving any of these four back to a published
+version is again the owner's decision.
 
 More generally, whether a dependency comes from npm or from this workspace is an explicit human
 decision. Never change a dependency from a published version to `workspace:*`, or from `workspace:*`
 to a published version, without direct human input in the current task.
 
-Every package must resolve the same published version of each of these, because pnpm gives a
-`workspace:*` link and a version pin two separate copies of the same package. Two copies mean two
-copies of every class, so `instanceof` fails across the seam and errors thrown by one copy are not
-recognized by the other. When a dependency must be upgraded, upgrade it in every package that
-declares it, in the same change.
+Every package must resolve the same copy of each of these, because pnpm gives a `workspace:*` link
+and a version pin two separate copies of the same package. Two copies mean two copies of every
+class, so `instanceof` fails across the seam and errors thrown by one copy are not recognized by
+the other. When a dependency must be upgraded, upgrade it in every package that declares it, in the
+same change.
 
 ## Happy Agent API release flow
 

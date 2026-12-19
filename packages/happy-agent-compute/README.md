@@ -89,7 +89,10 @@ a security boundary. A caller who wants most access with one exception is descri
 
 Every `ComputeFileSystem` call takes permissions first: `readFile(permissions, path)`,
 `writeFile(permissions, path, content)`, `readdirPage(permissions, path, { limit })`, and the rest.
-Paths are the ones that backend understands, resolved against `cwd`.
+Paths are the ones that backend understands, resolved against `cwd`. The host, runner, and Docker
+backends read and write only regular files: a named pipe, socket, or device at the path is refused
+at once instead of waited on, so a pipe where a configuration file should be cannot hang the
+caller.
 
 `ComputeShell.run(options)` carries the boundary in the same way, along with the command, an optional
 cwd, a timeout, an output cap, a TTY flag, and the ids of any secret bundles the environment is

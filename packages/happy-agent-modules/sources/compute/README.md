@@ -45,16 +45,16 @@ test or a deployment that genuinely swaps how a machine is created. The first ti
 agent needs compute, it creates a separate host compute for that agent, caches it by agent ID, and
 gives that exact instance to the compute tools and skills discovery. A host injects the same
 `ComputeModule` into `SystemPromptModule` for AGENTS.md discovery. This package depends on
-`@slopus/happy-agent-compute@0.1.9` and uses its `Compute`, `ComputeFileSystem`, and `ComputeShell`
-types directly; it does not maintain a second filesystem or process contract. Docker and
-just-bash compute creation remain owned by that package and are not selected by this module's host
-integration.
+`@slopus/happy-agent-compute`, built from `packages/happy-agent-compute` in this workspace, and
+uses its `Compute`, `ComputeFileSystem`, and `ComputeShell` types directly; it does not maintain a
+second filesystem or process contract. Docker and just-bash compute creation remain owned by that
+package and are not selected by this module's host integration.
 
 One `ComputeModule` instance serves every agent in a collection, but machines are not shared:
 every configured agent gets its own cached compute and its own file-read log.
 
 Every filesystem and shell operation receives the Agent Base permission mode from its current
-context as an immutable `ComputePermissions` value. The published compute backend remains
+context as an immutable `ComputePermissions` value. The compute backend remains
 responsible for host policy, symlink checks, and native sandbox enforcement.
 
 ## Which surface an agent gets

@@ -1,17 +1,16 @@
 import {
     chmod,
+    type FileHandle,
     lstat,
     mkdir,
     open,
     opendir,
-    readFile,
     readdir,
     realpath,
     rename,
     rm,
     stat,
     utimes,
-    writeFile,
 } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
@@ -125,19 +124,16 @@ export function createHostFileSystem(options: HostFileSystemOptions): ComputeFil
         async readFile(permissions, path) {
             const target = resolvePath(path);
             await assertCanReadPath(cwd, target, permissions, hostPolicy, readPathOptions);
-            return readFile(target, "utf8");
+            return (await readRegularFile(target, READ_FLAGS)).toString("utf8");
         },
         async readFileBuffer(permissions, path, readOptions) {
             const target = resolvePath(path);
             await assertCanReadPath(cwd, target, permissions, hostPolicy, readPathOptions);
-            return readOptions?.noFollow === true
-                ? readFileBufferWithoutFollowing(
-                      target,
-                      readOptions.maxBytes ?? Number.MAX_SAFE_INTEGER,
-                  )
-                : readOptions?.maxBytes === undefined
-                  ? readFile(target)
-                  : readFileBufferWithLimit(target, readOptions.maxBytes);
+            const flags =
+                readOptions?.noFollow === true ? READ_WITHOUT_FOLLOWING_FLAGS : READ_FLAGS;
+            return readOptions?.maxBytes === undefined
+                ? readRegularFile(target, flags)
+                : readRegularFileWithLimit(target, readOptions.maxBytes, flags);
         },
         async readdir(permissions, path) {
             const target = resolvePath(path);
@@ -187,7 +183,7 @@ export function createHostFileSystem(options: HostFileSystemOptions): ComputeFil
         async writeFile(permissions, path, content) {
             const target = resolvePath(path);
             await assertCanWritePath(cwd, target, permissions, hostPolicy, writePathOptions);
-            await writeFile(target, content);
+            await writeRegularFile(target, content);
         },
     };
 }
@@ -240,24 +236,41 @@ function addToBoundedMaxHeap(
     }
 }
 
-async function readFileBufferWithLimit(path: string, maxBytes: number): Promise<Buffer> {
-    return readOpenedFileWithLimit(path, maxBytes, "r");
-}
+/*
+ * Every open of a file's contents is non-blocking. Opening a named pipe waits until something opens
+ * its other end, so a pipe sitting where a file was expected — an `mcp.toml`, a `happy.toml`, any
+ * path an agent names — would otherwise hold the call, and a libuv worker with it, forever. With
+ * `O_NONBLOCK` a read opens at once and a write fails at once with `ENXIO`; what was opened is then
+ * checked to be a regular file before anything is read or written. The flag changes nothing for a
+ * regular file. Windows has neither `O_NONBLOCK` nor `O_NOFOLLOW`, nor named pipes in its
+ * filesystem, so there the flags fall back to plain reads and writes.
+ */
+const NON_BLOCKING = constants.O_NONBLOCK ?? 0;
+const READ_FLAGS = constants.O_RDONLY | NON_BLOCKING;
+const READ_WITHOUT_FOLLOWING_FLAGS = READ_FLAGS | (constants.O_NOFOLLOW ?? 0);
+const WRITE_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | NON_BLOCKING;
 
-async function readFileBufferWithoutFollowing(path: string, maxBytes: number): Promise<Buffer> {
-    return readOpenedFileWithLimit(path, maxBytes, constants.O_RDONLY | constants.O_NOFOLLOW);
+/** Reads a whole regular file. */
+async function readRegularFile(path: string, flags: number): Promise<Buffer> {
+    const file = await open(path, flags);
+    try {
+        await assertOpenedRegularFile(file, "read", path);
+        return await file.readFile();
+    } finally {
+        await file.close();
+    }
 }
 
 /**
- * Reads a file while refusing to buffer more than the caller allowed.
+ * Reads a regular file while refusing to buffer more than the caller allowed.
  *
  * The read stops one byte past the budget so exceeding it is detected without ever holding the
  * whole of an oversized file, which is what a bounded read of untrusted content needs.
  */
-async function readOpenedFileWithLimit(
+async function readRegularFileWithLimit(
     path: string,
     maxBytes: number,
-    flags: number | string,
+    flags: number,
 ): Promise<Buffer> {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
         throw new Error("The file read limit must be a non-negative safe integer.");
@@ -266,6 +279,7 @@ async function readOpenedFileWithLimit(
     const chunks: Buffer[] = [];
     let length = 0;
     try {
+        await assertOpenedRegularFile(file, "read", path);
         while (length <= maxBytes) {
             const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - length));
             const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
@@ -277,4 +291,44 @@ async function readOpenedFileWithLimit(
     } finally {
         await file.close();
     }
+}
+
+/** Replaces a regular file's contents, creating the file when it does not exist. */
+async function writeRegularFile(path: string, content: string | Uint8Array): Promise<void> {
+    let file: FileHandle;
+    try {
+        file = await open(path, WRITE_FLAGS, 0o666);
+    } catch (error) {
+        // A non-blocking open for writing fails with ENXIO only on a special file, such as a pipe
+        // nothing is reading.
+        if ((error as NodeJS.ErrnoException).code === "ENXIO") {
+            throw new Error(`Could not write '${path}' because it is not a regular file.`, {
+                cause: error,
+            });
+        }
+        throw error;
+    }
+    try {
+        await assertOpenedRegularFile(file, "write", path);
+        await file.writeFile(content);
+    } finally {
+        await file.close();
+    }
+}
+
+/**
+ * Refuses anything opened that is not a regular file: a named pipe, a socket, or a device.
+ *
+ * The check asks about the descriptor already open, so nothing can be swapped in between the check
+ * and the read or write. A directory is left to the read itself, which fails with the `EISDIR` that
+ * callers treat as "no such file".
+ */
+async function assertOpenedRegularFile(
+    file: FileHandle,
+    operation: "read" | "write",
+    path: string,
+): Promise<void> {
+    const metadata = await file.stat();
+    if (metadata.isFile() || metadata.isDirectory()) return;
+    throw new Error(`Could not ${operation} '${path}' because it is not a regular file.`);
 }

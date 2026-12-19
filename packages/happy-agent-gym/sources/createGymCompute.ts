@@ -89,9 +89,8 @@ const FILE_SYSTEM_CALLS = [
  * turn as an internal error, which is not how the same agent behaves on a real machine.
  *
  * `@slopus/happy-agent-compute` now normalizes these errors at the source (see
- * `withNodeStyleFileSystemErrors` in that package), but this gym depends on its published npm
- * build, pinned in `package.json`, rather than this repo's workspace source. Delete this wrapper
- * once that dependency is bumped past `0.1.6` and picks up the fix.
+ * `withNodeStyleFileSystemErrors` in that package), and this gym consumes that package from the
+ * workspace, so this wrapper is redundant and can be deleted.
  */
 function errnoFileSystem(fs: ComputeFileSystem): ComputeFileSystem {
     const wrapped: Record<string, unknown> = {

@@ -56,7 +56,7 @@ const TERMINAL_ENVIRONMENT: NodeJS.ProcessEnv = {
     TERM: "dumb",
 };
 
-/** Bun-native PTY transport injected into the published compute package at binary build time. */
+/** Bun-native PTY transport injected into the compute package at binary build time. */
 export function startBunPtyProcessTransport(
     executable: string,
     args: readonly string[],

@@ -123,9 +123,10 @@ guidance in the system prompt applies on Windows runners. Local paths are unchan
 
 The runner's operating system release and shell travel in the `ready` frame at protocol 3, not in
 `hello`: older daemons validate `hello` exactly and would refuse a runner that added fields there.
-Because `@slopus/happy-agent-compute` and `@slopus/happy-agent-client` are consumed from npm, the
-runner can only send them, and the daemon only store and show them, after both are released and
-every pin is bumped. Until then the environment names the platform and no shell.
+The daemon does not store or show them yet, so the environment names the platform and no shell.
+That work used to wait for npm releases of `@slopus/happy-agent-compute` and
+`@slopus/happy-agent-client` and a pin bump; this fork builds both from the workspace, so it needs
+neither.
 
 ## A runner that is away fails at once
 

@@ -52,7 +52,7 @@
         "@sinclair/typebox": "^0.34.49",
         "@slopus/happy-agent-base": "workspace:*",
         "@slopus/happy-agent-client": "workspace:*",
-        "@slopus/happy-agent-compute": "0.1.30",
+        "@slopus/happy-agent-compute": "workspace:*",
         "@slopus/happy-agent-modules": "workspace:*",
         "@slopus/happy-agent-supervisor": "0.0.20",
         "@slopus/happy-providers": "workspace:*",

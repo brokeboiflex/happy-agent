@@ -165,12 +165,9 @@ jobs:
               run: pnpm install --frozen-lockfile --config.side-effects-cache=false
 
             - name: Build Happy Agent JavaScript
-              run: |
-                  pnpm --filter @slopus/happy-agent-supervisor build
-                  pnpm --filter @slopus/happy-providers build
-                  pnpm --filter @slopus/happy-agent-compute build
-                  pnpm --filter @slopus/happy-agent-modules build
-                  pnpm --filter @slopus/happy-agent build
+              # The root build, so every workspace package the Agent loads from `dist` (providers,
+              # client, base, and compute in this fork) is built before the packages that use it.
+              run: pnpm build
 
             - name: Build and verify the owned native Python worker
               uses: ./.github/actions/build-monty
@@ -258,12 +255,9 @@ jobs:
               run: sudo apt-get update && sudo apt-get install -y libglib2.0-dev libjson-glib-dev libcurl4-openssl-dev
 
             - name: Build Happy Agent JavaScript
-              run: |
-                  pnpm --filter @slopus/happy-agent-supervisor build
-                  pnpm --filter @slopus/happy-providers build
-                  pnpm --filter @slopus/happy-agent-compute build
-                  pnpm --filter @slopus/happy-agent-modules build
-                  pnpm --filter @slopus/happy-agent build
+              # The root build, so every workspace package the Agent loads from `dist` (providers,
+              # client, base, and compute in this fork) is built before the packages that use it.
+              run: pnpm build
 
             - name: Prepare Happy Desktop signing credentials
               if: runner.os == 'macOS'

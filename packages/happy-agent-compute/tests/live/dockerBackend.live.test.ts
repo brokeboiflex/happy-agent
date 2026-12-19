@@ -13,6 +13,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Compute } from "../../sources/Compute.js";
 import { computePermissions } from "../../sources/ComputePermissions.js";
 import { createDockerCompute } from "../../sources/docker/createDockerCompute.js";
+import { runDockerExec } from "../../sources/docker/impl/runDockerExec.js";
 
 const LIVE = process.env.HAPPY_AGENT_COMPUTE_LIVE_TEST === "1";
 const describeLive = LIVE ? describe : describe.skip;
@@ -259,6 +260,63 @@ describeLive("live Docker compute boundary", () => {
         computes.delete(compute);
 
         await expect(container.inspect()).resolves.toMatchObject({ State: { Running: true } });
+    }, 60_000);
+
+    // Opening a named pipe waits for its other end, so a pipe where a file was expected used to
+    // hold every read and write until the exec's own two-minute timeout gave up on it.
+    it("refuses a named pipe at once instead of waiting for its other end", async () => {
+        const name = `happy-compute-pipe-live-${randomUUID()}`;
+        cleanupContainers.add(name);
+        const container = await docker.createContainer({
+            name,
+            Image: image,
+            Entrypoint: ["/bin/sh", "-c"],
+            Cmd: ["trap : TERM INT; while :; do sleep 3600; done"],
+            WorkingDir: "/workspace",
+        });
+        await container.start();
+        const made = await runDockerExec(container, ["mkfifo", "/workspace/mcp.toml"]);
+        expect(made.exitCode).toBe(0);
+        const compute = createDockerCompute({
+            client: docker,
+            docker: { container: name, workingDirectory: "/workspace" },
+            sessionId: randomUUID(),
+        });
+        computes.add(compute);
+        const fullAccess = computePermissions("full_access");
+        const notRegularRead =
+            "Could not read '/workspace/mcp.toml' because it is not a regular file.";
+
+        await expect(
+            settlesQuickly(compute.fs.readFile(fullAccess, "/workspace/mcp.toml")),
+        ).rejects.toThrow(notRegularRead);
+        await expect(
+            settlesQuickly(
+                compute.fs.readFileBuffer(fullAccess, "/workspace/mcp.toml", { maxBytes: 1024 }),
+            ),
+        ).rejects.toThrow(notRegularRead);
+        await expect(
+            settlesQuickly(
+                compute.fs.readFileBuffer(fullAccess, "/workspace/mcp.toml", {
+                    maxBytes: 1024,
+                    noFollow: true,
+                }),
+            ),
+        ).rejects.toThrow(notRegularRead);
+        await expect(
+            settlesQuickly(compute.fs.writeFile(fullAccess, "/workspace/mcp.toml", "[agent]\n")),
+        ).rejects.toThrow(
+            "Could not write '/workspace/mcp.toml' because it is not a regular file.",
+        );
+
+        await compute.fs.writeFile(fullAccess, "/workspace/notes.txt", "kept");
+        await expect(compute.fs.readFile(fullAccess, "/workspace/notes.txt")).resolves.toBe("kept");
+        await expect(
+            compute.fs.readFileBuffer(fullAccess, "/workspace/notes.txt", {
+                maxBytes: 4,
+                noFollow: true,
+            }),
+        ).resolves.toEqual(Buffer.from("kept"));
     }, 60_000);
 });
 
@@ -537,6 +595,19 @@ function proxyRequestCommand(host: string): string {
 
 function shellQuote(value: string): string {
     return `'${value.replaceAll("'", "'\"'\"'")}'`;
+}
+
+/** Fails the case, rather than hanging it, when a filesystem call is stuck on a named pipe. */
+async function settlesQuickly<T>(operation: Promise<T>): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Still blocked after 5000 ms.")), 5_000);
+    });
+    try {
+        return await Promise.race([operation, deadline]);
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 function errorMessage(error: unknown): string {

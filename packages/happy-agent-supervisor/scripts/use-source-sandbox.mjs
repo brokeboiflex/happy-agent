@@ -1,10 +1,12 @@
-// Disposable CI only. Replaces the published supervisor and compute that the Agent modules load
-// with this checkout's builds, so an unreleased sandbox change is proven on the Agent's own path.
+// Disposable CI only. Replaces the published supervisor that the Agent modules load, through
+// compute, with this checkout's build, so an unreleased sandbox change is proven on the Agent's
+// own path. Compute itself is this checkout's workspace package, so building it is enough; the
+// compute step only confirms that.
 //
 //   node use-source-sandbox.mjs supervisor <native binary>   before building compute
 //   node use-source-sandbox.mjs compute                      after building compute
 import { cp, realpath, rm } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted") {
@@ -14,7 +16,7 @@ const repository = resolve(import.meta.dirname, "../../..");
 const compute = await realpath(
     join(repository, "packages/happy-agent-modules/node_modules/@slopus/happy-agent-compute"),
 );
-const supervisor = join(dirname(compute), "happy-agent-supervisor");
+const supervisor = await realpath(join(compute, "node_modules/@slopus/happy-agent-supervisor"));
 
 async function replace(installed, built) {
     // Removing first gives the copy new inodes, so a store hardlink is never written through.
@@ -36,7 +38,11 @@ if (step === "supervisor") {
     );
     await replace(installedBinary, resolve(binary));
 } else if (step === "compute") {
-    await replace(join(compute, "dist"), join(repository, "packages/happy-agent-compute/dist"));
+    const built = await realpath(join(repository, "packages/happy-agent-compute"));
+    if (compute !== built) {
+        throw new Error(`The Agent modules load ${compute}, not this checkout's compute.`);
+    }
+    console.log(`${compute} is this checkout's compute`);
 } else {
     throw new Error("Pass supervisor or compute.");
 }

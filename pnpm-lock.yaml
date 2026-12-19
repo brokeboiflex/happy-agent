@@ -7,6 +7,7 @@ settings:
 overrides:
   '@slopus/happy-agent-base': workspace:*
   '@slopus/happy-agent-client': workspace:*
+  '@slopus/happy-agent-compute': workspace:*
   '@slopus/happy-providers': workspace:*
   '@steve.kite/stdlib': 0.0.12
 
@@ -94,8 +95,8 @@ importers:
         specifier: workspace:*
         version: link:../happy-agent-client
       '@slopus/happy-agent-compute':
-        specifier: 0.1.30
-        version: 0.1.30
+        specifier: workspace:*
+        version: link:../happy-agent-compute
       '@slopus/happy-agent-modules':
         specifier: workspace:*
         version: link:../happy-agent-modules
@@ -255,8 +256,8 @@ importers:
         specifier: workspace:*
         version: link:../happy-agent-client
       '@slopus/happy-agent-compute':
-        specifier: npm:@slopus/happy-agent-compute@0.1.30
-        version: 0.1.30
+        specifier: workspace:*
+        version: link:../happy-agent-compute
       '@slopus/happy-agent-modules':
         specifier: workspace:*
         version: link:../happy-agent-modules
@@ -388,8 +389,8 @@ importers:
         specifier: workspace:*
         version: link:../happy-agent-client
       '@slopus/happy-agent-compute':
-        specifier: npm:@slopus/happy-agent-compute@0.1.30
-        version: 0.1.30
+        specifier: workspace:*
+        version: link:../happy-agent-compute
       '@slopus/happy-providers':
         specifier: workspace:*
         version: link:../happy-providers
@@ -1969,10 +1970,6 @@ packages:
 
   '@slopus/ghostty-web@0.1.3':
     resolution: {integrity: sha512-z6t+XKBqUWQPM2tjBbOL6EjuKtD12gqtuLKUjMT4Pn74DjuGNHDw5tEdzn5hA0MTvXPW2w1rQTX089QDa892Xw==}
-
-  '@slopus/happy-agent-compute@0.1.30':
-    resolution: {integrity: sha512-Ej0cPMpDGhrlx3hgamqpPzxb5qPX1RlYgiefoLoM03b0ZBE2w0JPHGPON7n2FqCOniKPAqo5KRubxYYZSFmFMQ==}
-    engines: {node: '>=22.19.0'}
 
   '@slopus/happy-agent-supervisor@0.0.20':
     resolution: {integrity: sha512-8r5dMCBkAk+/5FjBwKl27gKELQpq/A3TufsSitFqnVEsEIzZH6QQksXShXS7U6KJzBEZNVxYQaLXr9S5398qaw==}
@@ -5258,23 +5255,6 @@ snapshots:
   '@slopus/ghostty-wasm@1.3.6': {}
 
   '@slopus/ghostty-web@0.1.3': {}
-
-  '@slopus/happy-agent-compute@0.1.30':
-    dependencies:
-      '@lydell/node-pty': 1.2.0-beta.15
-      '@sinclair/typebox': 0.34.49
-      '@slopus/happy-agent-supervisor': 0.0.20
-      '@steve.kite/stdlib': 0.0.12
-      dockerode: 5.0.1
-      just-bash: 3.0.2
-    optionalDependencies:
-      '@slopus/happy-agent-supervisor-darwin-arm64': '@slopus/happy-agent-supervisor@0.0.20-darwin-arm64'
-      '@slopus/happy-agent-supervisor-darwin-x64': '@slopus/happy-agent-supervisor@0.0.20-darwin-x64'
-      '@slopus/happy-agent-supervisor-linux-arm64': '@slopus/happy-agent-supervisor@0.0.20-linux-arm64'
-      '@slopus/happy-agent-supervisor-linux-x64': '@slopus/happy-agent-supervisor@0.0.20-linux-x64'
-      '@slopus/happy-agent-supervisor-win32-x64': '@slopus/happy-agent-supervisor@0.0.20-win32-x64'
-    transitivePeerDependencies:
-      - supports-color
 
   '@slopus/happy-agent-supervisor@0.0.20':
     dependencies:

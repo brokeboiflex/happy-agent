@@ -210,6 +210,10 @@ jobs:
                   package-manager-cache: false
             - name: Install dependencies
               run: pnpm install --frozen-lockfile
+            # Compute and the SDK packages the Agent modules load are workspace packages here, so
+            # they have no `dist` until built; the next step resolves compute's installed supervisor.
+            - name: Build workspace JavaScript
+              run: pnpm build
             - name: Provision the published sandbox once on this disposable runner
               run: |
                   if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted CI only' }
@@ -256,7 +260,7 @@ jobs:
             - name: Load this checkout's supervisor and compute where the Agent modules load them
               run: |
                   node packages/happy-agent-supervisor/scripts/use-source-sandbox.mjs supervisor packages/happy-agent-supervisor/native/target/release/happy-agent-supervisor
-                  pnpm --filter @slopus/happy-agent-compute build
+                  pnpm build
                   node packages/happy-agent-supervisor/scripts/use-source-sandbox.mjs compute
             - name: Allow namespaces only for the supervisor the Agent modules load
               if: runner.os == 'Linux'

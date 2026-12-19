@@ -729,7 +729,7 @@ export function findMontyBinary(explicit) {
                 "fff native library resolver",
             )}`,
     });
-    // The CLI and published compute package can pin distinct supervisor copies.
+    // The CLI and the compute package can pin distinct supervisor copies.
     // Both must resolve the same embedded helper, including Windows setup.
     for (const root of new Set([
         supervisorRoot,
