@@ -1,10 +1,11 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type RequestListener, type Server } from "node:http";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import type { Socket } from "node:net";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { gymScratchDirectory } from "../sources/createGymHome.js";
 import { createUnixSocketFetch } from "../sources/createUnixSocketFetch.js";
 
 const roots: string[] = [];
@@ -129,10 +130,7 @@ async function serveInspection(
 async function serveFetch(
     listener: RequestListener,
 ): Promise<{ fetch: typeof globalThis.fetch; socketPath: string }> {
-    const localRoot = resolve(
-        process.env.HAPPY_AGENT_GYM_SCRATCH_DIRECTORY ??
-            resolve(import.meta.dirname, "../../../.local"),
-    );
+    const localRoot = gymScratchDirectory();
     await mkdir(localRoot, { recursive: true });
     const root = await mkdtemp(join(localRoot, "gym-fetch-"));
     roots.push(root);

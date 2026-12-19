@@ -30,6 +30,7 @@ export { GymRunner, type GymRunnerOptions } from "./GymRunner.js";
 export * from "./chaos/index.js";
 export {
     createGymHome,
+    gymScratchDirectory,
     resolveFixturePath,
     type GymFixture,
     type GymHome,

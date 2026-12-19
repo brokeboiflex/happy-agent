@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { Type, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
+import { gymScratchDirectory } from "@slopus/happy-agent-gym";
 import { describe, expect, it } from "vitest";
 
 const rootSchema = Type.Object({
@@ -38,10 +39,7 @@ function workerCpuSeconds(pid: number): number {
 describe.skipIf(process.platform === "win32")("Monty worker ownership", () => {
     it("ends busy Python when its real Code Mode daemon is killed", async () => {
         const fixture = resolve(import.meta.dirname, "fixtures/montyOwnerGym.ts");
-        const scratch = resolve(
-            process.env.HAPPY_AGENT_GYM_SCRATCH_DIRECTORY ??
-                resolve(import.meta.dirname, "../../../.local"),
-        );
+        const scratch = gymScratchDirectory();
         const owner = spawn(
             process.execPath,
             [

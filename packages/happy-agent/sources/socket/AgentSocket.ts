@@ -17,6 +17,12 @@ import {
 
 import { unknownTunnelRejection } from "./unknownTunnelRejection.js";
 
+/**
+ * The longest Unix socket path the daemon binds. macOS holds 104 bytes in `sun_path` and Linux 108,
+ * each including the terminating NUL; one bound on every platform keeps a Happy home portable.
+ */
+export const AGENT_SOCKET_PATH_MAX_BYTES = 103;
+
 export interface AgentDaemonPaths {
     readonly agentHome: string;
     readonly socketPath: string;
@@ -184,8 +190,13 @@ export async function prepareAgentSocketPath(socketPath: string): Promise<void> 
         }
         return;
     }
-    if (Buffer.byteLength(socketPath) > 103) {
-        throw new Error("The Happy agent socket path is too long for a Unix socket.");
+    const socketPathBytes = Buffer.byteLength(socketPath);
+    if (socketPathBytes > AGENT_SOCKET_PATH_MAX_BYTES) {
+        throw new Error(
+            `The Happy agent socket path ${socketPath} is ${String(socketPathBytes)} bytes, ` +
+                `but a Unix socket path can be at most ${String(AGENT_SOCKET_PATH_MAX_BYTES)} bytes. ` +
+                "Choose a shorter Happy home (HAPPY_HOME_DIR).",
+        );
     }
     await mkdir(dirname(socketPath), { mode: 0o700, recursive: true });
     let information;

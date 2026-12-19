@@ -1,5 +1,8 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize, resolve, sep } from "node:path";
+
+import { AGENT_SOCKET_PATH_MAX_BYTES } from "@slopus/happy-agent";
 
 /** A file a scenario starts with: text, bytes, or bytes with a mode that matters. */
 export type GymFixture =
@@ -34,39 +37,45 @@ export interface GymHome {
 }
 
 /**
- * A Unix socket path may not exceed roughly this many bytes, and the daemon's socket lives several
- * folders below the root. A gym would rather explain that up front than fail inside `listen`.
+ * The folder gym installations are made in: `HAPPY_AGENT_GYM_SCRATCH_DIRECTORY` when it is set,
+ * otherwise the system temporary directory.
+ *
+ * Never the checkout. The daemon's socket lives four folders below this one and a Unix socket path
+ * is bounded, so a scratch folder inside the checkout made whether a gym could start depend on how
+ * deep the repository was checked out. The system temporary directory is short on macOS and Linux,
+ * and every installation inside it is still its own owner-only `mkdtemp` folder.
  */
-const MAX_SOCKET_PATH = 100;
+export function gymScratchDirectory(): string {
+    const configured = process.env.HAPPY_AGENT_GYM_SCRATCH_DIRECTORY;
+    return configured === undefined || configured === "" ? tmpdir() : resolve(configured);
+}
 
 /**
- * Make one throwaway Happy installation.
+ * Make one throwaway Happy installation in its own folder under `gymScratchDirectory()`.
  *
- * It lives under the repository's scratch folder rather than the system temporary directory
- * because the daemon's socket path is bounded, and macOS temporary paths are long enough on their
- * own to exhaust that bound.
+ * The daemon refuses a socket path longer than it can bind, and a gym would rather explain that up
+ * front, with the folder to change, than fail inside `listen`.
  */
 export async function createGymHome(options: GymHomeOptions = {}): Promise<GymHome> {
-    const scratch =
-        process.env.HAPPY_AGENT_GYM_SCRATCH_DIRECTORY === undefined
-            ? resolve(import.meta.dirname, "../../../.local")
-            : resolve(process.env.HAPPY_AGENT_GYM_SCRATCH_DIRECTORY);
+    const scratch = gymScratchDirectory();
     await mkdir(scratch, { recursive: true });
-    const runRoot = await mkdtemp(join(scratch, "r"));
+    const runRoot = await mkdtemp(join(scratch, "gym-"));
     const root = await mkdtemp(join(runRoot, "i"));
     const happyHome = join(root, ".happy");
     const publicHome = join(root, process.platform === "darwin" ? "Happy" : "happy");
     const configHome = join(publicHome, process.platform === "darwin" ? "Config" : "config");
     const workspacePath = join(root, "workspace");
     const socketPath = join(happyHome, "agent", "server.sock");
-    if (Buffer.byteLength(socketPath) > MAX_SOCKET_PATH) {
+    const socketPathBytes = Buffer.byteLength(socketPath);
+    if (socketPathBytes > AGENT_SOCKET_PATH_MAX_BYTES) {
         await rm(root, { force: true, recursive: true });
         await rm(runRoot, { force: true, recursive: true });
         throw new Error(
-            `A gym cannot start here: its socket path would be ${String(
-                Buffer.byteLength(socketPath),
-            )} bytes, and a Unix socket allows about ${String(MAX_SOCKET_PATH)}. ` +
-                "Check the repository out somewhere shorter.",
+            `A gym cannot start in ${scratch}: its daemon socket would be ${String(
+                socketPathBytes,
+            )} bytes long, and a Unix socket path can be at most ${String(
+                AGENT_SOCKET_PATH_MAX_BYTES,
+            )} bytes. Point HAPPY_AGENT_GYM_SCRATCH_DIRECTORY at a shorter folder.`,
         );
     }
 

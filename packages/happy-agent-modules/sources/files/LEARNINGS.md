@@ -39,10 +39,10 @@ not suggest. Tests prove each behavior. FFF 0.11 also ships one bundled entry, s
 binary build rewrites the library resolver inside `dist/index.js`, and the release smoke proves file
 search loaded the embedded library. Plain-folder fixtures must live outside any checkout: libgit2
 ignores `GIT_CEILING_DIRECTORIES`, so an enclosing checkout silently switches FFF into its
-Git mode and hides the plain-folder behavior. The gym's default scratch folder sits inside this
-checkout, which is how the binary omission stayed invisible to gym runs that did not set
-`HAPPY_AGENT_GYM_SCRATCH_DIRECTORY` elsewhere. FFF 0.11 also ranks differently from 0.9.6; exact
-orders in tests are FFF's, not an API contract.
+Git mode and hides the plain-folder behavior. The gym's default scratch folder used to sit inside
+this checkout, which is how the binary omission stayed invisible to gym runs that did not set
+`HAPPY_AGENT_GYM_SCRATCH_DIRECTORY` elsewhere; it now defaults to the system temporary directory.
+FFF 0.11 also ranks differently from 0.9.6; exact orders in tests are FFF's, not an API contract.
 
 ## Native search starts only when it is needed
 

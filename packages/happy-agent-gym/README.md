@@ -54,9 +54,11 @@ pnpm --filter @slopus/happy-agent-gym test tests/agent_answers_a_user_message.te
 The scenarios that must also pass under Node live in
 [`@slopus/happy-agent-gym-tests`](../happy-agent-gym-tests/README.md#the-node-lane).
 
-On a deeply nested checkout, set `HAPPY_AGENT_GYM_SCRATCH_DIRECTORY` to a shorter ignored
-directory inside the checkout. The default remains `.local`; socket-length checks and fixture
-isolation are unchanged. For example, an ignored `.g` directory saves four socket-path bytes.
+Each gym makes its throwaway installation in a fresh owner-only folder under the system temporary
+directory, so where the repository is checked out does not matter. Set
+`HAPPY_AGENT_GYM_SCRATCH_DIRECTORY` to make installations in another folder instead. The daemon's
+socket lives four folders below that folder, and a gym refuses to start, naming the length, when
+the socket path would exceed the 103 bytes a Unix socket allows.
 
 ## Basic scenario
 

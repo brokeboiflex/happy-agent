@@ -18,3 +18,15 @@ exited. Only a daemon embedded with `persistPid: false`, which tests use, skips 
 A gym scenario that restarts across a foreground command must therefore use a command that
 finishes within the shutdown budget. Recovery from a true crash belongs in a test that runs the
 daemon as a separate process.
+
+## Installations live in the system temporary directory, not the checkout
+
+The gym used to make every installation under the checkout's `.local` folder. The daemon's socket
+sits four folders below the scratch folder and a Unix socket path holds at most 103 bytes, so a
+checkout path of 56 bytes or more could not start a single gym; people worked around it by setting
+`HAPPY_AGENT_GYM_SCRATCH_DIRECTORY` to a short folder. The default is now the system temporary
+directory, which is short on macOS (`/var/folders/…/T`, 48 bytes) and Linux (`/tmp`), so a gym starts
+from any checkout. Each installation is still its own owner-only `mkdtemp` folder, removed on
+disposal. The variable remains an override, and a gym that would exceed the limit says so before
+the daemon starts. Workspaces outside the checkout are also plain folders again, the way users'
+folders are, instead of sitting inside a repository that ignores them.

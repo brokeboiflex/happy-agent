@@ -4,7 +4,11 @@ export {
     type HappyAgentShutdownReason,
     type StartHappyAgentDaemonOptions,
 } from "./main.js";
-export { resolveAgentDaemonPaths, type AgentDaemonPaths } from "./socket/AgentSocket.js";
+export {
+    AGENT_SOCKET_PATH_MAX_BYTES,
+    resolveAgentDaemonPaths,
+    type AgentDaemonPaths,
+} from "./socket/AgentSocket.js";
 export { stopAgentDaemon, type StopAgentDaemonResult } from "./socket/stopAgentDaemon.js";
 export { AgentDaemonError } from "./lifecycle/AgentDaemonError.js";
 export { createUnixSocketFetch } from "./lifecycle/createUnixSocketFetch.js";
