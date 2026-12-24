@@ -29,7 +29,7 @@ import type {
     SessionInputBlock,
     SessionMessage,
 } from "@/core/SessionContext.js";
-import type { SessionErrorKind, SessionEvent, SessionStream } from "@/core/SessionEvent.js";
+import type { SessionEvent, SessionStream } from "@/core/SessionEvent.js";
 import type { SessionRunRequest } from "@/core/SessionRunRequest.js";
 import type { SessionTool } from "@/core/SessionTool.js";
 import { EMPTY_SESSION_USAGE, type SessionUsage } from "@/core/SessionUsage.js";
@@ -45,10 +45,13 @@ import { DEFAULT_STOP_GRACE_MS, stopTurnGracefully } from "@/harness/ProcessTree
 import {
     RATE_LIMIT_RETRY_MS,
     extractHarnessErrorText,
-    isRateLimitedError,
     waitForRetryOrSignal,
 } from "@/harness/RateLimitRetryPolicy.js";
 import type { AcpAgentLaunch } from "@/protocol/acp/AcpProvider.js";
+import {
+    codexAppServerErrorKind,
+    codexAppServerProviderError,
+} from "@/vendors/codexAppServer/errors/codexAppServerErrors.js";
 import { codexUsageFromAppServerRateLimits } from "@/vendors/codex/codexUsageFromRateLimits.js";
 import {
     CodexAppServerClient,
@@ -701,7 +704,7 @@ export class CodexAppServerSession extends BaseSession {
                     if (
                         waitMs !== undefined &&
                         turn.sent !== undefined &&
-                        isRateLimitedError(item.error) &&
+                        codexAppServerProviderError(item.error).type === "rate_limit" &&
                         !reported &&
                         turn.awaiting.size === 0 &&
                         this.#client === client &&
@@ -2036,28 +2039,16 @@ function truncateActionText(text: string): string {
     return `${text.slice(0, MAX_ACTION_INPUT)}… (${text.length - MAX_ACTION_INPUT} more characters not shown)`;
 }
 
-function errorKindOf(error: unknown): SessionErrorKind {
-    if (error instanceof CodexTurnError) {
-        if (error.codexErrorInfo === "contextWindowExceeded") return "context_overflow";
-        if (
-            error.codexErrorInfo === "usageLimitExceeded" ||
-            error.codexErrorInfo === "usageNotIncluded" ||
-            error.codexErrorInfo === "sessionBudgetExceeded"
-        ) {
-            return "billing_error";
-        }
-    }
-    return "internal_error";
-}
-
 function errorDone(error: unknown, stderr: string): SessionEvent {
     const message = extractHarnessErrorText(error);
     const tail = stderr.trim().split("\n").slice(-5).join("\n");
+    const providerError = codexAppServerProviderError(error);
     return {
         type: "done",
         state: "error",
-        kind: errorKindOf(error),
+        kind: codexAppServerErrorKind(error, providerError),
         message: tail.length === 0 ? message : `${message}\n${tail}`,
+        providerError,
     };
 }
 

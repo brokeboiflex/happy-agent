@@ -23,6 +23,11 @@ in [`sources/core/HarnessPorts.ts`](../core/HarnessPorts.ts), and composes the i
   loopback HTTP MCP server (`AcpToolBridgeServer`) and `<happy-tools>` system-prompt guide
   (`acpToolGuide`).
 - **`RateLimitRetryPolicy.ts`** — Bounded pre-output retry schedule (`RATE_LIMIT_RETRY_MS`),
-  transient 429 vs. quota/billing/long-reset classification (`isRateLimitedError`), diagnostic error
+  the one reading of a harness's words about limits (`harnessLimitOf`: spent or throttled, which
+  `isRateLimitedError` and every error translator below use), diagnostic error
   extraction (`extractHarnessErrorText`), and leak-free signal-aware backoff waits
   (`waitForRetryOrSignal`).
+- **`harnessProviderError.ts`** — Builds the shared `SessionProviderError` a harness reports. Each
+  harness translates its own errors in one function under its `errors/` directory
+  (`claudeAgentProviderError`, `codexAppServerProviderError`, `acpProviderError`); that one result
+  decides both whether the session retries and what the `done` event says.

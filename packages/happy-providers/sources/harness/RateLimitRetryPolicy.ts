@@ -5,9 +5,33 @@
  */
 export const RATE_LIMIT_RETRY_MS: readonly number[] = [3_000, 10_000, 30_000];
 
-const RATE_LIMIT_MATCH = /\b429\b|too many requests|\brate[ _-]?limit/iu;
-const NON_RETRYABLE_LIMIT_MATCH =
-    /quota|usage[ _-]?limit|usage[ _-]?not[ _-]?included|usage[ _-]?exhausted|plan does not include|not included in (?:this|your)(?: [\w-]+)? plan|usage[ _-]?balance(?:[ _-]?exhausted)?|weekly|monthly|daily|5[ -]?hour(?:s)?(?:[ _-]?limit)?|\b5h[ _-]?limit\b|session[ _-]?limit|session[ _-]?budget(?:[ _-]?exceeded)?|billing|(?:\b|_)credits?(?:\b|_)|out[ _-]of[ _-](?:tokens?|credits?|(?:extra[ _-])?usage)(?:\b|_)|plan[ _-]?limit|resets?\s+(?:(?:at|in|on)\b|\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|(?:mon|tue|wed|thu|fri|sat|sun)\w*\b)|try again (?:at|in \d+ ?(?:h|hours?|d|days?)\b)/iu;
+/** A refusal for asking too much, whether a moment or a month has to pass. */
+const REFUSED_MATCH = /\b429\b|too many requests|\brate[ _-]?limit/iu;
+
+/** Wording that says by itself that the account's allowance is spent. */
+const SPENT_MATCH =
+    /(?<!(?:memory|disk|disc|storage|cpu|token) )\busage[ _-]?(?:limit|exhausted|not[ _-]?included|balance[ _-]?exhausted)|\b(?:weekly|monthly|daily|5[ -]?hour)[ _-]limit|(?<!(?:memory|disk|disc|storage|file) )\bquota\b(?! projects?\b)|\binsufficient[ _-](?:quota|credits?|balance)|\bout[ _-]of[ _-](?:credits?|(?:extra[ _-])?usage)\b|\bcredit balance is too low/iu;
+
+/** Spent wording no short wait takes back: the money or a window of days is gone. */
+const SPENT_FOR_LONG_MATCH =
+    /\b(?:weekly|monthly|daily)[ _-]limit|\binsufficient[ _-](?:quota|credits?|balance)|\bout[ _-]of[ _-](?:credits?|(?:extra[ _-])?usage)\b|\bcredit balance is too low/iu;
+
+/** The wait a refusal asks for, such as "try again in 20s" or "retry after 7200 seconds". */
+const STATED_WAIT_MATCH =
+    /\b(?:retry|try again)[ -](?:in|after):? ?(\d+(?:\.\d+)?) ?(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)\b/giu;
+
+/** A wait up to this long clears by itself, even when the refusal speaks of a quota. */
+const MOMENTARY_WAIT_MS = 120_000;
+
+/** A wait from this long on is a spent window rather than a throttle. */
+const LASTING_WAIT_MS = 3_600_000;
+
+/**
+ * Wording that makes a refusal last longer than a moment. Too common to mean anything alone
+ * ("daily", "billing", "resets at"), so it is read only beside `REFUSED_MATCH`.
+ */
+const LASTING_REFUSAL_MATCH =
+    /quota|usage[ _-]?(?:limit|exhausted|not[ _-]?included|balance)|plan does not include|not included in (?:this|your)(?: [\w-]+)? plan|weekly|monthly|daily|5[ -]?hour|\b5h[ _-]?limit\b|session[ _-]?(?:limit|budget)|billing|(?:\b|_)credits?(?:\b|_)|out[ _-]of[ _-](?:tokens?|credits?|(?:extra[ _-])?usage)(?:\b|_)|plan[ _-]?limit|resets?\s+(?:(?:at|in|on)\b|\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|(?:mon|tue|wed|thu|fri|sat|sun)\w*\b)|try again at\b/iu;
 
 /** Signals that can interrupt a rate-limit retry wait immediately. */
 export interface RetryWaitSignals {
@@ -75,22 +99,53 @@ function extractStructuredErrorHints(error: unknown): string {
 }
 
 /**
- * Whether a harness error represents a transient rate-limit burst safe to retry before any output
- * has been emitted. Quota, usage, billing, plan-exclusion, 5-hour/weekly/monthly/daily/session
- * limits, budget exhaustion, and resets hours away are never retried.
+ * The limit a harness's error names: `spent` until a reset or a payment, `throttled` for a
+ * moment, or none. The one reading of a harness's own words about limits: whether to retry and
+ * what to report both come from it, so they cannot disagree.
  */
-export function isRateLimitedError(error: unknown): boolean {
-    const text = extractHarnessErrorText(error);
-    const hints = extractStructuredErrorHints(error);
-    const combined = hints.length > 0 ? `${text} ${hints}` : text;
-    const status429 =
-        typeof error === "object" &&
-        error !== null &&
-        "status" in error &&
-        (error as { status?: unknown }).status === 429;
-    return (
-        (status429 || RATE_LIMIT_MATCH.test(combined)) && !NON_RETRYABLE_LIMIT_MATCH.test(combined)
+export function harnessLimitOf(error: unknown): "spent" | "throttled" | undefined {
+    // A link to a billing page is where to read more, not what happened.
+    const text = `${extractHarnessErrorText(error)} ${extractStructuredErrorHints(error)}`.replace(
+        /https?:\/\/\S+/giu,
+        "",
     );
+    const spent = SPENT_MATCH.test(text);
+    const refused =
+        REFUSED_MATCH.test(text) ||
+        (typeof error === "object" &&
+            error !== null &&
+            (error as { status?: unknown }).status === 429);
+    if (!spent && !refused) return undefined;
+    if (SPENT_FOR_LONG_MATCH.test(text)) return "spent";
+    const wait = statedWaitMs(text);
+    if (wait !== undefined && wait >= LASTING_WAIT_MS) return "spent";
+    if (wait === undefined ? /\bper[ _-]?minute\b/iu.test(text) : wait <= MOMENTARY_WAIT_MS) {
+        return "throttled";
+    }
+    return spent || LASTING_REFUSAL_MATCH.test(text) ? "spent" : "throttled";
+}
+
+/** The longest wait the text asks for, in milliseconds. */
+function statedWaitMs(text: string): number | undefined {
+    const waits = [...text.matchAll(STATED_WAIT_MATCH)].map(([, amount, unit]) => {
+        const name = unit!.toLowerCase();
+        const scale = /^(?:ms|milli)/u.test(name)
+            ? 1
+            : name.startsWith("s")
+              ? 1_000
+              : name.startsWith("m")
+                ? 60_000
+                : name.startsWith("h")
+                  ? 3_600_000
+                  : 86_400_000;
+        return Number(amount) * scale;
+    });
+    return waits.length === 0 ? undefined : Math.max(...waits);
+}
+
+/** Whether a harness error is a momentary rate limit, safe to retry before any output. */
+export function isRateLimitedError(error: unknown): boolean {
+    return harnessLimitOf(error) === "throttled";
 }
 
 /**

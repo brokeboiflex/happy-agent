@@ -5,14 +5,29 @@ shape and stdin/stdout contract Claude Code and Codex share. The user-facing ref
 Happy Desktop's app hooks, is [`docs/hooks.md`](../../../../docs/hooks.md).
 
 ```ts
-const hooks = new HooksModule(config, compute, userInput, abort);
+const hooks = new HooksModule(config, compute, userInput, abort, history);
 ```
 
 It takes the config module for the user's `hooks.json` and `happy.toml` paths, the compute module
 for the folder an agent works in, the user-input module to hear about questions as they are asked,
-and the abort module to stop a run the way the stop button does. It must come before the
+the abort module to stop a run the way the stop button does, and the history module for why a run
+failed. It must come after history, whose settling hook records that reason first, and before the
 permissions module, so permissions review a call after a hook rewrote it and never review one a
 hook already refused.
+
+## How it is put together
+
+`HooksModule` turns Agent Base's hooks into events and applies the answers. `impl/HookDispatcher`
+decides which hooks an event runs and what their answers add up to, and reaches the outside only
+through the two ports in `impl/hookPorts.ts`:
+
+| Port         | Asks                              | Adapter                                                 |
+| ------------ | --------------------------------- | ------------------------------------------------------- |
+| `HookSource` | Which hooks does this event have? | `impl/HookFiles`: `hooks.json` and `happy.toml`         |
+| `HookRunner` | What does this hook answer?       | `impl/HookCommands`: a process, its stdin and exit code |
+
+The module builds both adapters itself, so its constructor still takes only modules. Another way to
+write or run hooks is another adapter; the dispatcher does not change.
 
 ## Sources
 

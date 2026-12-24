@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     RATE_LIMIT_RETRY_MS,
     extractHarnessErrorText,
+    harnessLimitOf,
     isRateLimitedError,
     waitForRetryOrSignal,
 } from "@/harness/RateLimitRetryPolicy.js";
@@ -102,6 +103,12 @@ describe("RateLimitRetryPolicy", () => {
             "429 Too Many Requests: try again in 3h",
             "429 Too Many Requests: try again in 1 day",
             "429 Too Many Requests: try again at 09:00",
+            "Usage limit reached, try again in 7200 seconds",
+            "insufficient_quota: 429 retry after 3600s",
+            "You exceeded your token rate limit. Please retry after 86400 seconds.",
+            "429 rate limit: 60 requests per minute, insufficient_quota",
+            "429 weekly limit reached, try again in 30 seconds",
+            "Usage limit reached, try again in 10 minutes",
             "HTTP 500 Internal Server Error",
             "ECONNRESET",
         ];
@@ -127,6 +134,23 @@ describe("RateLimitRetryPolicy", () => {
                 message: "Codex is not included in this ChatGPT plan.",
             }),
         ).toBe(false);
+    });
+
+    it("retries a refusal that clears within moments, even when it speaks of a quota", () => {
+        for (const message of [
+            "429 quota exceeded for requests per minute",
+            "Quota exceeded. Please retry in 20.5s.",
+            "429 rate limit: retry after 60 seconds",
+            "429 Too Many Requests: try again in 250ms",
+            "429 Too Many Requests: try again in 5 minutes",
+        ]) {
+            expect(isRateLimitedError(new Error(message)), `should retry: ${message}`).toBe(true);
+        }
+    });
+
+    it("does not take a missing quota project for a spent quota", () => {
+        const message = "The API requires a quota project, which is not set by default.";
+        expect(harnessLimitOf(new Error(message))).toBeUndefined();
     });
 
     it("inspects top-level and nested JSON-RPC fields (codexErrorInfo, additionalDetails, details, type, code)", () => {

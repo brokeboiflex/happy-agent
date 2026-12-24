@@ -38,8 +38,14 @@ export {
 export {
     RATE_LIMIT_RETRY_MS,
     extractHarnessErrorText,
+    harnessLimitOf,
     isRateLimitedError,
     waitForRetryOrSignal,
     type RetryWaitOutcome,
     type RetryWaitSignals,
 } from "@/harness/RateLimitRetryPolicy.js";
+export {
+    harnessErrorKind,
+    harnessProviderError,
+    providerErrorTypeOfStatus,
+} from "@/harness/harnessProviderError.js";

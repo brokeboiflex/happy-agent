@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AbortModule } from "../../sources/abort/index.js";
 import { ComputeModule } from "../../sources/compute/index.js";
 import { ConfigModule } from "../../sources/config/index.js";
+import { HistoryModule } from "../../sources/history/index.js";
 import { HooksModule } from "../../sources/hooks/index.js";
 import { PresenceModule } from "../../sources/presence/index.js";
 import { RunnersModule } from "../../sources/runners/index.js";
@@ -37,6 +38,7 @@ describe("HooksModule configuration errors", () => {
             compute,
             new UserInputModule(new PresenceModule(config)),
             new AbortModule(compute),
+            new HistoryModule(),
         );
         // A typo right below a provider key: the TOML parser quotes the lines around it.
         const path = config.configuration.paths.globalConfigPath;
@@ -111,6 +113,7 @@ async function hooksWorld(): Promise<{
         compute,
         new UserInputModule(new PresenceModule(config)),
         new AbortModule(compute),
+        new HistoryModule(),
     );
     return {
         config,

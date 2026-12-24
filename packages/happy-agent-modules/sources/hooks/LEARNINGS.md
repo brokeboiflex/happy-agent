@@ -62,3 +62,21 @@ through `utils/readRegularFile`: anything but a regular file is never waited on,
 the bound of every configuration file, is not read, and a file that is not UTF-8 text is not
 decoded with replacement characters. Each is reported once per version and contributes nothing,
 like a broken file.
+
+## StopFailure says why, in Claude Code's words and ours
+
+The person asked for hooks on agents running out of quota. `StopFailure` fired, but always as
+`unknown`, so a hook had to parse the error text. It now reports the typed failure History recorded
+for the run. Claude Code has one name, `rate_limit`, for a spent limit and a throttle, so `error`
+keeps that name for hooks copied from it, and the matcher also accepts our kind (`usage_limit`,
+`no_account_available`). The failure is read inside the settling transaction, which names the exact
+run; after it commits, a queued message may already have started the next one.
+
+The `happy_*` fields come from `hookFailureFields` in the client package, which Happy Desktop's
+`AgentFinished` uses too: the two once had a copy each, under different names.
+
+## Ports inside the module, never handed to it
+
+The person asked for real ports and adapters here (2026-12-24). The repository bans a host object
+that does a module's outside work for it, so the ports are internal: the module owns the
+dispatcher and both adapters and joins them, and still reaches files and processes itself.

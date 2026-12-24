@@ -17,7 +17,9 @@ import {
     type PermissionResult,
     type Query,
     type RewindFilesResult,
+    type SDKAssistantMessageError,
     type SDKMessage,
+    type SDKRateLimitInfo,
     type SDKResultMessage,
     type SDKUserMessage,
     type SlashCommand,
@@ -59,7 +61,6 @@ import {
     McpToolBridge,
     RATE_LIMIT_RETRY_MS,
     extractHarnessErrorText,
-    isRateLimitedError,
     processTreeGroups,
     stopTurnGracefully,
     terminateProcessTree,
@@ -81,6 +82,12 @@ import {
 import { resolveClaudeCodeExecutablePath } from "@/vendors/claude/resolveClaudeCodeExecutablePath.js";
 import { AsyncInputQueue } from "@/vendors/claudeAgent/impl/AsyncInputQueue.js";
 import {
+    claudeAgentErrorKind,
+    claudeAgentProviderError,
+    claudeModelSwitchError,
+    claudeTurnError,
+} from "@/vendors/claudeAgent/errors/claudeAgentErrors.js";
+import {
     ClaudePlanTracker,
     ClaudeResponseStream,
     buildClaudeUserMessage,
@@ -88,7 +95,6 @@ import {
     buildPromptFromMessages,
     buildReplayPrompt,
     claudeTurnFailure,
-    createClaudeTurnError,
     elicitationToUserInputRequest,
     extractChainMessageUuid,
     formatPermissionAction,
@@ -189,6 +195,8 @@ interface ActiveQuery {
     closed: boolean;
     terminating: boolean;
     exitError: Error | undefined;
+    /** The limiter's latest word on the account; it speaks only when something changed. */
+    rateLimitInfo: SDKRateLimitInfo | undefined;
     readonly diedController: AbortController;
     readonly exitPromise: Promise<void>;
     readonly resolveExit: () => void;
@@ -205,6 +213,8 @@ interface LiveTurn {
     consumed: number;
     steering: boolean;
     cancelled: boolean;
+    /** The error code Claude Code put on this turn's latest failed response. */
+    assistantError: SDKAssistantMessageError | undefined;
     reading: Promise<TurnItem> | undefined;
     settled: Promise<void>;
     resolveSettled: () => void;
@@ -1230,7 +1240,7 @@ export class ClaudeAgentSession extends BaseSession {
                         delayMs !== undefined &&
                         !reported &&
                         turn.awaiting.size === 0 &&
-                        isRateLimitedError(item.error) &&
+                        claudeAgentProviderError(item.error).type === "rate_limit" &&
                         this.#query === activeQuery &&
                         activeQuery.alive &&
                         this.#turn === turn
@@ -1602,7 +1612,14 @@ export class ClaudeAgentSession extends BaseSession {
     ): Promise<void> {
         const normalizedModel = normalizeClaudeModel(model);
         if (normalizedModel !== undefined && normalizedModel !== activeQuery.appliedModel) {
-            await activeQuery.sdkQuery.setModel(normalizedModel);
+            try {
+                await activeQuery.sdkQuery.setModel(normalizedModel);
+            } catch (error) {
+                throw claudeModelSwitchError(error, {
+                    rateLimitInfo: activeQuery.rateLimitInfo,
+                    now: Date.now(),
+                });
+            }
             activeQuery.appliedModel = normalizedModel;
         }
         const mappedEffort = toClaudeEffort(effort);
@@ -1643,6 +1660,7 @@ export class ClaudeAgentSession extends BaseSession {
             consumed,
             steering: false,
             cancelled: false,
+            assistantError: undefined,
             reading: undefined,
             settled: deferred.promise,
             resolveSettled: deferred.resolve,
@@ -1659,6 +1677,7 @@ export class ClaudeAgentSession extends BaseSession {
         turn.resolveSettled = deferred.resolve;
         turn.rejectSettled = deferred.reject;
         turn.lastChainMessageUuid = undefined;
+        turn.assistantError = undefined;
         const { uuid, message } = buildClaudeUserMessage(turn.sentContent);
         turn.promptUuid = uuid;
         activeQuery.input.push(message);
@@ -1774,6 +1793,7 @@ export class ClaudeAgentSession extends BaseSession {
             closed: false,
             terminating: false,
             exitError: undefined,
+            rateLimitInfo: undefined,
             diedController: new AbortController(),
             exitPromise,
             resolveExit,
@@ -1844,6 +1864,7 @@ export class ClaudeAgentSession extends BaseSession {
                 }
 
                 if (message.type === "rate_limit_event") {
+                    activeQuery.rateLimitInfo = message.rate_limit_info;
                     const usage = claudeUsageFromRateLimitInfo(message.rate_limit_info, {
                         capturedAt: Date.now(),
                         providerId: "claude",
@@ -1890,6 +1911,15 @@ export class ClaudeAgentSession extends BaseSession {
                     turn.lastChainMessageUuid = chainUuid;
                 }
 
+                if (
+                    turn !== undefined &&
+                    message.type === "assistant" &&
+                    message.parent_tool_use_id === null
+                ) {
+                    // A later good response means Claude Code recovered from the error.
+                    turn.assistantError = message.error;
+                }
+
                 if (message.type === "result") {
                     if (turn !== undefined) {
                         this.#withdrawAsks();
@@ -1906,7 +1936,13 @@ export class ClaudeAgentSession extends BaseSession {
                                 turn.resolveSettled();
                                 turn.items.push({
                                     kind: "prompt_error",
-                                    error: createClaudeTurnError(failure, apiStatus),
+                                    error: claudeTurnError({
+                                        message: failure,
+                                        status: apiStatus,
+                                        assistantError: turn.assistantError,
+                                        rateLimitInfo: activeQuery.rateLimitInfo,
+                                        now: Date.now(),
+                                    }),
                                 });
                             } else {
                                 if (turn.recordCheckpoint) {
@@ -2450,11 +2486,13 @@ export class ClaudeAgentSession extends BaseSession {
     #errorDone(error: unknown): Extract<SessionEvent, { type: "done"; state: "error" }> {
         const message = extractHarnessErrorText(error);
         const tail = this.#stderr.trim().split("\n").slice(-5).join("\n");
+        const providerError = claudeAgentProviderError(error);
         return {
             type: "done",
             state: "error",
-            kind: "internal_error",
+            kind: claudeAgentErrorKind(error, providerError),
             message: tail.length === 0 || message.includes(tail) ? message : `${message}\n${tail}`,
+            providerError,
         };
     }
 }

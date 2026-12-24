@@ -706,7 +706,7 @@ export async function startHappyAgentRuntime(
         const userInput = new UserInputModule(presence, config);
         const mcp = new McpModule(config, userInput, workspaces, runners, compute.computeModule);
         registerShutdown("mcp", async () => await mcp.close());
-        const hooks = new HooksModule(config, computeModule, userInput, abort);
+        const hooks = new HooksModule(config, computeModule, userInput, abort, history);
         registerShutdown("hooks", async () => await hooks.close());
         userInput.onEventTransactional(async (listenerCtx, event) => {
             if (event.type !== "user_input_answered") return;

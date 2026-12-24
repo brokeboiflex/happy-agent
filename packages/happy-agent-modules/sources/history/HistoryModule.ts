@@ -284,6 +284,8 @@ export class HistoryModule implements AgentModule {
     readonly #activeProviderResultStarts = new Map<string, Set<string>>();
     /** Per settling transaction, the run that settled while a person's steering was pending. */
     readonly #settledBeforeSteering = new WeakMap<object, string>();
+    /** Per settling transaction, the run it ended as failed. */
+    readonly #settledFailedRun = new WeakMap<object, string>();
 
     /** Who is watching the archive: the live subscriptions this module supervises. */
     readonly #appendListeners = new Set<HistoryAppendListener>();
@@ -923,6 +925,17 @@ export class HistoryModule implements AgentModule {
             );
             return rows[0] === undefined ? undefined : toHistoryRecord(rows[0]).message;
         });
+    }
+
+    /**
+     * Why the run this settling transaction ended failed, as the person reads it. Only for an
+     * `afterAgentSettledTransact` hook that runs after History's own: the transaction names the
+     * exact run, where asking later could find the next one. Undefined when no run was open.
+     */
+    async settlingFailure(ctx: Context, agentId: string): Promise<MessageFailure | undefined> {
+        const runId = this.#settledFailedRun.get(ctx.db);
+        if (runId === undefined) return undefined;
+        return (await this.runFailure(ctx, agentId, runId))?.failure;
     }
 
     /**
@@ -3348,7 +3361,14 @@ export class HistoryModule implements AgentModule {
                     settlement.error,
                     settlement.settlementId,
                 );
-                await this.#finishRun(ctx, scope, "failed", "error", Date.now());
+                const failedRunId = await this.#finishRun(
+                    ctx,
+                    scope,
+                    "failed",
+                    "error",
+                    Date.now(),
+                );
+                if (failedRunId !== undefined) this.#settledFailedRun.set(ctx.db, failedRunId);
                 return;
             }
             const runId = await this.#finishRun(ctx, scope, "completed", "completed", Date.now());

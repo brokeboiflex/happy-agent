@@ -260,15 +260,6 @@ export function isResumeDropsTurnRefusal(error: unknown): boolean {
     return text.startsWith(RESUME_DROPS_TURN_REJECTION_PREFIX);
 }
 
-/** Create an Error carrying an optional HTTP `status` for `RateLimitRetryPolicy`. */
-export function createClaudeTurnError(message: string, status?: number | null): Error {
-    const error = new Error(message) as Error & { status?: number };
-    if (typeof status === "number" && Number.isFinite(status)) {
-        error.status = status;
-    }
-    return error;
-}
-
 // --- Permission prompt formatting ---
 
 /** Filter Claude permission suggestions to session-scoped allow rules and directories. */

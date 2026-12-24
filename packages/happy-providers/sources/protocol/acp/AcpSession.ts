@@ -34,13 +34,14 @@ import {
     toMcpBridgeResult,
     type McpBridgeCall,
 } from "@/harness/McpToolBridge.js";
+import { harnessErrorKind } from "@/harness/harnessProviderError.js";
 import { DEFAULT_STOP_GRACE_MS, stopTurnGracefully } from "@/harness/ProcessTreeSupervisor.js";
 import {
     RATE_LIMIT_RETRY_MS,
     extractHarnessErrorText,
-    isRateLimitedError,
     waitForRetryOrSignal,
 } from "@/harness/RateLimitRetryPolicy.js";
+import { acpProviderError } from "@/protocol/acp/errors/acpErrors.js";
 import {
     ACP_APPROVED_TOOLS_META,
     ACP_BRIDGED_CALL_META,
@@ -412,7 +413,7 @@ export class AcpSession extends BaseSession {
                     if (
                         wait !== undefined &&
                         turn.sent !== undefined &&
-                        isRateLimitedError(item.error) &&
+                        acpProviderError(item.error).type === "rate_limit" &&
                         !reported &&
                         turn.awaiting.size === 0 &&
                         this.#connection === connection &&
@@ -1355,11 +1356,13 @@ function images(connection: AcpConnection): boolean {
 function errorDone(error: unknown, stderr: string): SessionEvent {
     const message = extractHarnessErrorText(error);
     const tail = stderr.trim().split("\n").slice(-5).join("\n");
+    const providerError = acpProviderError(error);
     return {
         type: "done",
         state: "error",
-        kind: "internal_error",
+        kind: harnessErrorKind(providerError),
         message: tail.length === 0 ? message : `${message}\n${tail}`,
+        providerError,
     };
 }
 

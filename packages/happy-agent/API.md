@@ -18874,6 +18874,10 @@ version rules. Snapshot-to-stream cursor and version-gap recovery rules remain u
     - `agentId` (ID string).
     - `run` (full run metadata object) — terminal, including its explicit `reason`, final usage,
       cost, and timestamps, and its `kind` when it has one.
+    - `failure` (failure object, optional) — why the run failed: the same
+      [typed failure](#typed-failures) its error `service` message carries. Present only when
+      `run.reason` is `"error"` and the failure is typed. Additive; it does not increment the
+      protocol version, and older daemons omit it.
 - `message.created` — a message came into being: a user message entering as `"pending"`
   (content complete, no run yet), or an agent/system/service message that may still grow.
     - `agentId` (ID string).

@@ -3780,6 +3780,7 @@ export class ApiModule implements AgentModule {
                                     this.#journal.append("run.finished", {
                                         agentId,
                                         run: await this.#runResource(ctx, run),
+                                        ...(await this.#finishedRunFailure(ctx, run)),
                                     });
                                 }
                             }
@@ -4818,6 +4819,7 @@ export class ApiModule implements AgentModule {
                             costUsd: null,
                             ...(ended.kind === undefined ? {} : { kind: ended.kind }),
                         },
+                        ...(await this.#finishedRunFailure(ctx, ended)),
                     },
                     event.occurredAt,
                 );
@@ -4892,10 +4894,36 @@ export class ApiModule implements AgentModule {
                 boundedAdd(this.#announcedTerminalRuns, run.id, MAX_ANNOUNCED_TERMINAL_RUNS);
                 this.#journal.append(
                     "run.finished",
-                    { agentId: compaction.agentId, run: await this.#runResource(ctx, run) },
+                    {
+                        agentId: compaction.agentId,
+                        run: await this.#runResource(ctx, run),
+                        ...(await this.#finishedRunFailure(ctx, run)),
+                    },
                     event.occurredAt,
                 );
             }
+        }
+    }
+
+    /**
+     * Why a failed run failed, for its `run.finished`. The run ended either way, so a failure
+     * that cannot be read is logged and left out rather than losing the event.
+     */
+    async #finishedRunFailure(
+        ctx: Context,
+        run: HistoryRunState,
+    ): Promise<{ failure?: MessageFailure }> {
+        if (run.reason !== "error") return {};
+        try {
+            const failure = (await this.#history.runFailure(ctx, run.agentId, run.id))?.failure;
+            return failure === undefined ? {} : { failure };
+        } catch (error: unknown) {
+            ctx.log.warn(
+                "The API could not read why a run failed.",
+                { agentId: run.agentId },
+                error,
+            );
+            return {};
         }
     }
 

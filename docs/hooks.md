@@ -114,21 +114,21 @@ folder and `HAPPY_HOOK_EVENT` the event. On timeout the whole process tree is ki
 
 ### Events
 
-| Event                       | Fires                                                                               | Matcher                                                        | What it can do                                        |
-| --------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------- |
-| `SessionStart`              | A new conversation's first message, before `UserPromptSubmit`; after a compaction   | `startup`, `compact`                                           | Add context                                           |
-| `SubagentStart`             | A delegated agent's first run                                                       | `subagent`                                                     | Add context                                           |
-| `UserPromptSubmit`          | A message reaches the agent, before the model sees it                               | —                                                              | Add context; block (stops the run; the message stays) |
-| `PreToolUse`                | Before a tool runs                                                                  | Tool name                                                      | Block the call; rewrite its arguments; add context    |
-| `PostToolUse`               | After a tool succeeds                                                               | Tool name                                                      | Feedback and context for the model                    |
-| `PostToolUseFailure`        | After a tool fails                                                                  | Tool name                                                      | Feedback and context for the model                    |
-| `Notification`              | The agent asks the person something, or a harness or MCP server asks for permission | `agent_needs_input`, `permission_prompt`, `elicitation_dialog` | Observe only                                          |
-| `Stop`                      | The agent is about to finish its run                                                | —                                                              | Block: keep working with the reason as feedback       |
-| `SubagentStop`              | A delegated agent is about to finish                                                | `subagent`                                                     | The same                                              |
-| `StopFailure`               | A run ended with an error                                                           | `unknown`                                                      | Observe only                                          |
-| `Interrupt`                 | The person stopped a run                                                            | —                                                              | Observe only                                          |
-| `PreCompact`, `PostCompact` | Around a compaction                                                                 | `auto`                                                         | Observe only                                          |
-| `SessionEnd`                | A conversation is archived                                                          | `other`                                                        | Observe only                                          |
+| Event                       | Fires                                                                               | Matcher                                                                                                             | What it can do                                        |
+| --------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `SessionStart`              | A new conversation's first message, before `UserPromptSubmit`; after a compaction   | `startup`, `compact`                                                                                                | Add context                                           |
+| `SubagentStart`             | A delegated agent's first run                                                       | `subagent`                                                                                                          | Add context                                           |
+| `UserPromptSubmit`          | A message reaches the agent, before the model sees it                               | —                                                                                                                   | Add context; block (stops the run; the message stays) |
+| `PreToolUse`                | Before a tool runs                                                                  | Tool name                                                                                                           | Block the call; rewrite its arguments; add context    |
+| `PostToolUse`               | After a tool succeeds                                                               | Tool name                                                                                                           | Feedback and context for the model                    |
+| `PostToolUseFailure`        | After a tool fails                                                                  | Tool name                                                                                                           | Feedback and context for the model                    |
+| `Notification`              | The agent asks the person something, or a harness or MCP server asks for permission | `agent_needs_input`, `permission_prompt`, `elicitation_dialog`                                                      | Observe only                                          |
+| `Stop`                      | The agent is about to finish its run                                                | —                                                                                                                   | Block: keep working with the reason as feedback       |
+| `SubagentStop`              | A delegated agent is about to finish                                                | `subagent`                                                                                                          | The same                                              |
+| `StopFailure`               | A run ended with an error                                                           | The error: `rate_limit`, `authentication_failed`, `server_error`, `unknown`, or a [failure kind](#when-a-run-fails) | Observe only                                          |
+| `Interrupt`                 | The person stopped a run                                                            | —                                                                                                                   | Observe only                                          |
+| `PreCompact`, `PostCompact` | Around a compaction                                                                 | `auto`                                                                                                              | Observe only                                          |
+| `SessionEnd`                | A conversation is archived                                                          | `other`                                                                                                             | Observe only                                          |
 
 Observe-only events run in the background and never hold the agent up. `Notification` fires the
 moment the question exists, not after a delay. A call a `PreToolUse` hook refused fires no
@@ -143,20 +143,62 @@ of an agent's loop also carry `model`, `turn_id` where there is one, `permission
 Code's nearest name: `bypassPermissions`, `auto`, `default`, or `plan`), and
 `happy_permission_mode` (`full_access`, `auto`, `workspace_write`, or `read_only`).
 
-| Event                           | Fields                                                      |
-| ------------------------------- | ----------------------------------------------------------- |
-| `SessionStart`                  | `source`                                                    |
-| `SubagentStart`, `SubagentStop` | `agent_id`, `agent_type` (`subagent`), `parent_session_id`  |
-| `UserPromptSubmit`              | `prompt`                                                    |
-| `PreToolUse`                    | `tool_name`, `tool_input`, `tool_use_id`                    |
-| `PostToolUse`                   | `tool_name`, `tool_input`, `tool_use_id`, `tool_response`   |
-| `PostToolUseFailure`            | `tool_name`, `tool_input`, `tool_use_id`, `error`           |
-| `Notification`                  | `notification_type`, `message`, `title`                     |
-| `Stop`, `SubagentStop`          | `stop_hook_active`, `last_assistant_message`                |
-| `StopFailure`                   | `error`, `error_details`, `last_assistant_message`          |
-| `Interrupt`                     | `source` (`user`), `reason` (`stop`)                        |
-| `PreCompact`, `PostCompact`     | `trigger`; `PreCompact` also `custom_instructions` (`null`) |
-| `SessionEnd`                    | `reason`                                                    |
+| Event                           | Fields                                                                                                |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `SessionStart`                  | `source`                                                                                              |
+| `SubagentStart`, `SubagentStop` | `agent_id`, `agent_type` (`subagent`), `parent_session_id`                                            |
+| `UserPromptSubmit`              | `prompt`                                                                                              |
+| `PreToolUse`                    | `tool_name`, `tool_input`, `tool_use_id`                                                              |
+| `PostToolUse`                   | `tool_name`, `tool_input`, `tool_use_id`, `tool_response`                                             |
+| `PostToolUseFailure`            | `tool_name`, `tool_input`, `tool_use_id`, `error`                                                     |
+| `Notification`                  | `notification_type`, `message`, `title`                                                               |
+| `Stop`, `SubagentStop`          | `stop_hook_active`, `last_assistant_message`                                                          |
+| `StopFailure`                   | `error`, `error_details`, `last_assistant_message`, and the [failure's own fields](#when-a-run-fails) |
+| `Interrupt`                     | `source` (`user`), `reason` (`stop`)                                                                  |
+| `PreCompact`, `PostCompact`     | `trigger`; `PreCompact` also `custom_instructions` (`null`)                                           |
+| `SessionEnd`                    | `reason`                                                                                              |
+
+### When a run fails
+
+`StopFailure` gives `error` in Claude Code's words, so a hook written for it matches unchanged.
+Claude Code calls both a spent usage limit and a momentary throttle `rate_limit`, so the matcher
+also tests Happy Agent's own kind, which tells them apart:
+
+| `happy_failure_kind`                                              | `error`                 | Meaning                                               |
+| ----------------------------------------------------------------- | ----------------------- | ----------------------------------------------------- |
+| `usage_limit`                                                     | `rate_limit`            | The account is out of quota                           |
+| `no_account_available`                                            | `rate_limit`            | A pool has no usable account left                     |
+| `rate_limited`                                                    | `rate_limit`            | The provider is throttling; try again soon            |
+| `signin_missing`                                                  | `authentication_failed` | The account is not signed in                          |
+| `provider_unavailable`                                            | `server_error`          | The provider is overloaded or failing                 |
+| `network`, `context_too_long`, `provider_disabled`, or `internal` | `unknown`               | Unreachable, chat too long, turned off, anything else |
+
+`happy_failure_message` is one sentence for the person. `happy_provider_id` and
+`happy_provider_name` name the account, or `happy_provider_name` alone the pool.
+`happy_resets_at` is when a spent limit resets, in Unix milliseconds, or `null` when the provider
+did not say. A pool that moves on to another account does not fail and fires nothing.
+
+To hear about every agent that runs out of quota:
+
+```json
+{
+    "hooks": {
+        "StopFailure": [
+            {
+                "matcher": "usage_limit|no_account_available",
+                "hooks": [{ "type": "command", "command": "~/bin/out-of-quota.sh" }]
+            }
+        ]
+    }
+}
+```
+
+The matcher passes when either name matches. A pattern that starts by excluding a name, such as
+`^(?!usage_limit)`, passes only when neither name is excluded.
+
+Claude Code and Codex CLI sessions report their own typed errors in the same kinds. ACP agents such
+as OpenCode have an error code only for a missing sign-in, so their other failures are recognized
+by the wording of the error, and one that is not recognized is `internal`.
 
 ### Output
 
@@ -211,14 +253,14 @@ in a hidden Projects section, fire no `AgentStarted`, `AgentAsked`, or `AgentFin
 count toward `AttentionChanged`, as they never mark the Dock or chime. `ChatOpened` fires for any
 conversation the person opens.
 
-| Event              | Fires                                                                | Matcher tests                         |
-| ------------------ | -------------------------------------------------------------------- | ------------------------------------- |
-| `ChatOpened`       | The person opens a conversation                                      | The computer's name                   |
-| `AgentStarted`     | A conversation's agent starts working                                | The computer's name                   |
-| `AgentAsked`       | An agent asks the person something, or something asks for permission | `question` or `permission`            |
-| `AgentFinished`    | A conversation's agent finishes                                      | `completed`, `failed`, or `stopped`   |
-| `AttentionChanged` | The state a status light should show changes                         | `asking`, `unread`, `working`, `idle` |
-| `AppClosing`       | The app quits                                                        | `closed`                              |
+| Event              | Fires                                                                | Matcher tests                                                                                    |
+| ------------------ | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `ChatOpened`       | The person opens a conversation                                      | The computer's name                                                                              |
+| `AgentStarted`     | A conversation's agent starts working                                | The computer's name                                                                              |
+| `AgentAsked`       | An agent asks the person something, or something asks for permission | `question` or `permission`                                                                       |
+| `AgentFinished`    | A conversation's agent finishes                                      | `completed`, `failed`, or `stopped`; for a failed run also its [failure kind](#when-a-run-fails) |
+| `AttentionChanged` | The state a status light should show changes                         | `asking`, `unread`, `working`, `idle`                                                            |
+| `AppClosing`       | The app quits                                                        | `closed`                                                                                         |
 
 `AttentionChanged` is the one to drive a light with. It looks at every conversation on every
 connected computer and reports the most urgent state: `asking` when any agent waits for an answer,
@@ -231,7 +273,9 @@ ends on the newest state.
 
 stdin carries `hook_event_name` and, for the conversation events, `computer`, `happy_agent_id`,
 `session_id`, `title`, and `cwd`. `AgentAsked` adds `ask`, `asking_agent_id`, `question`, and
-`header`; `AgentFinished` adds `outcome`; `AttentionChanged` carries `state` and the counts
+`header`; `AgentFinished` adds `outcome` and, for a failure the agent gave a reason for,
+the same [failure fields](#when-a-run-fails) `StopFailure` gets, `happy_failure_kind` and the rest;
+`AttentionChanged` carries `state` and the counts
 `asking`, `unread`, and `working`. `HAPPY_HOOK_EVENT` names the event, and `HAPPY_ATTENTION` the
 state on `AttentionChanged` and `AppClosing`, so a one-line command needs no JSON parsing.
 

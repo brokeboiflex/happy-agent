@@ -1,4 +1,5 @@
 import type { HookCommandHandler, HookEventName } from "../HookConfiguration.js";
+import type { HookVerdict } from "./hookPorts.js";
 import type { HookCommandRun } from "./runHookCommand.js";
 
 /** Claude Code caps context and messages a hook returns at this many characters. */
@@ -11,21 +12,6 @@ const PLAIN_TEXT_CONTEXT_EVENTS: ReadonlySet<HookEventName> = new Set([
     "UserPromptSubmit",
 ]);
 
-/** What one hook run said, in the terms every event understands. */
-export interface HookRunVerdict {
-    readonly status: "ok" | "blocked" | "failed";
-    /** Why the action was blocked, or why the run failed. */
-    readonly reason?: string;
-    /** `additionalContext`, or plain stdout where that counts as context. */
-    readonly context?: string;
-    /** `continue: false`: stop the agent, with `stopReason` when given. */
-    readonly stop?: { readonly reason?: string };
-    readonly systemMessage?: string;
-    readonly permissionDecision?: "allow" | "deny" | "ask" | "defer";
-    /** PreToolUse's replacement arguments. */
-    readonly updatedInput?: unknown;
-}
-
 /**
  * Reads one finished run. Exit 0 with a JSON object applies its fields; exit 0 with plain text
  * is context on the events that take it and nothing elsewhere; exit 2 blocks with stderr as the
@@ -37,8 +23,8 @@ export function interpretHookRun(
     event: HookEventName,
     handler: HookCommandHandler,
     run: HookCommandRun,
-): HookRunVerdict {
-    const failure = (reason: string): HookRunVerdict =>
+): HookVerdict {
+    const failure = (reason: string): HookVerdict =>
         handler.onFailure === "block"
             ? {
                   status: "blocked",
@@ -74,7 +60,7 @@ export function interpretHookRun(
     return verdictFromJson(event, output);
 }
 
-function verdictFromJson(event: HookEventName, output: Record<string, unknown>): HookRunVerdict {
+function verdictFromJson(event: HookEventName, output: Record<string, unknown>): HookVerdict {
     const specific = isRecord(output.hookSpecificOutput) ? output.hookSpecificOutput : {};
     const text = (value: unknown): string | undefined =>
         typeof value === "string" && value.trim() !== "" ? cap(value) : undefined;
@@ -83,7 +69,7 @@ function verdictFromJson(event: HookEventName, output: Record<string, unknown>):
     const systemMessage = text(output.systemMessage);
     const stop = output.continue === false ? { reason: text(output.stopReason) } : undefined;
     const decision = specific.permissionDecision;
-    const permissionDecision: HookRunVerdict["permissionDecision"] =
+    const permissionDecision: HookVerdict["permissionDecision"] =
         decision === "allow" || decision === "deny" || decision === "ask" || decision === "defer"
             ? decision
             : // The deprecated top-level spelling Claude still maps.

@@ -40,7 +40,7 @@ import { botSchema } from "./bots.js";
 import type { Cloud } from "./cloud.js";
 import type { GitState } from "./git.js";
 import type { HappyIntegration } from "./integrations.js";
-import type { Message, Run } from "./messages.js";
+import type { Message, MessageFailure, Run } from "./messages.js";
 import type { ProviderCliUpdatedPayload } from "./providerClis.js";
 import type { ProviderSignInUpdatedPayload } from "./providerSignIn.js";
 import type {
@@ -693,6 +693,8 @@ export interface RunBoundaryPayload extends MutationEcho {
 export interface RunFinishedPayload extends MutationEcho {
     agentId: Cuid2;
     run: Run;
+    /** Why a failed run failed, as its error message says. Older daemons omit it. */
+    failure?: MessageFailure;
 }
 
 /** A message entered history; pending user messages arrive here first. */
