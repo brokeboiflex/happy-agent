@@ -21,7 +21,8 @@ import {
     type AgentPermissionMode,
     type AgentSystemRef,
 } from "@slopus/happy-agent-base";
-import { hookFailureFields, type MessageFailure } from "@slopus/happy-agent-client";
+import type { MessageFailure } from "@slopus/happy-agent-client";
+import { hookFailureFields, type HookSubject } from "@slopus/happy-agent-hooks";
 import type { SessionSystemMessage } from "@slopus/happy-providers";
 import { detach, withLifetime, type Context } from "@steve.kite/stdlib";
 
@@ -31,10 +32,10 @@ import type { ConfigModule } from "../config/index.js";
 import type { HistoryModule } from "../history/index.js";
 import type { UserInputEvent, UserInputModule } from "../userInput/index.js";
 import type { HookEventName } from "./HookConfiguration.js";
-import { HookCommands, type HookCommand } from "./impl/HookCommands.js";
+import { HookCommands, type AgentHookCommand } from "./impl/HookCommands.js";
 import { HookDispatcher, type HookOutcome } from "./impl/HookDispatcher.js";
 import { HookFiles } from "./impl/HookFiles.js";
-import { hookToolMatchNames } from "./impl/hookMatcher.js";
+import { hookToolMatchNames } from "./impl/hookToolMatchNames.js";
 import type { HookFolder } from "./impl/hookPorts.js";
 import { hookToolArguments, hookToolView, type HookToolView } from "./impl/hookToolView.js";
 import { stopFailureError } from "./impl/stopFailureError.js";
@@ -73,7 +74,7 @@ interface PendingContext {
 export class HooksModule implements AgentModule {
     readonly name = "hooks";
 
-    readonly #dispatcher: HookDispatcher<HookCommand>;
+    readonly #dispatcher: HookDispatcher<AgentHookCommand>;
     readonly #compute: ComputeModule;
     readonly #abort: AbortModule;
     readonly #history: HistoryModule;
@@ -145,7 +146,7 @@ export class HooksModule implements AgentModule {
         ): Promise<void> => {
             const config = await scope.agents.config(ctx, agent.id).catch(() => undefined);
             const folder = config === undefined ? undefined : this.#compute.folderOf(config);
-            this.#background(ctx, "SessionEnd", ["other"], folder, {
+            this.#background(ctx, "SessionEnd", { aliases: ["other"] }, folder, {
                 session_id: agent.id,
                 reason: "other",
             });
@@ -203,7 +204,7 @@ export class HooksModule implements AgentModule {
             const result = await this.#dispatcher.dispatch(
                 ctx,
                 "PreToolUse",
-                hookToolMatchNames(call.tool.name),
+                { aliases: hookToolMatchNames(call.tool.name) },
                 this.#compute.folder(ctx),
                 {
                     ...this.#common(scope),
@@ -255,7 +256,7 @@ export class HooksModule implements AgentModule {
             const result = await this.#dispatcher.dispatch(
                 ctx,
                 event,
-                hookToolMatchNames(outcome.tool.name),
+                { aliases: hookToolMatchNames(outcome.tool.name) },
                 this.#compute.folder(ctx),
                 {
                     ...this.#common(scope),
@@ -320,7 +321,7 @@ export class HooksModule implements AgentModule {
             const result = await this.#dispatcher.dispatch(
                 ctx,
                 event,
-                parent === null ? undefined : ["subagent"],
+                parent === null ? undefined : { aliases: ["subagent"] },
                 this.#compute.folder(ctx),
                 {
                     ...this.#common(scope),
@@ -383,8 +384,8 @@ export class HooksModule implements AgentModule {
                 const error = stopFailureError(failure);
                 // A hook copied from Claude Code matches its name, and one written for Happy
                 // Agent the more precise kind.
-                const names = failure === undefined ? [error] : [error, failure.kind];
-                this.#background(ctx, "StopFailure", names, this.#compute.folder(ctx), {
+                const facets = failure === undefined ? [error] : [error, failure.kind];
+                this.#background(ctx, "StopFailure", { facets }, this.#compute.folder(ctx), {
                     ...this.#common(scope),
                     error,
                     error_details: settlement.error,
@@ -400,7 +401,7 @@ export class HooksModule implements AgentModule {
             scope: AgentModuleScope,
             compaction: AgentBaseCompactionStart,
         ): void => {
-            this.#background(ctx, "PreCompact", ["auto"], this.#compute.folder(ctx), {
+            this.#background(ctx, "PreCompact", { aliases: ["auto"] }, this.#compute.folder(ctx), {
                 ...this.#common(scope),
                 turn_id: compaction.turnId,
                 trigger: "auto",
@@ -415,7 +416,7 @@ export class HooksModule implements AgentModule {
         ): Promise<void> => {
             if (compaction.result.status !== "completed") return;
             const folder = this.#compute.folder(ctx);
-            this.#background(ctx, "PostCompact", ["auto"], folder, {
+            this.#background(ctx, "PostCompact", { aliases: ["auto"] }, folder, {
                 ...this.#common(scope),
                 turn_id: compaction.turnId,
                 trigger: "auto",
@@ -424,7 +425,7 @@ export class HooksModule implements AgentModule {
             const result = await this.#dispatcher.dispatch(
                 ctx,
                 "SessionStart",
-                ["compact"],
+                { aliases: ["compact"] },
                 folder,
                 {
                     ...this.#common(scope),
@@ -459,7 +460,7 @@ export class HooksModule implements AgentModule {
         const result = await this.#dispatcher.dispatch(
             ctx,
             event,
-            parent === null ? ["startup"] : ["subagent"],
+            { aliases: [parent === null ? "startup" : "subagent"] },
             this.#compute.folder(ctx),
             {
                 ...this.#common(scope),
@@ -494,7 +495,7 @@ export class HooksModule implements AgentModule {
         this.#background(
             ctx,
             "Notification",
-            [type],
+            { aliases: [type] },
             config === undefined ? undefined : this.#compute.folderOf(config),
             {
                 session_id: request.askingAgentId,
@@ -512,12 +513,12 @@ export class HooksModule implements AgentModule {
     #background(
         ctx: Context,
         event: HookEventName,
-        matchValues: readonly string[] | undefined,
+        subject: HookSubject | undefined,
         folder: HookFolder | undefined,
         input: Record<string, unknown>,
     ): void {
         void this.#dispatcher
-            .dispatch(ctx, event, matchValues, folder, input)
+            .dispatch(ctx, event, subject, folder, input)
             .catch((error: unknown) => {
                 ctx.log.warn(`${event} hooks failed: ${errorMessage(error)}`);
             });

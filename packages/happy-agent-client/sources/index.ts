@@ -57,7 +57,6 @@ export {
 export * from "./protocol/agents.js";
 export * from "./protocol/artifactActions.js";
 export * from "./protocol/artifacts.js";
-export * from "./hookFailureFields.js";
 export * from "./protocol/attachments.js";
 export * from "./protocol/media.js";
 export * from "./protocol/authentication.js";

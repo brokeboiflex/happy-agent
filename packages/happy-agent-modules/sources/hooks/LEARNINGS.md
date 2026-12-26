@@ -72,11 +72,19 @@ keeps that name for hooks copied from it, and the matcher also accepts our kind 
 `no_account_available`). The failure is read inside the settling transaction, which names the exact
 run; after it commits, a queued message may already have started the next one.
 
-The `happy_*` fields come from `hookFailureFields` in the client package, which Happy Desktop's
-`AgentFinished` uses too: the two once had a copy each, under different names.
+The `happy_*` fields come from `hookFailureFields` in `@slopus/happy-agent-hooks`, which Happy
+Desktop's `AgentFinished` uses too: the two once had a copy each, under different names.
 
 ## Ports inside the module, never handed to it
 
 The person asked for real ports and adapters here (2026-12-24). The repository bans a host object
 that does a module's outside work for it, so the ports are internal: the module owns the
 dispatcher and both adapters and joins them, and still reaches files and processes itself.
+
+## One hook engine for the agent and the desktop
+
+Happy Desktop had its own parser, matcher, file reader and command runner for app hooks, and they had
+drifted: a broken matcher was reported here and silently ignored there, and a FIFO at its
+`hooks.json` stopped every app hook. The engine is now one package without dependencies,
+`@slopus/happy-agent-hooks`. It is not part of the API client, because the desktop's main process
+runs an older published client than its window, and hooks are not part of the API.

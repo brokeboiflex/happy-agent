@@ -26,6 +26,12 @@ through the two ports in `impl/hookPorts.ts`:
 | `HookSource` | Which hooks does this event have? | `impl/HookFiles`: `hooks.json` and `happy.toml`         |
 | `HookRunner` | What does this hook answer?       | `impl/HookCommands`: a process, its stdin and exit code |
 
+What a hook is lives in `@slopus/happy-agent-hooks`, which Happy Desktop's app hooks use too: the
+file format, the matcher, which hooks an event selects, reading a hook file, running a command, and
+the fields that say why a run failed. This module adds what is the agent's own: its events and time
+limits (`HookConfiguration.ts`), its three places for hooks (`HookFiles`), and what an exit code
+(`interpretHookRun`) and a JSON answer (`hookAnswer`) mean to a run.
+
 The module builds both adapters itself, so its constructor still takes only modules. Another way to
 write or run hooks is another adapter; the dispatcher does not change.
 
@@ -62,6 +68,6 @@ Context a hook returns waits in the run's KV and reaches the model as system not
 action, which makes Agent Base run another turn; the run KV counts continuations so the eighth in
 a row without a tool call ends the run. Observe-only events run in the background.
 
-Commands run on this machine through `node:child_process` with the shell (`/bin/sh`, or
+Commands run on this machine through the shared `HookProcesses` with the shell (`/bin/sh`, or
 `%ComSpec%` on Windows), each leading its own process group on macOS and Linux so a timeout kills
 its whole tree; `close()` kills whatever still runs at shutdown.

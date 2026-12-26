@@ -65,9 +65,10 @@ export function claudeTurnError(turn: {
     const spent =
         translated.type === "rate_limit" &&
         harnessLimitOf({ message: turn.message, status: 429 }) === "spent";
+    // Claude Code calls a connection that never opened a server error, without an HTTP status.
     const unreachable =
-        translated.type === "unclassified" &&
-        named === undefined &&
+        (named === undefined || named === "server_error") &&
+        (translated.type === "unclassified" || translated.type === "internal_server_error") &&
         typeof turn.status !== "number" &&
         isNetworkFailure(undefined, turn.message);
     return new ClaudeTurnError(
@@ -78,30 +79,6 @@ export function claudeTurnError(turn: {
               ? harnessProviderError("network", new Error(turn.message))
               : translated,
     );
-}
-
-/**
- * A model switch Claude Code refused. It asks the API about the model before the turn starts, so
- * an account the API turns away fails here, with nothing but a sentence to say why.
- */
-export function claudeModelSwitchError(
-    error: unknown,
-    limiter: { readonly rateLimitInfo: SDKRateLimitInfo | undefined; readonly now: number },
-): unknown {
-    if (!(error instanceof Error)) return error;
-    const message = error.message;
-    const status = /^API error: (\d{3})\b/iu.exec(message)?.[1];
-    if (/^Network error\b/iu.test(message)) {
-        return new ClaudeTurnError(message, harnessProviderError("network", error));
-    }
-    const signedOut = /^Authentication failed\b/iu.test(message);
-    if (status === undefined && !signedOut) return error;
-    return claudeTurnError({
-        message,
-        status: status === undefined ? undefined : Number(status),
-        assistantError: signedOut ? "authentication_failed" : undefined,
-        ...limiter,
-    });
 }
 
 /** Any failure of a Claude Code session; one that is not a turn's is this machine's process. */

@@ -62,11 +62,11 @@ export function codexAppServerErrorKind(
 function typeOf(error: unknown, code: string | undefined): SessionProviderError["type"] {
     const named = code === undefined ? undefined : CODEX_ERROR_TYPES.get(code);
     if (named === "rate_limit")
-        return harnessLimitOf(error) === "spent" ? "out_of_tokens" : "rate_limit";
+        return harnessLimitOf(error, code) === "spent" ? "out_of_tokens" : "rate_limit";
     if (named !== undefined) return named;
     // An error Codex did not answer with is this machine's process, not the vendor.
     if (!(error instanceof CodexTurnError || error instanceof CodexRpcError)) return "unclassified";
-    const limit = harnessLimitOf(error);
+    const limit = harnessLimitOf(error, code);
     if (limit !== undefined) return limit === "spent" ? "out_of_tokens" : "rate_limit";
     if (!(error instanceof CodexTurnError)) return "unclassified";
     if (error.status !== undefined)

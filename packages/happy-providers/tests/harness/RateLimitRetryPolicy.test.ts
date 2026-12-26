@@ -6,7 +6,6 @@ import {
     RATE_LIMIT_RETRY_MS,
     extractHarnessErrorText,
     harnessLimitOf,
-    isRateLimitedError,
     waitForRetryOrSignal,
 } from "@/harness/RateLimitRetryPolicy.js";
 
@@ -14,6 +13,9 @@ async function readVendorFixture(name: string): Promise<Record<string, unknown>>
     const url = new URL(`../vendors/fixtures/${name}`, import.meta.url);
     return JSON.parse(await readFile(url, "utf8")) as Record<string, unknown>;
 }
+
+/** Whether the wording says a retry in a moment may work. */
+const isRateLimitedError = (error: unknown): boolean => harnessLimitOf(error) === "throttled";
 
 afterEach(() => {
     vi.useRealTimers();
@@ -153,30 +155,8 @@ describe("RateLimitRetryPolicy", () => {
         expect(harnessLimitOf(new Error(message))).toBeUndefined();
     });
 
-    it("inspects top-level and nested JSON-RPC fields (codexErrorInfo, additionalDetails, details, type, code)", () => {
-        // Top-level Codex App Server TurnError shapes.
-        expect(
-            isRateLimitedError({
-                status: 429,
-                message: "Request failed",
-                codexErrorInfo: "usageLimitExceeded",
-            }),
-        ).toBe(false);
-        expect(
-            isRateLimitedError({
-                message: "HTTP 429",
-                codexErrorInfo: { usageLimitExceeded: { resetsAt: 1700000000 } },
-            }),
-        ).toBe(false);
-        expect(
-            isRateLimitedError({
-                status: 429,
-                message: "Request failed",
-                additionalDetails: "You're out of extra usage",
-            }),
-        ).toBe(false);
-
-        // Nested error.data.details, codexErrorInfo, type, and code.
+    it("inspects top-level and nested JSON-RPC fields (details, type, code)", () => {
+        // Nested error.data.details, type, and code.
         expect(
             isRateLimitedError({
                 status: 429,
@@ -184,17 +164,6 @@ describe("RateLimitRetryPolicy", () => {
                 error: {
                     data: {
                         details: "You're out of extra usage",
-                    },
-                },
-            }),
-        ).toBe(false);
-        expect(
-            isRateLimitedError({
-                status: 429,
-                message: "Request failed",
-                error: {
-                    data: {
-                        codexErrorInfo: "usageLimitExceeded",
                     },
                 },
             }),
@@ -215,15 +184,6 @@ describe("RateLimitRetryPolicy", () => {
                     data: {
                         code: "sessionBudgetExceeded",
                     },
-                },
-            }),
-        ).toBe(false);
-        expect(
-            isRateLimitedError({
-                status: 429,
-                message: "Turn failed",
-                data: {
-                    codexErrorInfo: { usageLimitExceeded: { resetsAt: 1700000000 } },
                 },
             }),
         ).toBe(false);

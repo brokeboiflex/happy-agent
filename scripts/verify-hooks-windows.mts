@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { interpretHookRun } from "../packages/happy-agent-modules/sources/hooks/impl/interpretHookRun.ts";
-import { runHookCommand } from "../packages/happy-agent-modules/sources/hooks/impl/runHookCommand.ts";
+import type { HookCommand } from "../packages/happy-agent-hooks/sources/index.ts";
+import { HookProcesses } from "../packages/happy-agent-hooks/sources/node/index.ts";
 
 const windows = process.platform === "win32";
 const dir = mkdtempSync(join(tmpdir(), "hooks-win-"));
@@ -24,19 +25,23 @@ const script = (name: string, body: string): string => {
     writeFileSync(path, body);
     return JSON.stringify(path);
 };
-const handler = (fields: Record<string, unknown>) => ({
+const handler = (fields: Partial<HookCommand>): HookCommand => ({
+    id: "check",
     command: "exit 1",
     timeoutSeconds: 30,
     async: false,
-    onFailure: "continue" as const,
+    onFailure: "continue",
     ...fields,
 });
-const run = (fields: Record<string, unknown>, input: unknown = { hook_event_name: "PreToolUse" }) =>
-    runHookCommand(handler(fields) as never, {
+const run = (
+    fields: Partial<HookCommand>,
+    input: Record<string, unknown> = { hook_event_name: "PreToolUse" },
+) =>
+    new HookProcesses().run(handler(fields), {
         cwd: dir,
         environment: process.env,
-        input: JSON.stringify(input),
-        running: new Set(),
+        input,
+        stdout: "read",
     });
 
 // 1. stdin JSON in, JSON decision out, through the shell.
@@ -55,7 +60,7 @@ const echo = script(
         { command: `${node} ${echo}`, commandWindows: `${node} ${echo}` },
         { hook_event_name: "PreToolUse", tool_input: { command } },
     );
-    const verdict = interpretHookRun("PreToolUse", handler({}) as never, result);
+    const verdict = interpretHookRun("PreToolUse", result);
     check(
         "stdin JSON reaches the hook and its JSON decision is read",
         verdict.context === `saw ${command}`,
@@ -77,7 +82,7 @@ const ok = script("ok.mjs", `process.exit(0);`);
 const deny = script("deny.mjs", `process.stderr.write("rm is not allowed"); process.exit(2);`);
 {
     const result = await run({ command: `${node} ${deny}` });
-    const verdict = interpretHookRun("PreToolUse", handler({}) as never, result);
+    const verdict = interpretHookRun("PreToolUse", result);
     check(
         "exit 2 blocks with stderr as the reason",
         verdict.status === "blocked" && verdict.reason === "rm is not allowed",
@@ -142,7 +147,7 @@ const spawner = script(
         }
     check(
         "a timed-out hook is killed with everything it started",
-        result.timedOut && Date.now() - started < 15_000 && !alive,
+        result.broken === "timed out after 3 seconds" && Date.now() - started < 15_000 && !alive,
         { result, pid, alive },
     );
 }

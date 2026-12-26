@@ -56,7 +56,6 @@ export {
     formatMcpToolGuide,
     inspectProcessTree,
     isProcessGroupAlive,
-    isRateLimitedError,
     processTreeGroups,
     stopTurnGracefully,
     terminateProcessTree,

@@ -84,7 +84,6 @@ import { AsyncInputQueue } from "@/vendors/claudeAgent/impl/AsyncInputQueue.js";
 import {
     claudeAgentErrorKind,
     claudeAgentProviderError,
-    claudeModelSwitchError,
     claudeTurnError,
 } from "@/vendors/claudeAgent/errors/claudeAgentErrors.js";
 import {
@@ -232,6 +231,7 @@ type ResumeRecoveryMode = "normal" | "retry_without_drops_turn" | "fresh_replay"
 
 interface OpenQuerySpec {
     readonly cwd: string;
+    readonly model?: string | undefined;
     readonly mode: "new" | "resume";
     readonly sessionId: string;
     readonly resumeSessionAt?: string;
@@ -1450,6 +1450,7 @@ export class ClaudeAgentSession extends BaseSession {
         const messages = request.context.messages;
         const inputs = inputMessages(messages);
         const latest = this.#ledger.latest();
+        const model = normalizeClaudeModel(request.model);
 
         let activeQuery: ActiveQuery;
         let content: ClaudeUserContentBlock[];
@@ -1468,6 +1469,7 @@ export class ClaudeAgentSession extends BaseSession {
             }
             activeQuery = await this.#openQuery({
                 cwd: environment.cwd,
+                model,
                 mode: "new",
                 sessionId: randomUUID(),
             });
@@ -1496,6 +1498,7 @@ export class ClaudeAgentSession extends BaseSession {
                 await this.#closeQuery();
                 activeQuery = await this.#openQuery({
                     cwd: environment.cwd,
+                    model,
                     mode: "resume",
                     sessionId: pending.sessionId,
                     ...(pending.resumeSessionAt === undefined
@@ -1525,13 +1528,15 @@ export class ClaudeAgentSession extends BaseSession {
                         existing !== undefined &&
                         existing.alive &&
                         existing.nativeSessionId === latest.nativeSessionId &&
-                        existing.cwd === environment.cwd
+                        existing.cwd === environment.cwd &&
+                        (await this.#switchModel(existing, model))
                     ) {
                         activeQuery = existing;
                     } else {
                         await this.#closeQuery();
                         activeQuery = await this.#openQuery({
                             cwd: environment.cwd,
+                            model,
                             mode: "resume",
                             sessionId: latest.nativeSessionId,
                         });
@@ -1547,6 +1552,7 @@ export class ClaudeAgentSession extends BaseSession {
                     }
                     activeQuery = await this.#openQuery({
                         cwd: environment.cwd,
+                        model,
                         mode: "new",
                         sessionId: randomUUID(),
                     });
@@ -1556,12 +1562,7 @@ export class ClaudeAgentSession extends BaseSession {
             }
         }
 
-        await this.#applyTurnOptions(
-            activeQuery,
-            request.model,
-            request.effort,
-            environment.permissionMode,
-        );
+        await this.#applyTurnOptions(activeQuery, request.effort, environment.permissionMode);
         const turn = this.#startTurn(activeQuery, content, inputs.length, mutateLedger);
         return {
             query: activeQuery,
@@ -1604,24 +1605,27 @@ export class ClaudeAgentSession extends BaseSession {
         turn.consumed = inputMessages(messages).length;
     }
 
+    /**
+     * Moves a running Claude Code to another model, or says it would not. It asks the API about
+     * the model first and gives a refusal as a sentence, so the caller starts Claude Code on that
+     * model instead, and the turn itself fails with a typed error if the account cannot use it.
+     */
+    async #switchModel(activeQuery: ActiveQuery, model: string | undefined): Promise<boolean> {
+        if (model === undefined || model === activeQuery.appliedModel) return true;
+        try {
+            await activeQuery.sdkQuery.setModel(model);
+        } catch {
+            return false;
+        }
+        activeQuery.appliedModel = model;
+        return true;
+    }
+
     async #applyTurnOptions(
         activeQuery: ActiveQuery,
-        model: string | undefined,
         effort: SessionRunRequest["effort"],
         permissionMode: ClaudeAgentPermissionMode | undefined,
     ): Promise<void> {
-        const normalizedModel = normalizeClaudeModel(model);
-        if (normalizedModel !== undefined && normalizedModel !== activeQuery.appliedModel) {
-            try {
-                await activeQuery.sdkQuery.setModel(normalizedModel);
-            } catch (error) {
-                throw claudeModelSwitchError(error, {
-                    rateLimitInfo: activeQuery.rateLimitInfo,
-                    now: Date.now(),
-                });
-            }
-            activeQuery.appliedModel = normalizedModel;
-        }
         const mappedEffort = toClaudeEffort(effort);
         if (mappedEffort !== undefined && mappedEffort !== activeQuery.appliedEffort) {
             await activeQuery.sdkQuery.applyFlagSettings({ effortLevel: mappedEffort });
@@ -1732,6 +1736,7 @@ export class ClaudeAgentSession extends BaseSession {
                                   : { resumeDropsTurn: spec.resumeDropsTurn }),
                           }
                         : { sessionId: spec.sessionId }),
+                    ...(spec.model === undefined ? {} : { model: spec.model }),
                     mcpServers,
                     allowedTools: [...this.#approvedTools],
                     enableFileCheckpointing: true,
@@ -1786,7 +1791,7 @@ export class ClaudeAgentSession extends BaseSession {
             children,
             rootChild,
             nativeSessionId: spec.sessionId,
-            appliedModel: undefined,
+            appliedModel: spec.model,
             appliedEffort: undefined,
             appliedMode: undefined,
             alive: true,

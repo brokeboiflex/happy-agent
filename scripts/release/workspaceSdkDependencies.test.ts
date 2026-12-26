@@ -18,6 +18,7 @@ const WORKSPACE_SDK_PACKAGES = [
     "@slopus/happy-agent-base",
     "@slopus/happy-agent-client",
     "@slopus/happy-agent-compute",
+    "@slopus/happy-agent-hooks",
 ] as const;
 
 const DEPENDENCY_FIELDS = [

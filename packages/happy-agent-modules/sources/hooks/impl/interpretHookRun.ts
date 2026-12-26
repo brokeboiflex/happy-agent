@@ -1,9 +1,8 @@
-import type { HookCommandHandler, HookEventName } from "../HookConfiguration.js";
-import type { HookVerdict } from "./hookPorts.js";
-import type { HookCommandRun } from "./runHookCommand.js";
+import { hookRunFailure, hookTextCap, type HookRun } from "@slopus/happy-agent-hooks";
 
-/** Claude Code caps context and messages a hook returns at this many characters. */
-export const MAX_HOOK_TEXT_CHARACTERS = 10_000;
+import type { HookEventName } from "../HookConfiguration.js";
+import { hookAnswer } from "./hookAnswer.js";
+import type { HookVerdict } from "./hookPorts.js";
 
 /** Events whose plain stdout on exit 0 becomes context for the model, in both vendors. */
 const PLAIN_TEXT_CONTEXT_EVENTS: ReadonlySet<HookEventName> = new Set([
@@ -13,105 +12,34 @@ const PLAIN_TEXT_CONTEXT_EVENTS: ReadonlySet<HookEventName> = new Set([
 ]);
 
 /**
- * Reads one finished run. Exit 0 with a JSON object applies its fields; exit 0 with plain text
- * is context on the events that take it and nothing elsewhere; exit 2 blocks with stderr as the
- * reason; any other ending is a failure that blocks only when the handler says
- * `onFailure: "block"`. JSON is read only on exit 0, as Codex does: a crashed hook's half-written
+ * Reads one finished run. Exit 0 with a JSON object applies its fields (`hookAnswer`); exit 0
+ * with plain text is context on the events that take it and nothing elsewhere; exit 2 blocks with
+ * stderr as the reason; any other ending is a failure. JSON is read only on exit 0, as Codex does: a crashed hook's half-written
  * output decides nothing.
  */
-export function interpretHookRun(
-    event: HookEventName,
-    handler: HookCommandHandler,
-    run: HookCommandRun,
-): HookVerdict {
-    const failure = (reason: string): HookVerdict =>
-        handler.onFailure === "block"
-            ? {
-                  status: "blocked",
-                  reason: `${event} hook failed and is configured to block: ${reason}`,
-              }
-            : { status: "failed", reason };
-    if (run.spawnError !== undefined) return failure(`could not start: ${run.spawnError}`);
-    if (run.timedOut) return failure(`timed out after ${String(handler.timeoutSeconds)} seconds`);
-    if (run.exitCode === 2) {
+export function interpretHookRun(event: HookEventName, run: HookRun): HookVerdict {
+    if (run.broken === undefined && run.exitCode === 2) {
         const reason = run.stderr.trim() || run.stdout.trim() || `Blocked by a ${event} hook.`;
-        return { status: "blocked", reason: cap(reason) };
+        return { status: "blocked", reason: hookTextCap(reason) };
     }
-    if (run.exitCode !== 0) {
-        const detail = run.stderr.trim();
-        return failure(
-            `exited with code ${String(run.exitCode)}${detail === "" ? "" : `: ${cap(detail)}`}`,
-        );
-    }
+    const failure = hookRunFailure(run);
+    if (failure !== undefined) return { status: "failed", reason: failure };
     const stdout = run.stdout.trim();
     if (stdout === "") return { status: "ok" };
     if (!(stdout.startsWith("{") && stdout.endsWith("}"))) {
         return PLAIN_TEXT_CONTEXT_EVENTS.has(event)
-            ? { status: "ok", context: cap(stdout) }
+            ? { status: "ok", context: hookTextCap(stdout) }
             : { status: "ok" };
     }
-    let output: unknown;
+    let output: Record<string, unknown>;
     try {
-        output = JSON.parse(stdout);
+        // Text between braces that parses is always an object.
+        output = JSON.parse(stdout) as Record<string, unknown>;
     } catch {
-        return failure("printed output that starts like JSON but does not parse");
-    }
-    if (!isRecord(output)) return failure("printed JSON that is not an object");
-    return verdictFromJson(event, output);
-}
-
-function verdictFromJson(event: HookEventName, output: Record<string, unknown>): HookVerdict {
-    const specific = isRecord(output.hookSpecificOutput) ? output.hookSpecificOutput : {};
-    const text = (value: unknown): string | undefined =>
-        typeof value === "string" && value.trim() !== "" ? cap(value) : undefined;
-    const reason = text(output.reason);
-    const context = text(specific.additionalContext);
-    const systemMessage = text(output.systemMessage);
-    const stop = output.continue === false ? { reason: text(output.stopReason) } : undefined;
-    const decision = specific.permissionDecision;
-    const permissionDecision: HookVerdict["permissionDecision"] =
-        decision === "allow" || decision === "deny" || decision === "ask" || decision === "defer"
-            ? decision
-            : // The deprecated top-level spelling Claude still maps.
-              output.decision === "approve"
-              ? "allow"
-              : undefined;
-    const base = {
-        ...(context === undefined ? {} : { context }),
-        ...(systemMessage === undefined ? {} : { systemMessage }),
-        ...(stop === undefined
-            ? {}
-            : { stop: stop.reason === undefined ? {} : { reason: stop.reason } }),
-        ...(permissionDecision === undefined ? {} : { permissionDecision }),
-    };
-    if (event === "PreToolUse" && permissionDecision === "deny") {
         return {
-            ...base,
-            status: "blocked",
-            reason:
-                text(specific.permissionDecisionReason) ?? reason ?? "Denied by a PreToolUse hook.",
+            status: "failed",
+            reason: "printed output that starts like JSON but does not parse",
         };
     }
-    if (output.decision === "block") {
-        return {
-            ...base,
-            status: "blocked",
-            reason:
-                reason ?? text(specific.permissionDecisionReason) ?? `Blocked by a ${event} hook.`,
-        };
-    }
-    if (event === "PreToolUse" && specific.updatedInput !== undefined) {
-        return { ...base, status: "ok", updatedInput: specific.updatedInput };
-    }
-    return { ...base, status: "ok" };
-}
-
-function cap(text: string): string {
-    return text.length <= MAX_HOOK_TEXT_CHARACTERS
-        ? text
-        : `${text.slice(0, MAX_HOOK_TEXT_CHARACTERS)}\n[hook output truncated]`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === "object" && !Array.isArray(value);
+    return hookAnswer(event, output);
 }

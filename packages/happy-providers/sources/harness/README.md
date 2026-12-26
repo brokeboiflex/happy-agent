@@ -24,7 +24,8 @@ in [`sources/core/HarnessPorts.ts`](../core/HarnessPorts.ts), and composes the i
   (`acpToolGuide`).
 - **`RateLimitRetryPolicy.ts`** — Bounded pre-output retry schedule (`RATE_LIMIT_RETRY_MS`),
   the one reading of a harness's words about limits (`harnessLimitOf`: spent or throttled, which
-  `isRateLimitedError` and every error translator below use), diagnostic error
+  every error translator below uses; a code only one vendor has is passed in
+  by that vendor's translator), diagnostic error
   extraction (`extractHarnessErrorText`), and leak-free signal-aware backoff waits
   (`waitForRetryOrSignal`).
 - **`harnessProviderError.ts`** — Builds the shared `SessionProviderError` a harness reports. Each

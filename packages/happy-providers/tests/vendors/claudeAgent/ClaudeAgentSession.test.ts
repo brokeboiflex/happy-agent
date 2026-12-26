@@ -204,6 +204,7 @@ function createFakeQuery(
         },
         async setModel(model?: string) {
             setModelCalls.push(model);
+            if (model === "refused") throw new Error("API error: 429 · model not changed");
         },
         async applyFlagSettings(settings: Record<string, unknown>) {
             applyFlagSettingsCalls.push(settings);
@@ -573,7 +574,8 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
         expect(ctrl.options.mcpServers?.["happy"]).toBeDefined();
 
         // Model, effort, and permission mode applied cleanly.
-        expect(ctrl.setModelCalls).toEqual(["sonnet"]);
+        expect(ctrl.options.model).toBe("sonnet");
+        expect(ctrl.setModelCalls).toEqual([]);
         expect(ctrl.applyFlagSettingsCalls).toEqual([{ effortLevel: "high" }]);
         expect(ctrl.setPermissionModeCalls).toEqual(["acceptEdits"]);
 
@@ -1130,6 +1132,37 @@ describe("ClaudeAgentProvider & ClaudeAgentSession", () => {
                 .map((b) => b.text)
                 .join(""),
         ).toBe("Reply to Turn 3 after rewind");
+    });
+
+    it("starts Claude Code on the new model when the running one refuses the switch", async () => {
+        const controllers: FakeQueryController[] = [];
+        const cwd = createTempDir();
+        const provider = createProvider(join(cwd, "state"), () => ({ cwd }), {
+            query: (params) => {
+                const { query, controller } = createFakeQuery(params, {
+                    onInput: (_message, ctrl) => ctrl.emit(makeSuccessResult(ctrl.sessionId)),
+                });
+                controllers.push(controller);
+                return query;
+            },
+        });
+        const session = await provider.session("switch", { instructions: "", tools: [] });
+        try {
+            const messages: SessionMessage[] = [];
+            for (const model of ["claude-code/sonnet", "claude-code/opus", "claude-code/refused"]) {
+                messages.push({ role: "user", content: [{ type: "text", text: model }] });
+                const events = await collectEvents(
+                    session.run(makeCtx(), { context: { instructions: "", messages }, model }),
+                );
+                expect(events.at(-1)).toMatchObject({ type: "done", state: "normal" });
+            }
+            // The accepted switch keeps the process; the refused one resumes the same chat anew.
+            expect(controllers.map(({ options }) => options.model)).toEqual(["sonnet", "refused"]);
+            expect(controllers[0]!.setModelCalls).toEqual(["opus", "refused"]);
+            expect(controllers[1]!.options.resume).toBe(controllers[0]!.sessionId);
+        } finally {
+            await session.destroy();
+        }
     });
 
     it("falls back to fresh session replay when resumeSessionAt itself fails before output", async () => {

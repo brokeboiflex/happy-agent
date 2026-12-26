@@ -68,18 +68,6 @@ function collectStructuredFields(value: unknown, parts: string[]): void {
     if (typeof record["type"] === "string") parts.push(record["type"]);
     if (typeof record["message"] === "string") parts.push(record["message"]);
     if (typeof record["details"] === "string") parts.push(record["details"]);
-    if (typeof record["additionalDetails"] === "string") parts.push(record["additionalDetails"]);
-    const codexErrorInfo = record["codexErrorInfo"];
-    if (typeof codexErrorInfo === "string") {
-        parts.push(codexErrorInfo);
-    } else if (typeof codexErrorInfo === "object" && codexErrorInfo !== null) {
-        for (const [key, nestedValue] of Object.entries(
-            codexErrorInfo as Record<string, unknown>,
-        )) {
-            parts.push(key);
-            if (typeof nestedValue === "string") parts.push(nestedValue);
-        }
-    }
 }
 
 /** Collect additional structured error identifiers from top-level, `data`, `error`, and `error.data`. */
@@ -101,14 +89,14 @@ function extractStructuredErrorHints(error: unknown): string {
 /**
  * The limit a harness's error names: `spent` until a reset or a payment, `throttled` for a
  * moment, or none. The one reading of a harness's own words about limits: whether to retry and
- * what to report both come from it, so they cannot disagree.
+ * what to report both come from it, so they cannot disagree. `vendorCode` is the vendor's own name
+ * for the error, when its translator read one from a field only that vendor has.
  */
-export function harnessLimitOf(error: unknown): "spent" | "throttled" | undefined {
+export function harnessLimitOf(error: unknown, vendorCode = ""): "spent" | "throttled" | undefined {
     // A link to a billing page is where to read more, not what happened.
-    const text = `${extractHarnessErrorText(error)} ${extractStructuredErrorHints(error)}`.replace(
-        /https?:\/\/\S+/giu,
-        "",
-    );
+    const text = [extractHarnessErrorText(error), extractStructuredErrorHints(error), vendorCode]
+        .join(" ")
+        .replace(/https?:\/\/\S+/giu, "");
     const spent = SPENT_MATCH.test(text);
     const refused =
         REFUSED_MATCH.test(text) ||
@@ -141,11 +129,6 @@ function statedWaitMs(text: string): number | undefined {
         return Number(amount) * scale;
     });
     return waits.length === 0 ? undefined : Math.max(...waits);
-}
-
-/** Whether a harness error is a momentary rate limit, safe to retry before any output. */
-export function isRateLimitedError(error: unknown): boolean {
-    return harnessLimitOf(error) === "throttled";
 }
 
 /**

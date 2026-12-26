@@ -17,6 +17,7 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 const HELPERS = [
     "packages/happy-agent/sources/utils/hiddenChildProcess.ts",
     "packages/happy-agent-compute/sources/processes/hiddenChildProcess.ts",
+    "packages/happy-agent-hooks/sources/node/hiddenChildProcess.ts",
     "packages/happy-agent-modules/sources/utils/hiddenChildProcess.ts",
     "packages/happy-plugins/sources/hiddenChildProcess.ts",
     "packages/happy-providers/sources/core/hiddenChildProcess.ts",

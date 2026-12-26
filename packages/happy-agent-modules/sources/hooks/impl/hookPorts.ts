@@ -1,3 +1,4 @@
+import type { Hook, HookGroup } from "@slopus/happy-agent-hooks";
 import type { Context } from "@steve.kite/stdlib";
 
 import type { HookEventName } from "../HookConfiguration.js";
@@ -15,23 +16,17 @@ export interface HookFolder {
 }
 
 /** One hook as the dispatcher knows it. How it runs is between the source and the runner. */
-export interface Hook {
-    /** The same hook written twice has the same ID, and runs once. */
-    readonly id: string;
+export interface AgentHook extends Hook {
     /** What the log calls it, with where it was written. */
     readonly label: string;
     /** The event never waits for it and it decides nothing. */
     readonly async: boolean;
-}
-
-export interface HookGroup<Runnable extends Hook> {
-    /** Absent, `""` and `"*"` all match everything. */
-    readonly matcher: string | undefined;
-    readonly hooks: readonly Runnable[];
+    /** `block` makes a hook that failed block the action, like one that refused it. */
+    readonly onFailure: "continue" | "block";
 }
 
 /** Port: the hooks that apply right now. Adapter: `HookFiles`. */
-export interface HookSource<Runnable extends Hook> {
+export interface HookSource<Runnable extends AgentHook> {
     groups(
         ctx: Context,
         event: HookEventName,
@@ -57,13 +52,12 @@ export interface HookVerdict {
     /** Stop the agent, with the reason when given. */
     readonly stop?: { readonly reason?: string };
     readonly systemMessage?: string;
-    readonly permissionDecision?: "allow" | "deny" | "ask" | "defer";
-    /** PreToolUse's replacement arguments. */
+    /** What to go on with instead of the event's own input. */
     readonly updatedInput?: unknown;
 }
 
 /** Port: gives one hook an event and returns its answer. Adapter: `HookCommands`. */
-export interface HookRunner<Runnable extends Hook> {
+export interface HookRunner<Runnable extends AgentHook> {
     /** Never rejects because of the hook: one that could not run answers `failed`. */
     run(hook: Runnable, delivery: HookDelivery): Promise<HookVerdict>;
     /** Ends every hook still running. */

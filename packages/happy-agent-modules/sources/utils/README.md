@@ -34,7 +34,8 @@ Windows never flashes a console window. Each package that starts programs carrie
 copy; `scripts/windows/hiddenChildProcess.test.ts` keeps them identical and rejects any other way
 to start one.
 
-`readRegularFile` is how a module reads a file a person edits on this machine within a byte bound:
+`readRegularFile` is how a module reads a file a person edits on this machine within a byte bound.
+It lives in `@slopus/happy-agent-hooks/node`, because Happy Desktop reads hook files with it too:
 opened without blocking, so a FIFO is refused instead of waited on, checked to be a regular file on
 the opened file, and read into a buffer sized by the file rather than by the bound; a file over the
 bound is refused or truncated, as the caller asks. It reports the opened file's modification time

@@ -194,7 +194,9 @@ To hear about every agent that runs out of quota:
 ```
 
 The matcher passes when either name matches. A pattern that starts by excluding a name, such as
-`^(?!usage_limit)`, passes only when neither name is excluded.
+`^(?!usage_limit)`, passes only when neither name is excluded. Write the exclusion at the start: one
+placed elsewhere, as in `^((?!usage_limit).)*$`, is tested like any other pattern, so a spent quota
+still passes it through its other name, `rate_limit`.
 
 Claude Code and Codex CLI sessions report their own typed errors in the same kinds. ACP agents such
 as OpenCode have an error code only for a missing sign-in, so their other failures are recognized
@@ -244,7 +246,9 @@ looping.
 
 App hooks live in Happy Desktop's own file, `~/.happy/desktop/hooks.json`, in the same shape. Only
 `command` handlers run, with `command`, `commandWindows`, `args`, and `timeout` (default 30
-seconds). The app rereads the file when it changes. Problems are written to the app's debug log.
+seconds). One with Claude Code's `if` filter is skipped, as for agent hooks. The app rereads the
+file when it changes. Problems, such as a matcher that is not a valid pattern, are written to the
+app's debug log.
 The window cannot write this file and never chooses what runs; it only reports what happened.
 
 They run on the computer where Happy Desktop is open, with the person's login-shell environment, in
@@ -269,7 +273,8 @@ unseen, otherwise `idle`. Unread lasts until the person opens the conversation, 
 ranks below working. The event fires only when that state changes and has held for a moment, so
 connecting computers and quick transitions do not flicker, and a newly opened window reports its
 current state once. Each state's hooks finish before the next state's start, so the light always
-ends on the newest state.
+ends on the newest state. That holds for commands that stay in the foreground: one that puts itself
+in the background is neither waited for nor ended.
 
 stdin carries `hook_event_name` and, for the conversation events, `computer`, `happy_agent_id`,
 `session_id`, `title`, and `cwd`. `AgentAsked` adds `ask`, `asking_agent_id`, `question`, and

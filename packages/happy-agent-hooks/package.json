@@ -1,0 +1,37 @@
+{
+    "name": "@slopus/happy-agent-hooks",
+    "version": "0.0.1",
+    "private": true,
+    "description": "The hook format and command runner Happy Agent and its apps share.",
+    "license": "MIT",
+    "files": [
+        "dist",
+        "README.md"
+    ],
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "import": "./dist/index.js",
+            "default": "./dist/index.js"
+        },
+        "./node": {
+            "types": "./dist/node/index.d.ts",
+            "import": "./dist/node/index.js",
+            "default": "./dist/node/index.js"
+        }
+    },
+    "scripts": {
+        "build": "node --eval \"import('node:fs/promises').then(({ rm }) => rm('dist', { force: true, recursive: true }))\" && tsc -p tsconfig.build.json",
+        "check": "tsc --noEmit",
+        "test": "vitest run --passWithNoTests"
+    },
+    "devDependencies": {
+        "@types/node": "^24.0.10",
+        "typescript": "^7.0.2",
+        "vitest": "^3.2.4"
+    },
+    "engines": {
+        "node": ">=20"
+    }
+}

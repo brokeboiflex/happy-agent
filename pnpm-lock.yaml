@@ -8,6 +8,7 @@ overrides:
   '@slopus/happy-agent-base': workspace:*
   '@slopus/happy-agent-client': workspace:*
   '@slopus/happy-agent-compute': workspace:*
+  '@slopus/happy-agent-hooks': workspace:*
   '@slopus/happy-providers': workspace:*
   '@steve.kite/stdlib': 0.0.12
 
@@ -329,6 +330,18 @@ importers:
         specifier: 13.6.31
         version: 13.6.31
 
+  packages/happy-agent-hooks:
+    devDependencies:
+      '@types/node':
+        specifier: ^24.0.10
+        version: 24.13.3
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.6(@types/node@24.13.3)(jiti@2.7.0)(tsx@4.23.0)(yaml@2.9.0)
+
   packages/happy-agent-modules:
     dependencies:
       '@blocknote/core':
@@ -391,6 +404,9 @@ importers:
       '@slopus/happy-agent-compute':
         specifier: workspace:*
         version: link:../happy-agent-compute
+      '@slopus/happy-agent-hooks':
+        specifier: workspace:*
+        version: link:../happy-agent-hooks
       '@slopus/happy-providers':
         specifier: workspace:*
         version: link:../happy-providers

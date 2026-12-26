@@ -1,9 +1,9 @@
+import { hooksSelect, type HookSubject } from "@slopus/happy-agent-hooks";
 import type { Context } from "@steve.kite/stdlib";
 
-import { HOOK_EVENTS_WITH_MATCHERS, type HookEventName } from "../HookConfiguration.js";
-import { hookMatcherMatches } from "./hookMatcher.js";
+import type { HookEventName } from "../HookConfiguration.js";
 import type {
-    Hook,
+    AgentHook,
     HookDelivery,
     HookFolder,
     HookRunner,
@@ -27,7 +27,7 @@ const NOTHING: HookOutcome = { contexts: [] };
  * Decides which hooks an event runs and what their answers add up to. It touches no file and no
  * process: hooks come through `HookSource`, and `HookRunner` runs them.
  */
-export class HookDispatcher<Runnable extends Hook> {
+export class HookDispatcher<Runnable extends AgentHook> {
     readonly #source: HookSource<Runnable>;
     readonly #runner: HookRunner<Runnable>;
     #closed = false;
@@ -47,7 +47,7 @@ export class HookDispatcher<Runnable extends Hook> {
     async dispatch(
         ctx: Context,
         event: HookEventName,
-        matchValues: readonly string[] | undefined,
+        subject: HookSubject | undefined,
         folder: HookFolder | undefined,
         input: Record<string, unknown>,
     ): Promise<HookOutcome> {
@@ -55,20 +55,18 @@ export class HookDispatcher<Runnable extends Hook> {
         const groups = await this.#source.groups(ctx, event, folder);
         // Closing may have come while the hooks were read; nothing would end a hook started now.
         if (this.#closed) return NOTHING;
-        const usesMatcher = HOOK_EVENTS_WITH_MATCHERS.has(event);
-        // The same hook written twice runs once, as Claude Code does.
-        const hooks = new Map<string, Runnable>();
-        for (const group of groups) {
-            // Not for tools: a guard that excludes one alias must go on seeing the tool's own name.
-            const excludes = event === "StopFailure";
-            if (usesMatcher && !hookMatcherMatches(group.matcher, matchValues ?? [], excludes))
-                continue;
-            for (const hook of group.hooks) if (!hooks.has(hook.id)) hooks.set(hook.id, hook);
-        }
-        if (hooks.size === 0) return NOTHING;
+        const hooks = hooksSelect(groups, subject);
+        if (hooks.length === 0) return NOTHING;
         const delivery: HookDelivery = { event, folder, input };
         const runOne = async (hook: Runnable): Promise<HookVerdict> => {
-            const verdict = await this.#runner.run(hook, delivery);
+            const answer = await this.#runner.run(hook, delivery);
+            const verdict: HookVerdict =
+                answer.status === "failed" && hook.onFailure === "block"
+                    ? {
+                          status: "blocked",
+                          reason: `${event} hook failed and is configured to block: ${answer.reason ?? "unknown failure"}`,
+                      }
+                    : answer;
             const label = `${event} hook ${hook.label}`;
             if (verdict.status === "failed")
                 ctx.log.warn(`${label} failed: ${verdict.reason ?? "unknown failure"}`);
@@ -79,7 +77,7 @@ export class HookDispatcher<Runnable extends Hook> {
             return verdict;
         };
         const synchronous: Promise<HookVerdict>[] = [];
-        for (const hook of hooks.values()) {
+        for (const hook of hooks) {
             if (hook.async) {
                 // Background hooks decide nothing; they only must not take the run down.
                 void runOne(hook).catch(() => undefined);
